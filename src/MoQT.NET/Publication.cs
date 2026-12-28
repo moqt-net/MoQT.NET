@@ -15,6 +15,7 @@ internal sealed class Publication(
 {
     private const byte DefaultPriority = 128; // Sections "SUBSCRIBER PRIORITY Parameter" and "DEFAULT PUBLISHER PRIORITY"
     private const ulong UpdateFailed = 0x8; // Section "Publish Done Codes"
+    private const ulong FetchHeaderType = 0x5; // Section "Fetch Header"
 
     private readonly CancellationTokenSource _over = new();
     private readonly Lock _lock = new();
@@ -23,6 +24,7 @@ internal sealed class Publication(
     private byte _priority = wishes.SubscriberPriority ?? DefaultPriority;
     private bool _isPaused = wishes.Forward == false;
     private ulong _streamCount;
+    private bool _hasEnded;
 
     /// <summary>Cancelled when either side ends the subscription.</summary>
     public CancellationToken Over => _over.Token;
@@ -41,8 +43,15 @@ internal sealed class Publication(
     /// <summary>Tells the subscriber that there won't be anything new. Subgroups that haven't ended are cut off.</summary>
     public Task EndAsync(ulong statusCode, string reason)
     {
+        PublishDoneMessage message;
+        lock (_lock)
+        {
+            _hasEnded = true;
+            message = new(statusCode, _streamCount, reason);
+        }
+
         _over.Cancel();
-        return request.SendAsync(new PublishDoneMessage(statusCode, _streamCount, reason).Write, endStream: true);
+        return request.SendAsync(message.Write, endStream: true);
     }
 
     /// <summary>
@@ -69,6 +78,7 @@ internal sealed class Publication(
                 var update = RequestUpdateMessage.Read(type == RequestUpdateMessage.Type ? body.Span : throw RequestStream.Unexpected(type), connection.Draft);
                 checkRequestId(update.RequestId);
                 await UpdateAsync(update.Parameters).ConfigureAwait(false);
+                _ = RefuseFillAsync(update.RequestId, update.Parameters); // The next change doesn't have to wait until there is room for a stream.
             }
         }
         catch (QuicException)
@@ -77,6 +87,35 @@ internal sealed class Publication(
         }
 
         await ending.ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Draft 22, section "Fill Semantics": a publisher that can't send older objects "MUST open a fill fetch stream and reset it immediately".
+    /// It doesn't open one while the subscription is paused, or if there are no such objects.
+    /// </summary>
+    public async Task RefuseFillAsync(ulong requestId, MessageParameters parameters)
+    {
+        lock (_lock)
+        {
+            if (!parameters.HasFill || _isPaused || _largest is null)
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            ITransportStream stream = await OpenStreamAsync(DefaultPriority).ConfigureAwait(false);
+            var header = new MessageWriter();
+            header.WriteNumber(FetchHeaderType);
+            header.WriteNumber(requestId);
+            await header.SendAsync(stream).ConfigureAwait(false);
+            stream.Reset(RequestStream.InternalError);
+        }
+        catch (Exception e) when (e is QuicException or OperationCanceledException)
+        {
+            // Nobody is waiting for it any more.
+        }
     }
 
     private async Task WaitForEndAsync()
@@ -116,7 +155,16 @@ internal sealed class Publication(
         int rank = (_priority << 8) | priority;
         ITransportStream stream = await connection.OpenStreamAsync(
             bidirectional: false, (ushort)Math.Min(ushort.MaxValue - rank, RequestStream.Priority - 1), Over).ConfigureAwait(false);
-        Interlocked.Increment(ref _streamCount);
-        return stream;
+        lock (_lock)
+        {
+            if (!_hasEnded)
+            {
+                _streamCount++;
+                return stream;
+            }
+        }
+
+        stream.Reset(RequestStream.Cancelled);
+        throw new OperationCanceledException(Over); // The subscriber has been told how many streams there are.
     }
 }

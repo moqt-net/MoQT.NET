@@ -5,6 +5,9 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
     // Section "GOAWAY": the request ID is "Present only when sent on the control stream".
     public override bool HasRequestIdInGoaway => true;
 
+    // Section "FETCH": its own type says whether it names a track, or goes with a subscription.
+    public override bool SkipToName(ulong requestType, ref MessageReader reader) => requestType != (ulong)RequestType.Fetch || reader.ReadNumber() == 1;
+
     /// <summary>Section "Subscription Filters": the length of the filter, then its type and fields.</summary>
     public override void WriteFilter(MessageWriter writer, LocationFilter filter)
     {

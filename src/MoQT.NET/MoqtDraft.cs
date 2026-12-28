@@ -31,6 +31,9 @@ internal abstract class MoqtDraft
     /// <summary>Whether a GOAWAY for the whole session ends with a request ID.</summary>
     public virtual bool HasRequestIdInGoaway => false;
 
+    /// <summary>Goes on from a request's ID to the track or namespace that it names. Returns false if it names none.</summary>
+    public virtual bool SkipToName(ulong requestType, ref MessageReader reader) => true;
+
     /// <summary>Fails if the draft has no such filter.</summary>
     public abstract void WriteFilter(MessageWriter writer, LocationFilter filter);
 

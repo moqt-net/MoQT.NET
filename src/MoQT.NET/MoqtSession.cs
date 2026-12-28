@@ -295,12 +295,19 @@ internal sealed class MoqtSession
 
     private async Task ReadRequestAsync(RequestStream request, ulong type, ReadOnlyMemory<byte> body)
     {
-        CheckRequestId(new MessageReader(body.Span).ReadNumber());
+        var reader = new MessageReader(body.Span);
+        CheckRequestId(reader.ReadNumber());
+        bool isSessionLevel = _connection.Draft.SkipToName(type, ref reader) && TrackName.IsSessionLevel(reader);
         try
         {
             if (_ownGoaway.Task.IsCompleted)
             {
                 throw new RequestException(new(RequestError.GoingAway, RetryInterval: 0, "Ask in a new session."));
+            }
+
+            if (isSessionLevel)
+            {
+                throw new RequestException(new(RequestError.DoesNotExist, RetryInterval: 0, "There is no such track or namespace in this session."));
             }
 
             if (type == PublishMessage.Type)
@@ -316,7 +323,6 @@ internal sealed class MoqtSession
 
             var message = SubscribeMessage.Read(body.Span, _connection.Draft);
             message.Parameters.ThrowIfUnsupported();
-            ThrowIfSessionLevel(message.Track);
             _requests.Writer.TryWrite(new(message, request, (parameters, properties) => AcceptAsync(message, request, parameters, properties)));
         }
         catch (RequestException e)
@@ -325,18 +331,9 @@ internal sealed class MoqtSession
         }
     }
 
-    private static void ThrowIfSessionLevel(TrackName track)
-    {
-        if (track.IsSessionLevel)
-        {
-            throw new RequestException(new(RequestError.DoesNotExist, RetryInterval: 0, "There is no such track in this session."));
-        }
-    }
-
     /// <summary>Hands an offer to the application. The track's objects can already come in while that thinks about it.</summary>
     private void TakeOffer(PublishMessage message, RequestStream request)
     {
-        ThrowIfSessionLevel(message.Track);
         if (new MessageReader(message.Properties).SkipProperties())
         {
             throw new RequestException(new(RequestError.UnsupportedExtension, RetryInterval: 0, "The track has an unknown mandatory property."));
@@ -373,7 +370,9 @@ internal sealed class MoqtSession
         ulong alias = Interlocked.Increment(ref _lastAlias);
         var answer = new SubscribeOkMessage(alias, parameters, properties);
         await request.SendAsync(writer => answer.Write(writer, _connection.Draft)).ConfigureAwait(false);
-        return StartPublication(request, alias, message.Parameters, parameters.LargestObject);
+        Publication publication = StartPublication(request, alias, message.Parameters, parameters.LargestObject);
+        _ = publication.RefuseFillAsync(message.RequestId, message.Parameters);
+        return publication;
     }
 
     private Publication StartPublication(RequestStream request, ulong alias, MessageParameters wishes, Location? largest)
