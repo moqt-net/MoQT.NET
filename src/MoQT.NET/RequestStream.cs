@@ -3,18 +3,6 @@ using MoQT.NET.Quic;
 
 namespace MoQT.NET;
 
-/// <summary>Drafts 18 and 22, section "Session initialization": a request's stream starts with one of these.</summary>
-internal enum RequestType : ulong
-{
-    Subscribe = 0x3,
-    PublishNamespace = 0x6,
-    TrackStatus = 0xD,
-    Fetch = 0x16,
-    Publish = 0x1D,
-    SubscribeNamespace = 0x50,
-    SubscribeTracks = 0x51,
-}
-
 /// <summary>Drafts 18 and 22, section "Session initialization": each request has a two-way stream of its own.</summary>
 /// <param name="stream">The stream.</param>
 /// <param name="isServer">Whether this side is the server, which can't be sent to another URI.</param>

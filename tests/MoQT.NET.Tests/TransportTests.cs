@@ -234,8 +234,3 @@ public abstract class TransportTests
         }
     }
 }
-
-public sealed class InMemoryTransportTests : TransportTests
-{
-    public InMemoryTransportTests() => (Client, Server) = InMemoryConnection.CreatePair();
-}
