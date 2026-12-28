@@ -6,4 +6,7 @@ namespace MoQT.NET.Quic;
 internal sealed class QuicException(string message, ulong? errorCode = null) : Exception(message)
 {
     public ulong? ErrorCode { get; } = errorCode;
+
+    /// <summary>Whether this side ended the connection itself.</summary>
+    public bool IsLocal { get; init; }
 }

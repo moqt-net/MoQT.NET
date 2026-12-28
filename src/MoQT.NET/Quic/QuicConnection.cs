@@ -5,7 +5,7 @@ using System.Threading.Channels;
 namespace MoQT.NET.Quic;
 
 /// <summary>A QUIC connection. MsQuic reports everything through <see cref="OnEvent"/>, one event at a time.</summary>
-internal sealed class QuicConnection : IAsyncDisposable
+internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
 {
     private const int MaxWaitingDatagrams = 256;
 
@@ -117,6 +117,12 @@ internal sealed class QuicConnection : IAsyncDisposable
 
     /// <summary>Waits for the other side to open a stream.</summary>
     public Task<QuicStream> AcceptStreamAsync(CancellationToken cancellationToken) => TakeAsync(_streams, cancellationToken);
+
+    async Task<ITransportStream> ITransportConnection.OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken) =>
+        await OpenStreamAsync(bidirectional, cancellationToken, priority).ConfigureAwait(false);
+
+    async Task<ITransportStream> ITransportConnection.AcceptStreamAsync(CancellationToken cancellationToken) =>
+        await AcceptStreamAsync(cancellationToken).ConfigureAwait(false);
 
     /// <summary>Sends a copy of the bytes, at most <see cref="MaxDatagramSize"/>. They can get lost on the way.</summary>
     public unsafe void SendDatagram(ReadOnlySpan<byte> bytes)
@@ -238,7 +244,7 @@ internal sealed class QuicConnection : IAsyncDisposable
         }
 
         _self.Free();
-        QuicException reason = _closeReason ?? new QuicException("The connection was closed.");
+        QuicException reason = _closeReason ?? new QuicException("The connection was closed.") { IsLocal = true };
         _connected.TrySetException(reason);
         _ = _connected.Task.Exception; // Seen, even if nobody is waiting to connect.
         _closed.TrySetResult(reason);
