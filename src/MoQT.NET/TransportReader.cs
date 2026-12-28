@@ -1,0 +1,76 @@
+using System.Buffers.Binary;
+
+namespace MoQT.NET;
+
+/// <summary>Reads numbers and messages from a stream. Its buffer only grows to hold bytes that have arrived.</summary>
+internal sealed class TransportReader(ITransportStream stream)
+{
+    private byte[] _buffer = new byte[256];
+    private int _start;
+    private int _end;
+
+    /// <summary>Reads the type of a stream or message, or another number. Returns null if the stream has ended.</summary>
+    public async ValueTask<ulong?> ReadNumberAsync()
+    {
+        ulong value;
+        int length;
+        while (!VariableInteger.TryRead(_buffer.AsSpan(_start, _end - _start), out value, out length))
+        {
+            if (!await TryFillAsync().ConfigureAwait(false))
+            {
+                return _start == _end ? null : throw EndedEarly();
+            }
+        }
+
+        _start += length;
+        return value;
+    }
+
+    /// <summary>
+    /// Reads the rest of a message, after its type. The body can be used until the next read.
+    /// Drafts 18 and 22, section "Control Messages".
+    /// </summary>
+    public async ValueTask<ReadOnlyMemory<byte>> ReadBodyAsync()
+    {
+        await WaitForAsync(sizeof(ushort)).ConfigureAwait(false);
+        int length = BinaryPrimitives.ReadUInt16BigEndian(_buffer.AsSpan(_start));
+        _start += sizeof(ushort);
+        await WaitForAsync(length).ConfigureAwait(false);
+        _start += length;
+        return _buffer.AsMemory(_start - length, length);
+    }
+
+    private static MoqtException EndedEarly() => new(SessionError.ProtocolViolation, "A stream ends in the middle of a message.");
+
+    private async ValueTask WaitForAsync(int count)
+    {
+        while (_end - _start < count)
+        {
+            if (!await TryFillAsync().ConfigureAwait(false))
+            {
+                throw EndedEarly();
+            }
+        }
+    }
+
+    /// <summary>Waits for more bytes. Returns false if the stream has ended.</summary>
+    private async ValueTask<bool> TryFillAsync()
+    {
+        if (_end == _buffer.Length)
+        {
+            byte[] old = _buffer;
+            if (_start == 0)
+            {
+                _buffer = new byte[old.Length * 2];
+            }
+
+            old.AsSpan(_start.._end).CopyTo(_buffer);
+            _end -= _start;
+            _start = 0;
+        }
+
+        int count = await stream.ReadAsync(_buffer.AsMemory(_end)).ConfigureAwait(false);
+        _end += count;
+        return count > 0;
+    }
+}

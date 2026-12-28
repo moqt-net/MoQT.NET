@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace MoQT.NET.Quic;
 
 /// <summary>A QUIC stream. It lasts until both directions are over or its connection ends. One read and one write can run at a time.</summary>
-internal sealed class QuicStream
+internal sealed class QuicStream : ITransportStream
 {
     public const ushort DefaultPriority = 0x7FFF;
 
