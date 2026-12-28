@@ -306,6 +306,21 @@ public class SubscriptionTests
         Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(await session.Closed.WaitAsync(Cancel)).Error);
     }
 
+    // Section "Malformed Tracks": the subscriber "MUST cancel any corresponding subscription". A mandatory track property can't be on an object.
+    [Fact]
+    public async Task A_malformed_track_is_cancelled()
+    {
+        (MoqtSession session, Subscription subscription, ITransportStream request) = await SubscribeAsync();
+        await OpenAsync("31" + "07" + "03" + "00" + "04c0400000" + "01aa");
+        SubgroupReader subgroup = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+
+        await Assert.ThrowsAsync<MalformedTrackException>(async () => await subgroup.ReadAsync());
+
+        Assert.Null(await subscription.Done.WaitAsync(Cancel));
+        Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(request))).ErrorCode);
+        Assert.False(session.Closed.IsCompleted);
+    }
+
     private static async Task WriteForeverAsync(ITransportStream stream)
     {
         while (true)

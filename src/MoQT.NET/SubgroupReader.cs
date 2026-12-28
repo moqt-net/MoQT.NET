@@ -3,7 +3,7 @@ namespace MoQT.NET;
 /// <summary>Reads the objects of a subgroup. Drafts 18 and 22, section "Subgroup Header".</summary>
 /// <param name="reader">The stream, after its header.</param>
 /// <param name="header">What the stream said about all its objects.</param>
-/// <param name="onViolation">Closes the session if the stream breaks a rule.</param>
+/// <param name="onViolation">Closes the session if the stream breaks a rule, or cancels the subscription if the track is malformed.</param>
 internal sealed class SubgroupReader(TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null)
 {
     private const int MaxPropertiesLength = 65_536; // A limit of this library. The drafts have none.
@@ -40,7 +40,7 @@ internal sealed class SubgroupReader(TransportReader reader, SubgroupHeader head
         {
             return await reading.ConfigureAwait(false);
         }
-        catch (MoqtException e) when (onViolation is not null)
+        catch (Exception e) when (onViolation is not null && e is MoqtException or MalformedTrackException)
         {
             await onViolation(e).ConfigureAwait(false);
             throw;
@@ -102,7 +102,11 @@ internal sealed class SubgroupReader(TransportReader reader, SubgroupHeader head
 
         _propertiesLength = (int)length;
         ReadOnlyMemory<byte> properties = await reader.ReadBytesAsync(_propertiesLength).ConfigureAwait(false);
-        new MessageReader(properties.Span).SkipProperties();
+        if (new MessageReader(properties.Span).SkipProperties())
+        {
+            throw new MalformedTrackException("An object has a property that only a track can have."); // Section "Mandatory Track Properties"
+        }
+
         if (_properties.Length < _propertiesLength)
         {
             _properties = new byte[_propertiesLength];
