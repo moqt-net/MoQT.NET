@@ -73,16 +73,33 @@ public sealed class QuicConnectionTests : IDisposable
             QuicConnection.ConnectAsync("127.0.0.1", port, s_bothDrafts, _trustedFile, cancelled.Token));
     }
 
+    // Drafts 18 and 22, section "Termination": CONNECTION_CLOSE carries the reason. 0x3 is PROTOCOL_VIOLATION.
     [Fact]
-    public async Task Closing_ends_both_sides()
+    public async Task Closing_tells_the_other_side_why()
     {
         await using QuicListener listener = Listen(s_bothDrafts);
         await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
         await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
 
-        await client.CloseAsync(errorCode: 0);
+        await client.CloseAsync(0x3);
 
-        await accepted.Closed.WaitAsync(Cancel);
+        Assert.Equal(0x3ul, (await accepted.Closed.WaitAsync(Cancel)).ErrorCode);
+        Assert.Null((await client.Closed).ErrorCode);
+    }
+
+    [Fact]
+    public async Task Disposing_a_listener_closes_only_the_connections_nobody_accepted()
+    {
+        QuicListener listener = Listen(s_bothDrafts);
+        await using QuicConnection first = await ConnectAsync(listener, s_bothDrafts);
+        await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
+        await using QuicConnection second = await ConnectAsync(listener, s_bothDrafts);
+        await using QuicConnection third = await ConnectAsync(listener, s_bothDrafts);
+
+        await listener.DisposeAsync();
+
+        await Task.WhenAll(second.Closed, third.Closed).WaitAsync(Cancel);
+        Assert.False(first.Closed.IsCompleted);
     }
 
     private QuicListener Listen(params MoqtDraft[] drafts) =>

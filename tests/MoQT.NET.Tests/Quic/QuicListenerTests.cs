@@ -29,6 +29,7 @@ public sealed class QuicListenerTests : IDisposable
         Assert.Throws<QuicException>(() => Listen("127.0.0.1", first.Port));
 
         await first.DisposeAsync();
+        await first.DisposeAsync(); // Does nothing.
 
         await Listen("127.0.0.1", first.Port).DisposeAsync();
     }
