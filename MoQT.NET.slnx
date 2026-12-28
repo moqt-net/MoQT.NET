@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MoQT.NET/MoQT.NET.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MoQT.NET.Tests/MoQT.NET.Tests.csproj" />
+  </Folder>
+</Solution>
