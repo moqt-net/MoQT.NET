@@ -7,6 +7,8 @@ internal sealed class TestStream(byte[] bytes, int atATime) : ITransportStream
 
     public bool IsBidirectional => false;
 
+    public Task WritingEnded => throw new NotSupportedException();
+
     public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream) => ValueTask.CompletedTask;
 
     public void Reset(ulong errorCode) => throw new NotSupportedException();

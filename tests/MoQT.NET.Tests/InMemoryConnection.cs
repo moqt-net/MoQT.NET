@@ -32,8 +32,9 @@ internal sealed class InMemoryConnection : ITransportConnection
     {
         var there = new Pipe();
         Pipe? back = bidirectional ? new Pipe() : null;
-        return _peer._accepted.Writer.TryWrite(new InMemoryStream(there.Reader, back?.Writer, _ended.Token))
-            ? Task.FromResult<ITransportStream>(new InMemoryStream(back?.Reader, there.Writer, _ended.Token))
+        TaskCompletionSource thereEnded = new(TaskCreationOptions.RunContinuationsAsynchronously), backEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return _peer._accepted.Writer.TryWrite(new InMemoryStream(there.Reader, back?.Writer, thereEnded, backEnded, _ended.Token))
+            ? Task.FromResult<ITransportStream>(new InMemoryStream(back?.Reader, there.Writer, backEnded, thereEnded, _ended.Token))
             : Task.FromException<ITransportStream>(Closed.Result);
     }
 
@@ -66,11 +67,14 @@ internal sealed class InMemoryConnection : ITransportConnection
     }
 }
 
-internal sealed class InMemoryStream(PipeReader? reader, PipeWriter? writer, CancellationToken ended) : ITransportStream
+internal sealed class InMemoryStream(
+    PipeReader? reader, PipeWriter? writer, TaskCompletionSource readingEnded, TaskCompletionSource writingEnded, CancellationToken ended) : ITransportStream
 {
     private volatile bool _hasStopped;
 
     public bool IsBidirectional => reader is not null && writer is not null;
+
+    public Task WritingEnded => Task.WhenAny(writingEnded.Task, Task.Delay(Timeout.Infinite, ended));
 
     public async ValueTask<int> ReadAsync(Memory<byte> buffer)
     {
@@ -116,12 +120,17 @@ internal sealed class InMemoryStream(PipeReader? reader, PipeWriter? writer, Can
 
     private static QuicException Stopped => new("This side stopped reading.");
 
-    public void Reset(ulong errorCode) => writer!.Complete(new QuicException("Reset there.", errorCode));
+    public void Reset(ulong errorCode)
+    {
+        writer!.Complete(new QuicException("Reset there.", errorCode));
+        writingEnded.TrySetResult();
+    }
 
     public void StopReading(ulong errorCode)
     {
         _hasStopped = true;
         reader!.CancelPendingRead();
         reader.Complete(); // The other side can't write any more.
+        readingEnded.TrySetResult();
     }
 }

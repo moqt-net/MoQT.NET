@@ -5,6 +5,9 @@ internal interface ITransportStream
 {
     bool IsBidirectional { get; }
 
+    /// <summary>Completes when nothing more can be written: the other side stopped reading, this side gave up, or the stream or its connection is over.</summary>
+    Task WritingEnded { get; }
+
     /// <summary>Waits for bytes and copies them into <paramref name="buffer"/>, which can't be empty. Returns 0 at the end of the stream.</summary>
     ValueTask<int> ReadAsync(Memory<byte> buffer);
 
