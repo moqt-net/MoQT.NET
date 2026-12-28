@@ -27,6 +27,9 @@ internal sealed class Publication(
     /// <summary>Cancelled when either side ends the subscription.</summary>
     public CancellationToken Over => _over.Token;
 
+    /// <summary>Completes if the subscriber asks for the subscription to be moved.</summary>
+    public Task<GoawayMessage> Goaway => request.Goaway;
+
     /// <summary>Starts a part of a group. The subscriber hears of it with its first object.</summary>
     /// <param name="groupId">The group that its objects are in.</param>
     /// <param name="subgroupId">Tells it from the group's other parts.</param>

@@ -2,6 +2,9 @@ namespace MoQT.NET;
 
 internal sealed class MoqtDraft18() : MoqtDraft(18)
 {
+    // Section "GOAWAY": the request ID is "Present only when sent on the control stream".
+    public override bool HasRequestIdInGoaway => true;
+
     /// <summary>Section "Subscription Filters": the length of the filter, then its type and fields.</summary>
     public override void WriteFilter(MessageWriter writer, LocationFilter filter)
     {

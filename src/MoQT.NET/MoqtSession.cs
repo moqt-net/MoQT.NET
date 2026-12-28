@@ -16,6 +16,7 @@ internal sealed class MoqtSession
     private readonly bool _isServer;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<Exception> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<GoawayMessage> _goaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Exception? _error;
     private ulong _nextRequestId;
     private ulong _nextPeerRequestId;
@@ -33,6 +34,9 @@ internal sealed class MoqtSession
 
     /// <summary>Completes when the session has ended, with the reason. It never fails.</summary>
     public Task<Exception> Closed => _closed.Task;
+
+    /// <summary>Completes if the other side asks for a new session. What's going on in this one can still be finished.</summary>
+    public Task<GoawayMessage> Goaway => _goaway.Task;
 
     /// <summary>How long to wait for a message that streams of objects have overtaken, or for streams that a message has.</summary>
     public TimeSpan ReorderingLimit { get; set; } = TimeSpan.FromSeconds(5);
@@ -111,8 +115,13 @@ internal sealed class MoqtSession
     private async Task<T> RequestAsync<T>(
         Action<MessageWriter, MoqtDraft> write, ulong answerType, Func<RequestStream, ReadOnlyMemory<byte>, T> start, CancellationToken cancellationToken)
     {
+        if (Goaway.IsCompleted)
+        {
+            throw new RequestException(new(RequestError.GoingAway, RetryInterval: 0, "The other side has asked for a new session."));
+        }
+
         ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: true, RequestStream.Priority, cancellationToken).ConfigureAwait(false);
-        var request = new RequestStream(stream);
+        var request = new RequestStream(stream, _isServer);
         using CancellationTokenRegistration giveUp = cancellationToken.UnsafeRegister(static request => ((RequestStream)request!).Cancel(), request);
         try
         {
@@ -224,7 +233,7 @@ internal sealed class MoqtSession
         else if (type is { } request && RequestStream.IsType(request) && stream.IsBidirectional)
         {
             await _peerSetup.Task.ConfigureAwait(false);
-            await ReadRequestAsync(new RequestStream(stream, reader), request, await reader.ReadBodyAsync().ConfigureAwait(false)).ConfigureAwait(false);
+            await ReadRequestAsync(new RequestStream(stream, _isServer, reader), request, await reader.ReadBodyAsync().ConfigureAwait(false)).ConfigureAwait(false);
         }
         else if (type == PaddingType && !stream.IsBidirectional)
         {
@@ -319,9 +328,13 @@ internal sealed class MoqtSession
         try
         {
             OnSetup(SetupMessage.Read((await reader.ReadBodyAsync().ConfigureAwait(false)).Span));
-            if (await reader.ReadNumberAsync().ConfigureAwait(false) is ulong type)
+            while (await reader.ReadNumberAsync().ConfigureAwait(false) is { } type)
             {
-                throw new MoqtException(SessionError.ProtocolViolation, $"The control stream has a message of the unknown type 0x{type:x}.");
+                if (type != GoawayMessage.Type || !_goaway.TrySetResult(GoawayMessage.Read(
+                    (await reader.ReadBodyAsync().ConfigureAwait(false)).Span, _isServer, _connection.Draft.HasRequestIdInGoaway)))
+                {
+                    throw new MoqtException(SessionError.ProtocolViolation, $"The control stream has a message of the type 0x{type:x}, which can't be there.");
+                }
             }
         }
         catch (QuicException)
