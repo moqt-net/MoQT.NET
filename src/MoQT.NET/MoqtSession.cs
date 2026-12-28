@@ -1,3 +1,4 @@
+using System.Text;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
 
@@ -17,9 +18,11 @@ internal sealed class MoqtSession
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<Exception> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<GoawayMessage> _goaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<GoawayMessage> _ownGoaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Exception? _error;
     private ulong _nextRequestId;
     private ulong _nextPeerRequestId;
+    private ulong _afterPeerRequests;
     private ulong _lastAlias;
 
     private MoqtSession(ITransportConnection connection, bool isServer)
@@ -27,6 +30,7 @@ internal sealed class MoqtSession
         _connection = connection;
         _isServer = isServer;
         (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
+        _afterPeerRequests = _nextPeerRequestId;
     }
 
     /// <summary>The setup message from the other side.</summary>
@@ -68,6 +72,26 @@ internal sealed class MoqtSession
     }
 
     public Task CloseAsync() => EndAsync(new QuicException("The session was closed.") { IsLocal = true });
+
+    /// <summary>
+    /// Asks the other side for a new session and turns down its new requests. Completes when it has closed this one,
+    /// or closes it after a while. Drafts 18 and 22, section "GOAWAY".
+    /// </summary>
+    /// <param name="uri">Where the new session is, or nothing if that's where this one is. Only a server can name one.</param>
+    /// <param name="timeout">How long the other side has, or zero for as long as it needs.</param>
+    public async Task GoAwayAsync(string uri, TimeSpan timeout)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(Encoding.UTF8.GetByteCount(uri), _isServer ? GoawayMessage.MaxUriLength : 0, nameof(uri));
+        _ownGoaway.SetResult(new(uri, (ulong)timeout.TotalMilliseconds));
+        try
+        {
+            await Closed.WaitAsync(timeout == TimeSpan.Zero ? Timeout.InfiniteTimeSpan : timeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            await EndAsync(new MoqtException(SessionError.GoawayTimeout, "The other side didn't close the session in time.")).ConfigureAwait(false);
+        }
+    }
 
     /// <summary>Waits for each track that the other side asks for, until the session ends.</summary>
     public IAsyncEnumerable<SubscribeRequest> ReadRequestsAsync(CancellationToken cancellationToken) => _requests.Reader.ReadAllAsync(cancellationToken);
@@ -194,8 +218,22 @@ internal sealed class MoqtSession
         // Section "Scheduling Algorithm": control streams go before all others.
         ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: false, priority: ushort.MaxValue, CancellationToken.None).ConfigureAwait(false);
         await setup.SendAsync(stream).ConfigureAwait(false);
+        if (await Task.WhenAny(_ownGoaway.Task, stream.WritingEnded).ConfigureAwait(false) == _ownGoaway.Task)
+        {
+            WriteGoaway(setup);
+            await setup.SendAsync(stream).ConfigureAwait(false);
+        }
+
         await stream.WritingEnded.ConfigureAwait(false);
         throw new MoqtException(SessionError.ProtocolViolation, "The other side stopped reading the control stream.");
+    }
+
+    private void WriteGoaway(MessageWriter writer)
+    {
+        lock (_earlyRequestIds)
+        {
+            _ownGoaway.Task.Result.Write(writer, _connection.Draft.HasRequestIdInGoaway ? _afterPeerRequests : null);
+        }
     }
 
     private async Task AcceptStreamsAsync()
@@ -260,6 +298,11 @@ internal sealed class MoqtSession
         CheckRequestId(new MessageReader(body.Span).ReadNumber());
         try
         {
+            if (_ownGoaway.Task.IsCompleted)
+            {
+                throw new RequestException(new(RequestError.GoingAway, RetryInterval: 0, "Ask in a new session."));
+            }
+
             if (type != SubscribeMessage.Type)
             {
                 throw new RequestException(new(RequestError.NotSupported, RetryInterval: 0, "Only subscriptions are supported."));
@@ -305,6 +348,7 @@ internal sealed class MoqtSession
                 throw new MoqtException(SessionError.InvalidRequestId, $"The request ID {id} is wrong or was used before.");
             }
 
+            _afterPeerRequests = Math.Max(_afterPeerRequests, id + 2);
             if (_earlyRequestIds.Count > MaxEarlyRequests)
             {
                 _nextPeerRequestId = _earlyRequestIds.Min(); // The ones before it were cancelled too soon to be seen.

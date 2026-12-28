@@ -92,6 +92,42 @@ public class PublicationTests
         Assert.Equal(code, code is null ? null : (ulong)Assert.IsType<MoqtException>(await session.Closed).Error);
     }
 
+    // Section "GOAWAY". In draft 18 it says which requests it's too late for, and later ones "MUST be rejected". GOING_AWAY is 0x6.
+    [Theory]
+    [InlineData(22, "00", "10000b" + "08" + "6d6f71743a2f2f62" + "9388")]
+    [InlineData(18, "00", "10000c" + "08" + "6d6f71743a2f2f62" + "9388" + "02")]
+    [InlineData(18, "04", "10000c" + "08" + "6d6f71743a2f2f62" + "9388" + "06")]
+    [InlineData(18, null, "10000c" + "08" + "6d6f71743a2f2f62" + "9388" + "00")]
+    public async Task A_server_can_send_its_client_to_a_new_session(int draft, string? requestId, string goaway)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        MoqtSession session = await StartAsync();
+        ITransportStream control = await _client.AcceptStreamAsync(Cancel);
+        await ReadAsync(control, count: 100); // The setup message.
+        if (requestId is not null)
+        {
+            await OpenAsync("030007" + requestId + Track + "00");
+            await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        }
+
+        _ = session.GoAwayAsync("moqt://b", TimeSpan.FromMilliseconds(5000));
+
+        Assert.Equal(goaway, await ReadAsync(control, count: 100));
+    }
+
+    [Fact]
+    public async Task Requests_that_come_after_a_goaway_are_turned_down()
+    {
+        MoqtSession session = await StartAsync();
+        _ = session.GoAwayAsync("", TimeSpan.Zero);
+
+        ITransportStream request = await OpenAsync("030007" + "00" + Track + "00");
+
+        Assert.StartsWith("05", await ReadAsync(request, count: 3));
+        Assert.Equal("06", await ReadAsync(request, count: 1));
+        Assert.False(session.Closed.IsCompleted);
+    }
+
     // Section "Session initialization": "Bidirectional streams MUST NOT begin with any other message type".
     [Theory]
     [InlineData("040002" + "0700", true)]

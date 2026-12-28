@@ -10,6 +10,7 @@ internal enum SessionError : ulong
     DuplicateTrackAlias = 0x5,
     InvalidPath = 0x8,
     MalformedPath = 0x9,
+    GoawayTimeout = 0x10,
     InvalidAuthority = 0x19,
     MalformedAuthority = 0x1A,
 }
@@ -17,7 +18,7 @@ internal enum SessionError : ulong
 /// <summary>Drafts 18 and 22, section "Malformed Tracks": a track that nobody can use, though its session goes on.</summary>
 internal sealed class MalformedTrackException(string message) : Exception(message);
 
-/// <summary>The other side broke the rules of MoQT, so its session has to be closed.</summary>
+/// <summary>The other side broke the rules of MoQT, or didn't leave when it was asked to, so its session has to be closed.</summary>
 internal sealed class MoqtException(SessionError error, string message) : Exception(message)
 {
     public SessionError Error { get; } = error;

@@ -120,7 +120,7 @@ internal sealed record GoawayMessage(string Uri, ulong Timeout)
 {
     public const ulong Type = 0x10;
 
-    private const int MaxUriLength = 8192;
+    public const int MaxUriLength = 8192;
 
     /// <param name="body">The message, after its type and length.</param>
     /// <param name="isServer">Whether a server got it.</param>
@@ -142,6 +142,19 @@ internal sealed record GoawayMessage(string Uri, ulong Timeout)
 
         reader.End();
         return message;
+    }
+
+    public void Write(MessageWriter writer, ulong? requestId)
+    {
+        writer.Begin(Type);
+        writer.WriteString(Uri);
+        writer.WriteNumber(Timeout);
+        if (requestId is { } id)
+        {
+            writer.WriteNumber(id);
+        }
+
+        writer.End();
     }
 }
 
