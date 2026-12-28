@@ -101,6 +101,7 @@ internal static unsafe class MsQuic
         public readonly delegate* unmanaged<nint, Buffer*, uint, uint, nint, int> StreamSend;
         private readonly nint _streamReceiveComplete;
         public readonly delegate* unmanaged<nint, byte, int> StreamReceiveSetEnabled;
+        public readonly delegate* unmanaged<nint, Buffer*, uint, uint, void*, int> DatagramSend;
     }
 
     /// <summary>QUIC_BUFFER.</summary>
@@ -150,6 +151,9 @@ internal static unsafe class MsQuic
         public const int ShutdownByPeer = 2;
         public const int ShutdownComplete = 3;
         public const int PeerStreamStarted = 6;
+        public const int DatagramStateChanged = 10;
+        public const int DatagramReceived = 11;
+        public const int DatagramSendStateChanged = 12;
 
         [FieldOffset(0)]
         public int Type;
@@ -165,6 +169,15 @@ internal static unsafe class MsQuic
 
         [FieldOffset(8)]
         public nint PeerStream;
+
+        [FieldOffset(8)]
+        public Buffer* Datagram;
+
+        [FieldOffset(8)]
+        public void* DatagramSendContext;
+
+        [FieldOffset(10)]
+        public ushort MaxDatagramSize;
 
         [FieldOffset(16)]
         public uint PeerStreamFlags;
@@ -228,6 +241,8 @@ internal static unsafe class MsQuic
     public struct Settings
     {
         public const ulong PeerStreamCountsSet = 0xC0000;
+        public const ulong DatagramReceiveSet = 0x8000000;
+        public const byte DatagramReceiveFlag = 0x8;
 
         [FieldOffset(0)]
         public ulong IsSet;
@@ -237,5 +252,8 @@ internal static unsafe class MsQuic
 
         [FieldOffset(96)]
         public ushort PeerUnidirectionalStreams;
+
+        [FieldOffset(106)]
+        public byte Flags;
     }
 }

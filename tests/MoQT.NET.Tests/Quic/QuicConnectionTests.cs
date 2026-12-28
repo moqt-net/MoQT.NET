@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using MoQT.NET.Quic;
 
@@ -100,6 +101,38 @@ public sealed class QuicConnectionTests : IDisposable
 
         await Task.WhenAll(second.Closed, third.Closed).WaitAsync(Cancel);
         Assert.False(first.Closed.IsCompleted);
+    }
+
+    // Drafts 18 and 22, section "Session establishment": both sides have to support the QUIC DATAGRAM extension.
+    [Fact]
+    public async Task Both_sides_can_send_datagrams()
+    {
+        await using QuicListener listener = Listen(s_bothDrafts);
+        await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
+        await using QuicConnection server = await listener.AcceptAsync(Cancel);
+        byte[] largest = RandomNumberGenerator.GetBytes(client.MaxDatagramSize);
+
+        client.SendDatagram(largest);
+        server.SendDatagram("moqt"u8);
+
+        Assert.Equal(largest, await server.ReceiveDatagramAsync(Cancel));
+        Assert.Equal("moqt"u8.ToArray(), await client.ReceiveDatagramAsync(Cancel));
+        Assert.InRange(client.MaxDatagramSize, 1000, ushort.MaxValue);
+        Assert.Throws<QuicException>(() => client.SendDatagram(new byte[ushort.MaxValue]));
+    }
+
+    [Fact]
+    public async Task Datagrams_end_with_their_connection()
+    {
+        await using QuicListener listener = Listen(s_bothDrafts);
+        await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
+        await using QuicConnection server = await listener.AcceptAsync(Cancel);
+        Task<byte[]> receiving = client.ReceiveDatagramAsync(Cancel);
+
+        await server.CloseAsync(0x3);
+
+        Assert.Equal(0x3ul, (await Assert.ThrowsAsync<QuicException>(() => receiving)).ErrorCode);
+        Assert.Equal(0x3ul, Assert.Throws<QuicException>(() => client.SendDatagram("moqt"u8)).ErrorCode);
     }
 
     private QuicListener Listen(params MoqtDraft[] drafts) =>

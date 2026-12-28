@@ -20,9 +20,10 @@ internal sealed unsafe class QuicConfiguration : IDisposable
         nint handle;
         MsQuic.Settings settings = new()
         {
-            IsSet = MsQuic.Settings.PeerStreamCountsSet,
+            IsSet = MsQuic.Settings.PeerStreamCountsSet | MsQuic.Settings.DatagramReceiveSet,
             PeerBidirectionalStreams = MaxPeerStreams,
             PeerUnidirectionalStreams = MaxPeerStreams,
+            Flags = MsQuic.Settings.DatagramReceiveFlag,
         };
         fixed (MsQuic.Buffer* alpns = ToAlpns(drafts))
         {
