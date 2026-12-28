@@ -11,6 +11,8 @@ namespace MoQT.NET;
 internal sealed class RequestStream(ITransportStream stream, bool isServer = false, TransportReader? reader = null)
 {
     public const ulong Cancelled = 0x1; // Section "Stream Reset Error Codes"
+    public const ulong InternalError = 0x0;
+    public const ulong FetchType = 0x16;
     public const ushort Priority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
 
     private readonly MessageWriter _writer = new();
@@ -34,7 +36,7 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
     /// Section "Session initialization": a request's stream starts with one of seven types, the same in both drafts.
     /// These are SUBSCRIBE, PUBLISH_NAMESPACE, TRACK_STATUS, FETCH, PUBLISH, SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS.
     /// </summary>
-    public static bool IsType(ulong type) => type is 0x3 or 0x6 or 0xD or 0x16 or 0x1D or 0x50 or 0x51;
+    public static bool IsType(ulong type) => type is 0x3 or 0x6 or 0xD or FetchType or 0x1D or 0x50 or 0x51;
 
     /// <summary>Sends a message, the end of the stream, or both. It doesn't fail if the other side stopped reading, because that side can still say why.</summary>
     public async Task SendAsync(Action<MessageWriter>? write = null, bool endStream = false)

@@ -79,6 +79,9 @@ internal sealed class MessageParameters
         set => Set(ParameterType.LocationFilter, value);
     }
 
+    /// <summary>Draft 22, section "FILL PARAMETERS Parameter": asks for older objects too, on a stream of their own.</summary>
+    public bool HasFill => _values.Exists(value => value.Type == ParameterType.FillParameters);
+
     public GroupOrder? GroupOrder
     {
         get => (GroupOrder?)Get<byte>(ParameterType.GroupOrder);
