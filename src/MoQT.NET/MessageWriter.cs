@@ -16,9 +16,9 @@ internal sealed class MessageWriter
     public void Clear() => _length = 0;
 
     /// <summary>Sends what's written, then clears it.</summary>
-    public async ValueTask SendAsync(ITransportStream stream)
+    public async ValueTask SendAsync(ITransportStream stream, bool endStream = false)
     {
-        await stream.WriteAsync(_buffer.AsMemory(0, _length), endStream: false).ConfigureAwait(false);
+        await stream.WriteAsync(_buffer.AsMemory(0, _length), endStream).ConfigureAwait(false);
         Clear();
     }
 

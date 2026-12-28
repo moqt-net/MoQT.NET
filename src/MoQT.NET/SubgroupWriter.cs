@@ -1,0 +1,53 @@
+namespace MoQT.NET;
+
+/// <summary>Writes the objects of a subgroup to a stream of its own. Drafts 18 and 22, section "Subgroup Header".</summary>
+internal sealed class SubgroupWriter
+{
+    private readonly ITransportStream _stream;
+    private readonly bool _hasProperties;
+    private readonly MessageWriter _fields = new();
+    private ulong _nextId;
+
+    public SubgroupWriter(ITransportStream stream, SubgroupHeader header)
+    {
+        _stream = stream;
+        _hasProperties = header.HasProperties;
+        header.Write(_fields); // It goes out with the first object.
+    }
+
+    /// <summary>Sends an object. Its payload and properties have to stay as they are until this completes.</summary>
+    /// <param name="objectId">Higher than the last one.</param>
+    /// <param name="payload">Only a normal object can have one.</param>
+    /// <param name="status">What the object says about its group or track.</param>
+    /// <param name="properties">Keys and values as in a message. Only a normal object can have them, and only if the header says so.</param>
+    public async ValueTask WriteAsync(
+        ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default)
+    {
+        if ((status != ObjectStatus.Normal && !(payload.IsEmpty && properties.IsEmpty)) || (!_hasProperties && !properties.IsEmpty))
+        {
+            throw new ArgumentException("This object can't have a payload or properties.");
+        }
+
+        _fields.WriteNumber(checked(objectId - _nextId));
+        _nextId = objectId + 1;
+        if (_hasProperties)
+        {
+            _fields.WriteBytes(properties.Span);
+        }
+
+        _fields.WriteNumber((ulong)payload.Length);
+        if (payload.IsEmpty)
+        {
+            _fields.WriteNumber((ulong)status);
+        }
+
+        await _fields.SendAsync(_stream).ConfigureAwait(false);
+        if (!payload.IsEmpty)
+        {
+            await _stream.WriteAsync(payload, endStream: false).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Ends the stream, which tells the other side that it has every object of the subgroup.</summary>
+    public ValueTask EndAsync() => _fields.SendAsync(_stream, endStream: true);
+}
