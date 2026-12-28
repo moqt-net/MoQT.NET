@@ -5,24 +5,62 @@ using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests.Quic;
 
-public class QuicConnectionTests
+public sealed class QuicConnectionTests : IDisposable
 {
-    private static readonly MoqtDraft[] s_drafts = [MoqtDraft.Draft22, MoqtDraft.Draft18];
+    private static readonly MoqtDraft[] s_bothDrafts = [MoqtDraft.Draft22, MoqtDraft.Draft18];
+
+    private readonly X509Certificate2 _certificate = TestCertificate.Create();
+    private readonly string _trustedFile = Path.GetTempFileName();
+
+    public QuicConnectionTests() => File.WriteAllText(_trustedFile, _certificate.ExportCertificatePem());
 
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
-    [Fact]
-    public async Task Connecting_fails_when_the_server_refuses()
+    public void Dispose()
     {
-        using X509Certificate2 certificate = TestCertificate.Create();
-        using var listener = new QuicListener(new IPEndPoint(IPAddress.IPv6Any, 0), s_drafts, certificate);
+        _certificate.Dispose();
+        File.Delete(_trustedFile);
+    }
 
-        await Assert.ThrowsAsync<QuicException>(() => QuicConnection.ConnectAsync("localhost", listener.Port, s_drafts, null, Cancel));
+    // Drafts 18 and 22, section "Session establishment": the draft is agreed through ALPN.
+    [Theory]
+    [InlineData(22, 22, 18)]
+    [InlineData(18, 18)]
+    public async Task Both_sides_agree_on_the_newest_draft_they_share(int agreed, params int[] server)
+    {
+        await using QuicListener listener = Listen([.. server.Cast<MoqtDraft>()]);
+        await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
+        await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
+
+        Assert.Equal((MoqtDraft)agreed, client.Draft);
+        Assert.Equal((MoqtDraft)agreed, accepted.Draft);
+    }
+
+    [Fact]
+    public async Task Connecting_fails_without_a_shared_draft()
+    {
+        await using QuicListener listener = Listen(MoqtDraft.Draft18);
+
+        await Assert.ThrowsAsync<QuicException>(() => ConnectAsync(listener, [MoqtDraft.Draft22]));
+    }
+
+    [Theory]
+    [InlineData("localhost", false)]
+    [InlineData("127.0.0.1", true)]
+    public async Task Connecting_fails_when_the_certificate_is_untrusted_or_for_another_host(string host, bool trusted)
+    {
+        await using QuicListener listener = Listen(s_bothDrafts);
+
+        await Assert.ThrowsAsync<QuicException>(() =>
+            QuicConnection.ConnectAsync(host, listener.Port, s_bothDrafts, trusted ? _trustedFile : null, Cancel));
+
+        // The same listener takes a client that trusts the certificate and uses the right name.
+        await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
     }
 
     [Fact]
     public async Task Connecting_to_port_0_fails() =>
-        await Assert.ThrowsAsync<QuicException>(() => QuicConnection.ConnectAsync("localhost", 0, s_drafts, null, Cancel));
+        await Assert.ThrowsAsync<QuicException>(() => QuicConnection.ConnectAsync("localhost", 0, s_bothDrafts, _trustedFile, Cancel));
 
     [Fact]
     public async Task Connecting_can_be_cancelled()
@@ -32,6 +70,24 @@ public class QuicConnectionTests
         using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            QuicConnection.ConnectAsync("127.0.0.1", port, s_drafts, null, cancelled.Token));
+            QuicConnection.ConnectAsync("127.0.0.1", port, s_bothDrafts, _trustedFile, cancelled.Token));
     }
+
+    [Fact]
+    public async Task Closing_ends_both_sides()
+    {
+        await using QuicListener listener = Listen(s_bothDrafts);
+        await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
+        await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
+
+        await client.CloseAsync(errorCode: 0);
+
+        await accepted.Closed.WaitAsync(Cancel);
+    }
+
+    private QuicListener Listen(params MoqtDraft[] drafts) =>
+        new(new IPEndPoint(IPAddress.IPv6Any, 0), drafts, _certificate);
+
+    private Task<QuicConnection> ConnectAsync(QuicListener listener, MoqtDraft[] drafts) =>
+        QuicConnection.ConnectAsync("localhost", listener.Port, drafts, _trustedFile, Cancel);
 }

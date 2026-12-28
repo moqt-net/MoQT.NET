@@ -13,24 +13,24 @@ public sealed class QuicListenerTests : IDisposable
     [Theory]
     [InlineData("::")]
     [InlineData("127.0.0.1")]
-    public void Listening_on_port_0_picks_a_free_port(string address)
+    public async Task Listening_on_port_0_picks_a_free_port(string address)
     {
-        using QuicListener first = Listen(address, port: 0);
-        using QuicListener second = Listen(address, port: 0);
+        await using QuicListener first = Listen(address, port: 0);
+        await using QuicListener second = Listen(address, port: 0);
 
         Assert.NotEqual(0, first.Port);
         Assert.NotEqual(first.Port, second.Port);
     }
 
     [Fact]
-    public void A_port_is_taken_until_its_listener_is_disposed()
+    public async Task A_port_is_taken_until_its_listener_is_disposed()
     {
         QuicListener first = Listen("127.0.0.1", port: 0);
         Assert.Throws<QuicException>(() => Listen("127.0.0.1", first.Port));
 
-        first.Dispose();
+        await first.DisposeAsync();
 
-        Listen("127.0.0.1", first.Port).Dispose();
+        await Listen("127.0.0.1", first.Port).DisposeAsync();
     }
 
     private QuicListener Listen(string address, int port) =>
