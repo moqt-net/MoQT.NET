@@ -6,14 +6,15 @@ namespace MoQT.NET.Tests;
 public class SubscriptionTests
 {
     private const string Setup = "af000000";
-    private const string Subscribe = "030007" + "00" + "010161" + "0162" + "00"; // The track a--b.
+    private const string Track = "010161" + "0162"; // a--b
+    private const string Subscribe = "030007" + "00" + Track + "00";
     private const string SubscribeOk = "040002" + "07" + "00";
     private const string Subgroup = "30" + "07" + "03" + "00" + "01aa"; // The first object of group 3.
 
     private static readonly TrackName s_track = new(["a"], "b");
 
-    private readonly InMemoryConnection _client;
-    private readonly InMemoryConnection _server;
+    private InMemoryConnection _client;
+    private InMemoryConnection _server;
 
     public SubscriptionTests() => (_client, _server) = InMemoryConnection.CreatePair();
 
@@ -94,6 +95,74 @@ public class SubscriptionTests
         await request.SendAsync(new RequestErrorMessage(RequestError.DoesNotExist, RetryInterval: 0, "no").Write, endStream: true);
 
         Assert.Equal(0, await ReadAsync(await AcceptRequestAsync("050005" + "1000" + "026e6f")));
+    }
+
+    // Section "PUBLISH": a publisher can send objects "possibly before PUBLISH_OK". Draft 18 lets the answer say how they're sent.
+    [Theory]
+    [InlineData(22, "070003" + "010809")]
+    [InlineData(18, "070005" + "020809" + "1805")]
+    public async Task An_offered_track_can_be_accepted(int draft, string answer)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        MoqtSession session = await StartAsync();
+        ITransportStream request = await OfferAsync("01" + Track + "07" + "01090402" + "0e05");
+        await OpenAsync(Subgroup, endStream: true);
+
+        PublishRequest offer = await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+        Assert.Equal((s_track, new Location(4, 2)), (offer.Message.Track, offer.Message.Parameters.LargestObject!.Value));
+        Subscription subscription = await offer.AcceptAsync(new() { Expires = 9, SubscriberPriority = draft == 18 ? 5 : null });
+
+        Assert.Equal([0x0e, 0x05], subscription.Answer.Properties);
+        Assert.Equal(answer, await ReadHexAsync(request));
+        Assert.True(await (await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel)).ReadAsync());
+        await SendAsync(request, "0b0003" + "020100", endStream: true);
+        Assert.Equal(0, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel));
+        Assert.Equal(2ul, (await subscription.Done)?.StatusCode);
+    }
+
+    // Section "PUBLISH": the subscriber should "abandon reading any publisher initiated streams". UNINTERESTED is 0x20.
+    [Fact]
+    public async Task An_offered_track_can_be_turned_down()
+    {
+        MoqtSession session = await StartAsync();
+        ITransportStream request = await OfferAsync("01" + Track + "07" + "00");
+        ITransportStream early = await OpenAsync(Subgroup);
+
+        await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).RejectAsync(new(RequestError.Uninterested, RetryInterval: 0, "no"));
+
+        Assert.Equal("050005" + "2000" + "026e6f", await ReadHexAsync(request));
+        Assert.Equal(0, await ReadAsync(request));
+        foreach (ITransportStream stream in new[] { early, await OpenAsync(Subgroup) })
+        {
+            await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(stream).WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        }
+
+        await OfferAsync("03" + "010161" + "0163" + "07" + "00"); // Now another track can have the alias.
+        Assert.Equal(new(["a"], "c"), (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).Message.Track);
+    }
+
+    // Sections "Mandatory Track Properties", "Session-Level Tracks and Namespaces" and "Track Alias".
+    [Theory]
+    [InlineData("03" + Track + "08" + "00" + "c04000" + "00", 0x33, null)]
+    [InlineData("03" + "01082e73657373696f6e" + "0162" + "08" + "00", 0x10, null)]
+    [InlineData("03" + Track + "07" + "00", 0x0, null)] // The same track under the same alias, which we can't tell apart.
+    [InlineData("03" + "010161" + "0163" + "07" + "00", null, 0x5ul)]
+    [InlineData("01" + "010161" + "0163" + "08" + "00", null, 0x4ul)]
+    public async Task Some_offers_never_reach_the_application(string offer, int? refusal, ulong? code)
+    {
+        MoqtSession session = await StartAsync();
+        await OfferAsync("01" + Track + "07" + "00");
+        await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+
+        ITransportStream request = await OfferAsync(offer);
+
+        if (refusal is { } error)
+        {
+            Assert.Equal($"{error:x2}", (await ReadHexAsync(request))[6..8]);
+            Assert.False(session.Closed.IsCompleted);
+        }
+
+        Assert.Equal(code, code is null ? null : (ulong)Assert.IsType<MoqtException>(await session.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).Error);
     }
 
     // Section "Request Cancellation and Rejection". CANCELLED is 0x1.
@@ -434,6 +503,12 @@ public class SubscriptionTests
         await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream)); // By then the other side knows.
     }
 
+    private static async Task<string> ReadHexAsync(ITransportStream stream)
+    {
+        byte[] bytes = new byte[2000];
+        return Convert.ToHexStringLower(bytes.AsSpan(0, await stream.ReadAsync(bytes)));
+    }
+
     private static async Task<int> ReadAsync(ITransportStream stream) => await stream.ReadAsync(new byte[1]);
 
     private async Task<MoqtSession> StartAsync(bool isServer = false)
@@ -455,9 +530,11 @@ public class SubscriptionTests
         return (session, await subscribing, request);
     }
 
-    private async Task<ITransportStream> OpenAsync(string bytes, bool endStream = false)
+    private Task<ITransportStream> OfferAsync(string body) => OpenAsync($"1d{body.Length / 2:x4}{body}", bidirectional: true);
+
+    private async Task<ITransportStream> OpenAsync(string bytes, bool endStream = false, bool bidirectional = false)
     {
-        ITransportStream stream = await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
+        ITransportStream stream = await _server.OpenStreamAsync(bidirectional, priority: 0, Cancel);
         await SendAsync(stream, bytes, endStream);
         return stream;
     }
