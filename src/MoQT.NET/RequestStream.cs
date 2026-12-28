@@ -5,7 +5,7 @@ namespace MoQT.NET;
 /// <summary>Drafts 18 and 22, section "Session initialization": each request has a two-way stream of its own.</summary>
 internal sealed class RequestStream(ITransportStream stream)
 {
-    private const ulong Cancelled = 0x1; // Section "Stream Reset Error Codes"
+    public const ulong Cancelled = 0x1; // Section "Stream Reset Error Codes"
 
     private readonly TransportReader _reader = new(stream);
 
