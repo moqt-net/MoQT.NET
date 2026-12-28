@@ -54,7 +54,7 @@ internal sealed class MoqtSession
         {
             await work.ConfigureAwait(false);
         }
-        catch (Exception e) when (e is MoqtException or QuicException)
+        catch (Exception e)
         {
             await EndAsync(e).ConfigureAwait(false);
         }
@@ -63,8 +63,13 @@ internal sealed class MoqtSession
     private async Task EndAsync(Exception error)
     {
         Interlocked.CompareExchange(ref _error, error, null); // The first error is the cause of any others.
-        ulong code = (ulong)((error as MoqtException)?.Error ?? SessionError.NoError);
-        QuicException reason = await _connection.CloseAsync(code).ConfigureAwait(false);
+        SessionError code = error switch
+        {
+            MoqtException broken => broken.Error,
+            QuicException => SessionError.NoError,
+            _ => SessionError.InternalError, // A fault of our own.
+        };
+        QuicException reason = await _connection.CloseAsync((ulong)code).ConfigureAwait(false);
         _closed.TrySetResult(reason.IsLocal ? _error : reason);
     }
 
