@@ -135,7 +135,7 @@ public class PublicationTests
         Assert.StartsWith("05", await ReadAsync(second, count: 3));
         Assert.Equal("19", await ReadAsync(second, count: 1));
         RequestException error = await Assert.ThrowsAsync<RequestException>(() => session.PublishAsync(s_track, new(), properties: [], Cancel));
-        Assert.Equal(RequestError.DuplicateSubscription, error.Error.ErrorCode);
+        Assert.Equal(RequestError.DuplicateSubscription, error.Error);
 
         switch (end)
         {
@@ -358,7 +358,7 @@ public class PublicationTests
 
         await SendAsync(await _client.AcceptStreamAsync(Cancel), "050005" + "2000" + "026e6f");
 
-        Assert.Equal(0x20ul, (ulong)(await Assert.ThrowsAsync<RequestException>(() => publishing)).Error.ErrorCode);
+        Assert.Equal(0x20ul, (ulong)(await Assert.ThrowsAsync<RequestException>(() => publishing)).Error);
     }
 
     // Section "Delivery Timeouts and Data Reliability": OBJECT_DELIVERY_TIMEOUT is property and parameter 0x2, in milliseconds.

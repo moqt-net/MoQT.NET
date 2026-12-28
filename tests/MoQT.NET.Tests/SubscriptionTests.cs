@@ -40,9 +40,10 @@ public class SubscriptionTests
     }
 
     [Theory]
-    [InlineData("050005" + "1000" + "026e6f", RequestError.DoesNotExist)]
-    [InlineData("", RequestError.InternalError)] // Section "Graceful Request Stream Closure": ending it too early.
-    public async Task A_request_can_fail_while_the_session_goes_on(string answer, object error)
+    [InlineData("050005" + "1000" + "026e6f", RequestError.DoesNotExist, null)]
+    [InlineData("050004" + "0983e9" + "00", RequestError.ExcessiveLoad, 1)] // Section "REQUEST_ERROR": "The minimum time (in milliseconds) [...] plus one".
+    [InlineData("", RequestError.InternalError, null)] // Section "Graceful Request Stream Closure": ending it too early.
+    public async Task A_request_can_fail_while_the_session_goes_on(string answer, RequestError error, int? retrySeconds)
     {
         MoqtSession session = await StartAsync();
         Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
@@ -51,7 +52,8 @@ public class SubscriptionTests
 
         await SendAsync(request, answer, endStream: true);
 
-        Assert.Equal(error, (await Assert.ThrowsAsync<RequestException>(() => subscribing)).Error.ErrorCode);
+        RequestException refusal = await Assert.ThrowsAsync<RequestException>(() => subscribing);
+        Assert.Equal((error, retrySeconds), (refusal.Error, (int?)refusal.RetryInterval?.TotalSeconds));
         Assert.Equal(0, await ReadAsync(request));
         Assert.False(session.Closed.IsCompleted);
     }
@@ -67,7 +69,7 @@ public class SubscriptionTests
         await StopReadingAsync(request);
         await SendAsync(request, "050005" + "1000" + "026e6f", endStream: true);
 
-        Assert.Equal(RequestError.DoesNotExist, (await Assert.ThrowsAsync<RequestException>(() => subscribing)).Error.ErrorCode);
+        Assert.Equal(RequestError.DoesNotExist, (await Assert.ThrowsAsync<RequestException>(() => subscribing)).Error);
         Assert.False(session.Closed.IsCompleted);
     }
 
@@ -245,7 +247,7 @@ public class SubscriptionTests
         if (draft == 18)
         {
             Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(asked))).ErrorCode);
-            Assert.Equal(isAnswered, await Record.ExceptionAsync(() => subscribing) is not RequestException { Error.ErrorCode: RequestError.DuplicateSubscription });
+            Assert.Equal(isAnswered, await Record.ExceptionAsync(() => subscribing) is not RequestException { Error: RequestError.DuplicateSubscription });
         }
         else
         {
@@ -525,7 +527,7 @@ public class SubscriptionTests
 
         await SendAsync(request, answer, endStream: true);
 
-        Assert.Equal(error, (await Assert.ThrowsAsync<RequestException>(() => changes[0])).Error.ErrorCode);
+        Assert.Equal(error, (await Assert.ThrowsAsync<RequestException>(() => changes[0])).Error);
         await Assert.ThrowsAsync<RequestException>(() => changes[1].WaitAsync(TimeSpan.FromSeconds(4), Cancel));
         await subscription.Done;
         await Assert.ThrowsAsync<RequestException>(() => subscription.UpdateAsync(new()));

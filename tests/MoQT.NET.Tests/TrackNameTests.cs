@@ -19,6 +19,21 @@ public class TrackNameTests
         Assert.Equal(name, Read(writer.Written.ToArray()));
     }
 
+    // An application that publishes tracks finds out from this which one it was asked for.
+    [Theory]
+    [InlineData("live,room-1", "chat")]
+    [InlineData("caf\u00e9", "")]
+    [InlineData("", "a--b.c")]
+    public void The_parts_of_a_name_can_be_read_back(string fields, string name)
+    {
+        string[] space = fields.Split(',', StringSplitOptions.RemoveEmptyEntries);
+
+        var track = new TrackName(space, name);
+
+        Assert.Equal(space, track.Namespace);
+        Assert.Equal(name, track.Name);
+    }
+
     // "between 0 and 32 Track Namespace Fields" and a name that's "possibly empty", all of any bytes.
     [Theory]
     [InlineData("0000", "--")]
