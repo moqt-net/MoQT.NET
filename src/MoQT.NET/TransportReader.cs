@@ -54,6 +54,36 @@ internal sealed class TransportReader(ITransportStream stream)
         return _buffer.AsMemory(_start - count, count);
     }
 
+    /// <summary>Waits for some bytes, which go straight into <paramref name="buffer"/> unless some have been read ahead.</summary>
+    public async ValueTask<int> ReadSomeAsync(Memory<byte> buffer)
+    {
+        int count = Math.Min(_end - _start, buffer.Length);
+        if (count > 0)
+        {
+            _buffer.AsSpan(_start, count).CopyTo(buffer.Span);
+            _start += count;
+            return count;
+        }
+
+        count = await stream.ReadAsync(buffer).ConfigureAwait(false);
+        return count > 0 ? count : throw EndedEarly();
+    }
+
+    public async ValueTask SkipAsync(ulong count)
+    {
+        while (count > 0)
+        {
+            if (_start == _end && !await TryFillAsync().ConfigureAwait(false))
+            {
+                throw EndedEarly();
+            }
+
+            int skipped = (int)Math.Min((ulong)(_end - _start), count);
+            _start += skipped;
+            count -= (ulong)skipped;
+        }
+    }
+
     private static MoqtException EndedEarly() => new(SessionError.ProtocolViolation, "A stream ends in the middle of a message.");
 
     /// <summary>Waits for more bytes. Returns false if the stream has ended.</summary>
