@@ -10,6 +10,8 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
 
     private readonly Channel<SubgroupReader> _subgroups = Channel.CreateUnbounded<SubgroupReader>(); // The other side can only open so many.
     private readonly TaskCompletionSource<PublishDoneMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private ulong _received;
+    private ulong? _expected;
 
     public TrackName Track { get; } = track;
 
@@ -23,13 +25,22 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
     public IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync(CancellationToken cancellationToken) => _subgroups.Reader.ReadAllAsync(cancellationToken);
 
     /// <summary>Takes a stream of objects. Returns false if the subscription is over.</summary>
-    public bool TryAdd(SubgroupReader subgroup) => _subgroups.Writer.TryWrite(subgroup);
+    public bool TryAdd(SubgroupReader subgroup)
+    {
+        lock (_subgroups)
+        {
+            bool isAdded = _subgroups.Writer.TryWrite(subgroup);
+            _received++;
+            EndIfComplete();
+            return isAdded;
+        }
+    }
 
     /// <summary>Tells the publisher to stop.</summary>
     public void Cancel() => request.Cancel();
 
-    /// <summary>Reads what the publisher says about the subscription until it ends.</summary>
-    public async Task RunAsync(MoqtDraft draft)
+    /// <summary>Reads what the publisher says about the subscription until it ends, and then waits a while for streams that are late.</summary>
+    public async Task RunAsync(MoqtDraft draft, TimeSpan limit)
     {
         PublishDoneMessage? done = null;
         try
@@ -55,11 +66,28 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
         finally
         {
             _done.TrySetResult(done);
-            _subgroups.Writer.TryComplete();
+            lock (_subgroups)
+            {
+                _expected = done?.StreamCount ?? 0;
+                EndIfComplete();
+            }
+
             while (done is null && _subgroups.Reader.TryRead(out SubgroupReader? unwanted))
             {
                 unwanted.Cancel();
             }
+        }
+
+        // Section "PUBLISH_DONE": the number can be unknown or wrong, and streams that are later than this are dropped.
+        await Task.Delay(limit).ConfigureAwait(false);
+        _subgroups.Writer.TryComplete();
+    }
+
+    private void EndIfComplete()
+    {
+        if (_received >= _expected)
+        {
+            _subgroups.Writer.TryComplete();
         }
     }
 }

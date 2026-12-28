@@ -216,13 +216,45 @@ public class SubscriptionTests
         Assert.True(await (await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel)).ReadAsync());
     }
 
+    // Section "PUBLISH_DONE": the number of streams says when everything is there. It can be unknown.
+    [Theory]
+    [InlineData("0b0003" + "020200", 5)]
+    [InlineData("0b000b" + "02ffffffffffffffffff00", 0.05)]
+    [InlineData("0b0003" + "020900", 0.05)]
+    public async Task A_subscription_ends_after_its_last_stream(string done, double limit)
+    {
+        (MoqtSession session, Subscription subscription, ITransportStream request) = await SubscribeAsync(TimeSpan.FromSeconds(limit));
+        await OpenAsync(Subgroup, endStream: true);
+        await SendAsync(request, done, endStream: true);
+        await subscription.Done;
+        await OpenAsync(Subgroup, endStream: true);
+
+        Assert.Equal(2, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        Assert.False(session.Closed.IsCompleted);
+    }
+
+    // Section "Track Alias": "Objects can be sent before the Subscriber knows the Track Alias".
+    [Fact]
+    public async Task One_stream_giving_up_leaves_the_others_waiting()
+    {
+        var subscriptions = new SubscriptionTable();
+        var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []));
+        Task<Subscription?> first = subscriptions.FindAsync(7, TimeSpan.FromSeconds(0.05));
+        Task<Subscription?> second = subscriptions.FindAsync(7, TimeSpan.FromSeconds(5));
+
+        Assert.Null(await first);
+        subscriptions.Add(subscription);
+
+        Assert.Same(subscription, await second);
+    }
+
     [Theory]
     [InlineData("30" + "08" + "03", false)] // Nobody asked for the alias 8.
-    [InlineData("30" + "07" + "03", true)] // Section "Track Alias": "Objects can arrive after a subscription has been cancelled."
+    [InlineData("30" + "07" + "03", true)] // Section "Track Alias": subscribers "retain sufficient state to quickly discard these unwanted Objects".
     [InlineData("f0132b3e28" + "0000", false)] // Section "Padding Streams"
     public async Task Streams_that_nobody_wants_are_stopped(string bytes, bool isCancelled)
     {
-        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync(TimeSpan.FromSeconds(0.05));
+        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync(TimeSpan.FromSeconds(isCancelled ? 5 : 0.05));
         if (isCancelled)
         {
             subscription.Cancel();
@@ -230,7 +262,7 @@ public class SubscriptionTests
 
         ITransportStream stream = await OpenAsync(bytes);
 
-        await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(stream).WaitAsync(Cancel));
+        await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(stream).WaitAsync(TimeSpan.FromSeconds(4), Cancel));
         Assert.False(session.Closed.IsCompleted);
     }
 
