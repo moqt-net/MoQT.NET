@@ -1,8 +1,12 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 
 namespace MoQT.NET;
 
-/// <summary>Reads numbers and messages from a stream. Its buffer only grows to hold bytes that have arrived.</summary>
+/// <summary>
+/// Reads numbers and messages from a stream. Its buffer only grows to hold bytes that have arrived.
+/// The methods with a pooled builder run for each object, and use their memory again even when they have to wait.
+/// </summary>
 internal sealed class TransportReader(ITransportStream stream)
 {
     private byte[] _buffer = new byte[256];
@@ -13,6 +17,7 @@ internal sealed class TransportReader(ITransportStream stream)
     public void Cancel() => stream.StopReading((ulong)StreamError.Cancelled);
 
     /// <summary>Reads the type of a stream or message, or another number. Returns null if the stream has ended.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<ulong?> ReadNumberAsync()
     {
         ulong value;
@@ -40,9 +45,11 @@ internal sealed class TransportReader(ITransportStream stream)
     }
 
     /// <summary>Reads a number that has to be there.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<ulong> ReadFieldAsync() => await ReadNumberAsync().ConfigureAwait(false) ?? throw EndedEarly();
 
     /// <summary>Reads this many bytes, which can be used until the next read.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<ReadOnlyMemory<byte>> ReadBytesAsync(int count)
     {
         while (_end - _start < count)
@@ -58,6 +65,7 @@ internal sealed class TransportReader(ITransportStream stream)
     }
 
     /// <summary>Waits for some bytes, which go straight into <paramref name="buffer"/> unless some have been read ahead.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<int> ReadSomeAsync(Memory<byte> buffer)
     {
         int count = Math.Min(_end - _start, buffer.Length);
@@ -72,6 +80,7 @@ internal sealed class TransportReader(ITransportStream stream)
         return count > 0 ? count : throw EndedEarly();
     }
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     public async ValueTask SkipAsync(ulong count)
     {
         while (count > 0)
@@ -90,6 +99,7 @@ internal sealed class TransportReader(ITransportStream stream)
     private static MoqtException EndedEarly() => new(SessionError.ProtocolViolation, "A stream ends in the middle of a message.");
 
     /// <summary>Waits for more bytes. Returns false if the stream has ended.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> TryFillAsync()
     {
         if (_end == _buffer.Length)

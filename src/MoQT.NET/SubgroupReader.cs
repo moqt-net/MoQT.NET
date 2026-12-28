@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET;
@@ -31,10 +32,14 @@ internal sealed class SubgroupReader(
     public ulong PayloadLength { get; private set; }
 
     /// <summary>Goes on to the next object, passing over what's left of the last payload. Returns false at the end of the subgroup.</summary>
-    public ValueTask<bool> ReadAsync() => CheckAsync(ReadObjectAsync());
+    /// <remarks>Await the result once, because later reads use its memory again.</remarks>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    public async ValueTask<bool> ReadAsync() => await CheckAsync(ReadObjectAsync()).ConfigureAwait(false);
 
     /// <summary>Waits for a part of the payload and copies it into <paramref name="buffer"/>. Returns 0 at the end of the payload.</summary>
-    public ValueTask<int> ReadPayloadAsync(Memory<byte> buffer) => CheckAsync(ReadPartAsync(buffer));
+    /// <remarks>Await the result once, because later reads use its memory again.</remarks>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    public async ValueTask<int> ReadPayloadAsync(Memory<byte> buffer) => await CheckAsync(ReadPartAsync(buffer)).ConfigureAwait(false);
 
     /// <summary>Tells the other side that the rest isn't wanted.</summary>
     public void Cancel()
@@ -43,6 +48,7 @@ internal sealed class SubgroupReader(
         _cutOff.Unregister();
     }
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<T> CheckAsync<T>(ValueTask<T> reading)
     {
         try
@@ -61,6 +67,7 @@ internal sealed class SubgroupReader(
         }
     }
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> ReadObjectAsync()
     {
         await reader.SkipAsync(_payloadLeft).ConfigureAwait(false);
@@ -94,6 +101,7 @@ internal sealed class SubgroupReader(
         return true;
     }
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<int> ReadPartAsync(Memory<byte> buffer)
     {
         if (_payloadLeft == 0)
@@ -107,6 +115,7 @@ internal sealed class SubgroupReader(
         return count;
     }
 
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask ReadPropertiesAsync()
     {
         ulong length = await reader.ReadFieldAsync().ConfigureAwait(false);
