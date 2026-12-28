@@ -1,0 +1,34 @@
+namespace MoQT.NET;
+
+internal sealed class MoqtDraft18() : MoqtDraft(18)
+{
+    /// <summary>Section "Subscription Filters": the length of the filter, then its type and fields.</summary>
+    public override void WriteFilter(MessageWriter writer, LocationFilter filter)
+    {
+        var value = new MessageWriter();
+        value.WriteNumber(filter.Type switch
+        {
+            LocationFilterType.RelativeStart when filter.Start.Group == 0 => 1,
+            LocationFilterType.NextObject => 2,
+            LocationFilterType.Start => 3,
+            LocationFilterType.GroupRange => 4,
+            _ => throw new NotSupportedException($"{this} has no filter like {filter}."),
+        });
+        filter.WriteFields(value);
+        writer.WriteBytes(value.Written);
+    }
+
+    public override LocationFilter ReadFilter(ref MessageReader reader)
+    {
+        var value = new MessageReader(reader.ReadBytes());
+        LocationFilter filter = value.ReadNumber() switch
+        {
+            1 => new(LocationFilterType.RelativeStart),
+            2 => new(LocationFilterType.NextObject),
+            3 => LocationFilter.ReadFields(ref value, LocationFilterType.Start),
+            4 => LocationFilter.ReadFields(ref value, LocationFilterType.GroupRange),
+            var type => throw UnknownFilter(type),
+        };
+        return value.IsAtEnd ? filter : throw new MoqtException(SessionError.ProtocolViolation, "A filter is longer than its fields.");
+    }
+}

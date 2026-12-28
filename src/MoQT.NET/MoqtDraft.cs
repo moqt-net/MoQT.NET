@@ -1,19 +1,39 @@
+using System.Text;
+
 namespace MoQT.NET;
 
-/// <summary>The drafts of draft-ietf-moq-transport that this library speaks.</summary>
-internal enum MoqtDraft
+/// <summary>
+/// What is different between the drafts of draft-ietf-moq-transport that this library speaks. Each has a class of its own,
+/// and a connection picks one when it opens. What the drafts have in common isn't here.
+/// </summary>
+internal abstract class MoqtDraft
 {
-    Draft18 = 18,
-    Draft22 = 22,
-}
+    public static readonly MoqtDraft Draft18 = new MoqtDraft18();
+    public static readonly MoqtDraft Draft22 = new MoqtDraft22();
 
-internal static class MoqtDraftExtensions
-{
-    /// <summary>The name that both sides use to agree on a draft while connecting.</summary>
-    public static ReadOnlySpan<byte> ToAlpn(this MoqtDraft draft) => draft switch
+    private readonly byte[] _alpn;
+
+    protected MoqtDraft(int number)
     {
-        MoqtDraft.Draft18 => "moqt-18"u8,
-        MoqtDraft.Draft22 => "moqt-22"u8,
-        _ => throw new ArgumentOutOfRangeException(nameof(draft)),
-    };
+        Number = number;
+        byte[] alpn = Encoding.ASCII.GetBytes($"moqt-{number}");
+        _alpn = GC.AllocateUninitializedArray<byte>(alpn.Length, pinned: true);
+        alpn.CopyTo(_alpn, 0);
+    }
+
+    public int Number { get; }
+
+    /// <summary>The name that both sides use to agree on a draft while connecting. It stays at one address.</summary>
+    public ReadOnlySpan<byte> Alpn => _alpn;
+
+    public static MoqtDraft FromAlpn(ReadOnlySpan<byte> alpn) => alpn.SequenceEqual(Draft22.Alpn) ? Draft22 : Draft18;
+
+    /// <summary>Fails if the draft has no such filter.</summary>
+    public abstract void WriteFilter(MessageWriter writer, LocationFilter filter);
+
+    public abstract LocationFilter ReadFilter(ref MessageReader reader);
+
+    public override string ToString() => $"Draft{Number}";
+
+    protected static MoqtException UnknownFilter(ulong type) => new(SessionError.ProtocolViolation, $"A filter has the unknown type {type}.");
 }

@@ -3,7 +3,7 @@ namespace MoQT.NET;
 /// <summary>Drafts 18 and 22, section "Location Structure": where an object is in its track.</summary>
 internal readonly record struct Location(ulong Group, ulong Object);
 
-/// <summary>The types of draft 22, section "LOCATION FILTER Parameter".</summary>
+/// <summary>Numbered as in draft 22, section "LOCATION FILTER Parameter".</summary>
 internal enum LocationFilterType : ulong
 {
     /// <summary>Everything.</summary>
@@ -28,84 +28,45 @@ internal enum LocationFilterType : ulong
 /// <summary>Which objects of a track a subscriber wants. Only the parts that the type calls for are used.</summary>
 internal readonly record struct LocationFilter(LocationFilterType Type, Location Start = default, Location End = default)
 {
-    // The place of a type in its draft's list is its number in messages. Draft 18, section "Subscription Filters", has no 0.
-    private static readonly LocationFilterType?[] s_draft18 =
-        [null, LocationFilterType.RelativeStart, LocationFilterType.NextObject, LocationFilterType.Start, LocationFilterType.GroupRange];
-
-    private static readonly LocationFilterType?[] s_draft22 = [.. Enum.GetValues<LocationFilterType>()];
-
-    /// <summary>Fails if the draft has no such filter.</summary>
-    public void Write(MessageWriter writer, MoqtDraft draft)
+    /// <summary>Writes the fields that come after the type in every draft: the start, then the end as a number of groups and an object.</summary>
+    public void WriteFields(MessageWriter writer)
     {
-        bool isDraft18 = draft == MoqtDraft.Draft18;
-        int type = Array.IndexOf(isDraft18 ? s_draft18 : s_draft22, Type);
-        if (type < 0 || (isDraft18 && Type == LocationFilterType.RelativeStart && Start.Group != 0))
+        if (Type is LocationFilterType.Start or LocationFilterType.GroupRange or LocationFilterType.Range)
         {
-            throw new NotSupportedException($"{draft} has no filter like {this}.");
+            writer.WriteNumber(Start.Group);
+            writer.WriteNumber(Start.Object);
         }
 
-        int count = CountFields(Type, isDraft18);
-        ulong groups = count > 2 ? checked(End.Group - Start.Group) : 0;
-        ReadOnlySpan<ulong> fields = [(ulong)type, Start.Group, Start.Object, groups, End.Object];
-        fields = fields[..(1 + count)];
-        if (isDraft18)
+        if (Type is LocationFilterType.GroupRange or LocationFilterType.Range)
         {
-            int length = 0;
-            foreach (ulong field in fields)
-            {
-                length += VariableInteger.GetLength(field);
-            }
-
-            writer.WriteNumber((ulong)length);
+            writer.WriteNumber(checked(End.Group - Start.Group));
         }
 
-        foreach (ulong field in fields)
+        if (Type == LocationFilterType.Range)
         {
-            writer.WriteNumber(field);
+            writer.WriteNumber(End.Object);
         }
     }
 
-    public static LocationFilter Read(ref MessageReader reader, MoqtDraft draft)
+    public static LocationFilter ReadFields(ref MessageReader reader, LocationFilterType type)
     {
-        if (draft == MoqtDraft.Draft22)
+        if (type is LocationFilterType.None or LocationFilterType.NextObject)
         {
-            return ReadFields(ref reader, s_draft22);
+            return new(type);
         }
 
-        var value = new MessageReader(reader.ReadBytes());
-        LocationFilter filter = ReadFields(ref value, s_draft18);
-        return value.IsAtEnd ? filter : throw new MoqtException(SessionError.ProtocolViolation, "A filter is longer than its fields.");
-    }
-
-    private static LocationFilter ReadFields(ref MessageReader reader, LocationFilterType?[] types)
-    {
-        ulong number = reader.ReadNumber();
-        if (number >= (ulong)types.Length || types[number] is not { } type)
+        var start = new Location(reader.ReadNumber(), reader.ReadNumber());
+        if (type == LocationFilterType.Start)
         {
-            throw new MoqtException(SessionError.ProtocolViolation, $"A filter has the unknown type {number}.");
+            return new(type, start);
         }
 
-        Span<ulong> fields = stackalloc ulong[4];
-        int count = CountFields(type, types == s_draft18);
-        for (int i = 0; i < count; i++)
-        {
-            fields[i] = reader.ReadNumber();
-        }
-
-        if (fields[2] > ulong.MaxValue - fields[0])
+        ulong groups = reader.ReadNumber();
+        if (groups > ulong.MaxValue - start.Group)
         {
             throw new MoqtException(SessionError.ProtocolViolation, "A filter ends at a group over 2^64 - 1.");
         }
 
-        return new(type, new(fields[0], fields[1]), count > 2 ? new(fields[0] + fields[2], fields[3]) : default);
+        return new(type, start, new(start.Group + groups, type == LocationFilterType.Range ? reader.ReadNumber() : 0));
     }
-
-    private static int CountFields(LocationFilterType type, bool isDraft18) => type switch
-    {
-        LocationFilterType.RelativeStart => isDraft18 ? 0 : 1, // Draft 18 can only name the next group.
-        LocationFilterType.Start => 2,
-        LocationFilterType.GroupRange => 3,
-        LocationFilterType.Range => 4,
-        _ => 0,
-    };
 }

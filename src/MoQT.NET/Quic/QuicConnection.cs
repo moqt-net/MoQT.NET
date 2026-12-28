@@ -44,7 +44,7 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     }
 
     /// <summary>The draft both sides agreed on.</summary>
-    public MoqtDraft Draft { get; private set; }
+    public MoqtDraft Draft { get; private set; } = null!; // Set before anyone gets the connection.
 
     /// <summary>How many bytes a datagram can hold now, or 0 if the other side takes none. It changes with the network path.</summary>
     public int MaxDatagramSize { get; private set; }
@@ -215,7 +215,7 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
 
     private void OnConnected(ReadOnlySpan<byte> alpn)
     {
-        Draft = alpn.SequenceEqual(MoqtDraft.Draft22.ToAlpn()) ? MoqtDraft.Draft22 : MoqtDraft.Draft18;
+        Draft = MoqtDraft.FromAlpn(alpn);
         _connected.TrySetResult();
         if (_onConnected?.Invoke(this) == false)
         {
