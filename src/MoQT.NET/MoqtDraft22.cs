@@ -2,6 +2,9 @@ namespace MoQT.NET;
 
 internal sealed class MoqtDraft22() : MoqtDraft(22)
 {
+    // Section "Delivery Timeouts and Data Reliability"
+    public override bool HasTimeoutsOnObjects => true;
+
     /// <summary>Section "LOCATION FILTER Parameter": the filter's type, then its fields.</summary>
     public override void WriteFilter(MessageWriter writer, LocationFilter filter)
     {

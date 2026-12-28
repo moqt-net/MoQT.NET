@@ -7,8 +7,13 @@ internal sealed class PublishRequest(PublishMessage message, MoqtDraft draft, Fu
 
     /// <summary>Takes the track. What has arrived of it by now isn't lost.</summary>
     /// <param name="parameters">When the subscription expires and, in draft 18, which part of the track is wanted.</param>
-    public Task<Subscription> AcceptAsync(MessageParameters parameters) =>
-        answer(writer => new RequestOkMessage(parameters).Write(writer, draft, ParameterScope.PublishOk), true);
+    public async Task<Subscription> AcceptAsync(MessageParameters parameters)
+    {
+        Subscription subscription = await answer(
+            writer => new RequestOkMessage(parameters).Write(writer, draft, ParameterScope.PublishOk), true).ConfigureAwait(false);
+        subscription.Timeouts.Change(parameters);
+        return subscription;
+    }
 
     public Task RejectAsync(RequestErrorMessage error) => answer(error.Write, false);
 }

@@ -195,7 +195,10 @@ internal sealed class QuicStream : ITransportStream
         // Otherwise the connection is closing, and the stream's last event brings the reason.
     }
 
-    /// <summary>The last event, after which the handle can go. The lock keeps other calls off it.</summary>
+    /// <summary>
+    /// The last event, after which the handle can go. The lock keeps other calls off it.
+    /// It's QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE, and a one-way stream that this side ended only gets it once the other side has acknowledged everything.
+    /// </summary>
     private unsafe void OnShutdownComplete(ulong? connectionErrorCode)
     {
         MsQuic.Api->StreamClose(_handle);
