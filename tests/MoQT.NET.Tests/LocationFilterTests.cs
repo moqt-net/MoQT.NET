@@ -35,6 +35,46 @@ public class LocationFilterTests
         }
     }
 
+    // Draft 22, section "LOCATION FILTER Parameter", with the group and object where each filter starts, and where it ends.
+    [Theory]
+    [InlineData(nameof(LocationFilterType.None), 0, 0ul, 0ul, false)]
+    [InlineData(nameof(LocationFilterType.NextObject), 0, 7ul, 5ul, false)]
+    [InlineData(nameof(LocationFilterType.RelativeStart), 0, 8ul, 0ul, false)]
+    [InlineData(nameof(LocationFilterType.RelativeStart), 1, 7ul, 0ul, false)]
+    [InlineData(nameof(LocationFilterType.RelativeStart), 9, 0ul, 0ul, false)]
+    [InlineData(nameof(LocationFilterType.Start), 2, 2ul, 3ul, false)]
+    [InlineData(nameof(LocationFilterType.GroupRange), 2, 2ul, 3ul, true)]
+    public void Filters_can_count_from_the_largest_object(string type, ulong group, ulong startGroup, ulong startObject, bool hasEnd)
+    {
+        var filter = new LocationFilter(Enum.Parse<LocationFilterType>(type), new(group, 3), new(9, 0));
+
+        LocationRange range = filter.Resolve(largest: new(7, 4));
+
+        Assert.Equal(new(startGroup, startObject), range.Start);
+        Assert.Equal(new(hasEnd ? 9 : ulong.MaxValue, ulong.MaxValue), range.End);
+    }
+
+    // Section "Location Filters": an "inclusive range of Locations".
+    [Theory]
+    [InlineData(2, 2, true, false)]
+    [InlineData(2, 3, false, false)]
+    [InlineData(3, 0, false, false)]
+    [InlineData(4, 5, false, false)]
+    [InlineData(4, 6, false, true)]
+    [InlineData(5, 0, false, true)]
+    public void Both_ends_of_a_range_are_in_it(ulong group, ulong item, bool isTooEarly, bool isTooLate)
+    {
+        LocationRange range = new LocationFilter(LocationFilterType.Range, new(2, 3), new(4, 5)).Resolve(largest: null);
+
+        Assert.Equal((isTooEarly, isTooLate), (range.StartsAfter(new(group, item)), range.EndsBefore(new(group, item))));
+    }
+
+    [Theory]
+    [InlineData(nameof(LocationFilterType.NextObject))]
+    [InlineData(nameof(LocationFilterType.RelativeStart))]
+    public void Without_any_objects_they_count_from_the_start(string type) =>
+        Assert.Equal(default, new LocationFilter(Enum.Parse<LocationFilterType>(type)).Resolve(largest: null).Start);
+
     [Theory]
     [InlineData(22, "06")] // No such type.
     [InlineData(18, "0100")]
