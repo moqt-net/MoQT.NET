@@ -2,7 +2,7 @@ using System.Text;
 
 namespace MoQT.NET;
 
-/// <summary>Section "REQUEST_ERROR": the answer to any request that failed.</summary>
+/// <summary>Drafts 18 and 22, section "REQUEST_ERROR": the answer to any request that failed.</summary>
 /// <param name="ErrorCode">Why it failed.</param>
 /// <param name="RetryInterval">After how many milliseconds to try again, plus one, or 0 for never.</param>
 /// <param name="Reason">Why it failed, for people.</param>

@@ -117,7 +117,7 @@ public class SubscriptionTests
         Assert.True(await (await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel)).ReadAsync());
         await SendAsync(request, "0b0003" + "020100", endStream: true);
         Assert.Equal(0, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel));
-        Assert.Equal(2ul, (await subscription.Done)?.StatusCode);
+        Assert.Equal(PublishDoneStatus.TrackEnded, (await subscription.Done)?.Status);
     }
 
     // Section "PUBLISH": the subscriber should "abandon reading any publisher initiated streams". UNINTERESTED is 0x20.
@@ -278,7 +278,7 @@ public class SubscriptionTests
 
         await SendAsync(request, "220003" + "011000" + "0b0006" + "0205" + "03656e64", endStream: true);
 
-        Assert.Equal(new(StatusCode: 2, StreamCount: 5, "end"), await subscription.Done.WaitAsync(Cancel));
+        Assert.Equal(new(PublishDoneStatus.TrackEnded, StreamCount: 5, "end"), await subscription.Done.WaitAsync(Cancel));
         Assert.Equal(0, await ReadAsync(request)); // This side ends its half too.
     }
 
@@ -299,7 +299,7 @@ public class SubscriptionTests
         Assert.Equal(new("b", Timeout: 5), await subscription.Goaway.WaitAsync(Cancel));
         Assert.False(session.Goaway.IsCompleted);
         await SendAsync(request, "0b0003" + "020000", endStream: true);
-        Assert.Equal(2ul, (await subscription.Done.WaitAsync(Cancel))?.StatusCode);
+        Assert.Equal(PublishDoneStatus.TrackEnded, (await subscription.Done.WaitAsync(Cancel))?.Status);
     }
 
     // Section "Pausing Subscriptions": with FORWARD, which is 0x10. Each REQUEST_UPDATE has a request ID of its own.

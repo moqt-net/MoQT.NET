@@ -32,7 +32,7 @@ public class SetupMessageTests
     [Fact]
     public void Unknown_options_are_ignored()
     {
-        SetupMessage read = SetupMessage.Read(Convert.FromHexString("01022f61" + "038025" + "000a" + "0501ff" + "0000" + "8f5700"));
+        var read = SetupMessage.Read(Convert.FromHexString("01022f61" + "038025" + "000a" + "0501ff" + "0000" + "8f5700"));
 
         Assert.Equal(new SetupMessage(Path: "/a"), read);
     }

@@ -36,7 +36,7 @@ public class PublicationTests
             Assert.Equal(new Location(4, 2), subscription.Answer.Parameters.LargestObject);
             Assert.Equal([0x0e, 0x05], subscription.Answer.Properties);
 
-            await publication.EndAsync(statusCode: 2, "end");
+            await publication.EndAsync(PublishDoneStatus.TrackEnded, "end");
             Assert.Equal("end", (await subscription.Done.WaitAsync(Cancel))?.Reason);
         }
 
@@ -174,7 +174,7 @@ public class PublicationTests
         await sender.WriteAsync(0, new byte[] { 0xaa }, properties: new byte[] { 0x0e, 0x05 });
         await sender.WriteAsync(4, default, ObjectStatus.EndOfGroup);
         await sender.EndAsync();
-        await publication.EndAsync(statusCode: 2, "end");
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "end");
 
         SubgroupReader reader = Assert.Single(await subscription.ReadSubgroupsAsync(Cancel).ToArrayAsync(Cancel));
         Assert.Equal((3ul, 0ul, (byte?)128, true), (reader.Header.GroupId, reader.Header.SubgroupId!.Value, reader.Header.Priority, reader.Header.StartsSubgroup));
@@ -219,7 +219,7 @@ public class PublicationTests
             Assert.Equal(isReset, await Record.ExceptionAsync(async () => Assert.False(await reader.ReadAsync())) is QuicException);
         }
 
-        await publication.EndAsync(statusCode: 2, "end");
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "end");
         Assert.Equal(expected.Length > 0 ? 1ul : 0, (await subscription.Done.WaitAsync(Cancel))!.StreamCount);
     }
 
@@ -386,7 +386,7 @@ public class PublicationTests
         await sender.EndAsync();
         ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
 
-        await publication.EndAsync(statusCode: 2, "");
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
 
         Assert.Equal("0b0003" + "020100", await ReadAsync(request, count: 100));
         await Task.Delay(1000, Cancel);
@@ -500,7 +500,7 @@ public class PublicationTests
         await ReadAsync(request, count: 100);
 
         // Section "PUBLISH_DONE": the number of streams is "including any fill fetch streams".
-        await publication.EndAsync(statusCode: 2, "");
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
         Assert.Equal("0b0003" + "02" + streams + "00", await ReadAsync(request, count: 100));
     }
 
@@ -533,7 +533,7 @@ public class PublicationTests
         var publication = new Publication(connection, new(await _server.AcceptStreamAsync(Cancel)), trackAlias: 1, new(), largest: null, properties: []);
         ValueTask writing = publication.OpenSubgroup(groupId: 0).WriteAsync(0, new byte[] { 1 });
 
-        await publication.EndAsync(statusCode: 2, "");
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
         isOpen.SetResult();
         await writing;
 

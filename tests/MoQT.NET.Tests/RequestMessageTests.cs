@@ -13,7 +13,7 @@ public class RequestMessageTests
         var message = new SubscribeMessage(RequestId: 2, s_track, new() { SubscriberPriority = 5 });
 
         Assert.Equal("03000b" + "02" + Track + "012005", Write(message.Write));
-        SubscribeMessage read = SubscribeMessage.Read(Bytes("02" + Track + "012005"), MoqtDraft.Draft22);
+        var read = SubscribeMessage.Read(Bytes("02" + Track + "012005"), MoqtDraft.Draft22);
         Assert.Equal((2ul, s_track, (byte?)5), (read.RequestId, read.Track, read.Parameters.SubscriberPriority));
     }
 
@@ -23,7 +23,7 @@ public class RequestMessageTests
         var message = new SubscribeOkMessage(TrackAlias: 7, new() { Expires = 9 }, Properties: [0x0e, 0x80]);
 
         Assert.Equal("040006" + "07" + "010809" + "0e80", Write(message.Write));
-        SubscribeOkMessage read = SubscribeOkMessage.Read(Bytes("07" + "010809" + "0e10" + "0101ff"), MoqtDraft.Draft22);
+        var read = SubscribeOkMessage.Read(Bytes("07" + "010809" + "0e10" + "0101ff"), MoqtDraft.Draft22);
         Assert.Equal((7ul, (ulong?)9), (read.TrackAlias, read.Parameters.Expires));
         Assert.Equal(Bytes("0e10" + "0101ff"), read.Properties);
     }
@@ -34,7 +34,7 @@ public class RequestMessageTests
         var message = new PublishMessage(RequestId: 1, s_track, TrackAlias: 7, new() { Forward = false }, Properties: []);
 
         Assert.Equal("1d000c" + "01" + Track + "07" + "011000", Write(message.Write));
-        PublishMessage read = PublishMessage.Read(Bytes("01" + Track + "07" + "011000"), MoqtDraft.Draft22);
+        var read = PublishMessage.Read(Bytes("01" + Track + "07" + "011000"), MoqtDraft.Draft22);
         Assert.Equal((1ul, s_track, 7ul, (bool?)false), (read.RequestId, read.Track, read.TrackAlias, read.Parameters.Forward));
         Assert.Empty(read.Properties);
     }
@@ -96,7 +96,7 @@ public class RequestMessageTests
     [Fact]
     public void Publish_done()
     {
-        var message = new PublishDoneMessage(StatusCode: 2, StreamCount: 300, Reason: "end");
+        var message = new PublishDoneMessage(PublishDoneStatus.TrackEnded, StreamCount: 300, Reason: "end");
 
         Assert.Equal("0b0007" + "02812c" + "03656e64", Write((writer, _) => message.Write(writer)));
         Assert.Equal(message, PublishDoneMessage.Read(Bytes("02812c" + "03656e64")));
@@ -142,7 +142,7 @@ public class RequestMessageTests
         Exception? error = Record.Exception(() => PublishDoneMessage.Read(writer.Written));
 
         Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (error as MoqtException)?.Error);
-        Assert.Equal(1024 + 7, Write((other, _) => new PublishDoneMessage(2, 0, new string('a', length)).Write(other)).Length / 2);
+        Assert.Equal(1024 + 7, Write((other, _) => new PublishDoneMessage(PublishDoneStatus.TrackEnded, 0, new string('a', length)).Write(other)).Length / 2);
     }
 
     [Fact]
@@ -159,9 +159,9 @@ public class RequestMessageTests
     public void Range_filters_fail_the_request_and_not_the_session()
     {
         SubscribeMessage.Read(Bytes("02" + Track + "00"), MoqtDraft.Draft22).Parameters.ThrowIfUnsupported();
-        SubscribeMessage message = SubscribeMessage.Read(Bytes("02" + Track + "01" + "2503000005"), MoqtDraft.Draft22);
+        var message = SubscribeMessage.Read(Bytes("02" + Track + "01" + "2503000005"), MoqtDraft.Draft22);
 
-        var error = Assert.Throws<RequestException>(message.Parameters.ThrowIfUnsupported);
+        RequestException error = Assert.Throws<RequestException>(message.Parameters.ThrowIfUnsupported);
 
         Assert.Equal((RequestError.InvalidFilter, 0ul), (error.Error.ErrorCode, error.Error.RetryInterval));
     }

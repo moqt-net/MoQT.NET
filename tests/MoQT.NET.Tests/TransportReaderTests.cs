@@ -34,7 +34,7 @@ public class TransportReaderTests
     {
         var reader = new TransportReader(new TestStream(Convert.FromHexString(bytes), atATime: 1));
 
-        var error = await Assert.ThrowsAsync<MoqtException>(async () =>
+        MoqtException error = await Assert.ThrowsAsync<MoqtException>(async () =>
         {
             await reader.ReadNumberAsync();
             await reader.ReadBodyAsync();
