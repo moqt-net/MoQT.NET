@@ -14,7 +14,7 @@ namespace MoQT.NET;
 internal sealed class Publication(
     ITransportConnection connection, RequestStream request, ulong trackAlias, MessageParameters wishes, Location? largest, byte[] properties)
 {
-    private const byte DefaultPriority = 128; // Sections "SUBSCRIBER PRIORITY Parameter" and "DEFAULT PUBLISHER PRIORITY"
+    public const byte DefaultPriority = 128; // Sections "SUBSCRIBER PRIORITY Parameter" and "DEFAULT PUBLISHER PRIORITY"
     private const ulong FetchHeaderType = 0x5; // Section "Fetch Header"
 
     private readonly CancellationTokenSource _over = new();
