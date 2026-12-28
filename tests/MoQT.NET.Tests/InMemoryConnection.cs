@@ -8,6 +8,7 @@ namespace MoQT.NET.Tests;
 internal sealed class InMemoryConnection : ITransportConnection
 {
     private readonly Channel<ITransportStream> _accepted = Channel.CreateUnbounded<ITransportStream>();
+    private readonly Channel<ReadOnlyMemory<byte>> _datagrams = Channel.CreateUnbounded<ReadOnlyMemory<byte>>();
     private readonly TaskCompletionSource<QuicException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _ended;
     private InMemoryConnection _peer = null!;
@@ -15,6 +16,12 @@ internal sealed class InMemoryConnection : ITransportConnection
     private InMemoryConnection(CancellationTokenSource ended, MoqtDraft draft) => (_ended, Draft) = (ended, draft);
 
     public MoqtDraft Draft { get; }
+
+    public int MaxDatagramSize => 1200;
+
+    public ChannelReader<ReadOnlyMemory<byte>> Datagrams => _datagrams.Reader;
+
+    public DatagramPool Pool { get; } = new();
 
     public Task<QuicException> Closed => _closed.Task;
 
@@ -53,6 +60,9 @@ internal sealed class InMemoryConnection : ITransportConnection
         }
     }
 
+    public bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait) =>
+        bytes.Length <= MaxDatagramSize && _peer._datagrams.Writer.TryWrite(_peer.Pool.Copy(bytes));
+
     public Task<QuicException> CloseAsync(ulong errorCode)
     {
         lock (_ended)
@@ -62,6 +72,8 @@ internal sealed class InMemoryConnection : ITransportConnection
                 _peer._closed.TrySetResult(new QuicException("Closed there.", errorCode));
                 _accepted.Writer.TryComplete();
                 _peer._accepted.Writer.TryComplete();
+                _datagrams.Writer.TryComplete();
+                _peer._datagrams.Writer.TryComplete();
                 _ended.Cancel();
             }
         }

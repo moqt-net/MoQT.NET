@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests;
@@ -152,6 +153,23 @@ public abstract class TransportTests
         Assert.False(remote.IsLocal);
         Assert.Same(remote, await Server.CloseAsync(4));
         await Assert.ThrowsAsync<QuicException>(() => Server.OpenStreamAsync(bidirectional: true, priority: 1, Cancel));
+    }
+
+    // Sections "Datagrams" and "Session establishment".
+    [Fact]
+    public async Task Datagrams_reach_the_other_side_until_the_connection_ends()
+    {
+        byte[] largest = RandomNumberGenerator.GetBytes(Client.MaxDatagramSize);
+
+        Assert.True(Client.TrySendDatagram(largest, Timeout.InfiniteTimeSpan));
+        Assert.True(Server.TrySendDatagram("moqt"u8, Timeout.InfiniteTimeSpan));
+        Assert.False(Client.TrySendDatagram(new byte[largest.Length + 1000], Timeout.InfiniteTimeSpan));
+
+        Assert.Equal(largest, await Server.Datagrams.ReadAsync(Cancel));
+        Assert.Equal("moqt"u8.ToArray(), await Client.Datagrams.ReadAsync(Cancel));
+        await Client.CloseAsync(0);
+        Assert.False(Client.TrySendDatagram("moqt"u8, Timeout.InfiniteTimeSpan));
+        await Server.Datagrams.Completion.WaitAsync(Cancel);
     }
 
     [Fact]

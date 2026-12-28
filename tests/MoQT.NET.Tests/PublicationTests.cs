@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests;
@@ -794,9 +795,17 @@ public class PublicationTests
     {
         public MoqtDraft Draft => MoqtDraft.Draft22;
 
+        public int MaxDatagramSize => 0;
+
+        public ChannelReader<ReadOnlyMemory<byte>> Datagrams => throw new NotSupportedException();
+
+        public DatagramPool Pool => throw new NotSupportedException();
+
         public Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken) => open();
 
         public Task<ITransportStream> AcceptStreamAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+
+        public bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait) => throw new NotSupportedException();
 
         public Task<QuicException> CloseAsync(ulong errorCode) => throw new NotSupportedException();
     }
