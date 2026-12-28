@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Channels;
 
 namespace MoQT.NET.Quic;
 
@@ -8,6 +9,7 @@ internal sealed class QuicConnection : IAsyncDisposable
 {
     private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<QuicException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Channel<QuicStream> _streams = Channel.CreateUnbounded<QuicStream>(); // MsQuic limits how many there can be.
     private readonly Func<QuicConnection, bool>? _onConnected;
     private readonly Lock _handleLock = new();
     private readonly GCHandle _self;
@@ -23,7 +25,7 @@ internal sealed class QuicConnection : IAsyncDisposable
         if (accepted != 0)
         {
             _handle = accepted;
-            MsQuic.Api->SetConnectionHandler(accepted, handler, context);
+            MsQuic.Api->SetCallbackHandler(accepted, handler, context);
             return;
         }
 
@@ -77,8 +79,47 @@ internal sealed class QuicConnection : IAsyncDisposable
         }
     }
 
+    /// <summary>Opens a stream, waiting for as long as the other side has too many open already.</summary>
+    public async Task<QuicStream> OpenStreamAsync(bool bidirectional, CancellationToken cancellationToken)
+    {
+        QuicStream? stream = null;
+        try
+        {
+            lock (_handleLock)
+            {
+                stream = QuicStream.Open(_handle, bidirectional);
+            }
+
+            await stream.Started.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return stream;
+        }
+        catch (OperationCanceledException)
+        {
+            stream?.Abort();
+            throw;
+        }
+        catch (QuicException)
+        {
+            // The connection is ending or memory has run out. Closing it makes sure that there is a reason to wait for.
+            throw await CloseAsync(errorCode: 0).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Waits for the other side to open a stream.</summary>
+    public async Task<QuicStream> AcceptStreamAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _streams.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ChannelClosedException)
+        {
+            throw await Closed.ConfigureAwait(false);
+        }
+    }
+
     /// <summary>Ends the connection and tells the other side why.</summary>
-    public Task CloseAsync(ulong errorCode)
+    public Task<QuicException> CloseAsync(ulong errorCode)
     {
         Shutdown(errorCode);
         return Closed;
@@ -100,6 +141,9 @@ internal sealed class QuicConnection : IAsyncDisposable
                 break;
             case MsQuic.ConnectionEvent.ShutdownByPeer:
                 self._closeReason = new QuicException($"The other side closed the connection with code 0x{e->PeerErrorCode:x}.", e->PeerErrorCode);
+                break;
+            case MsQuic.ConnectionEvent.PeerStreamStarted:
+                self._streams.Writer.TryWrite(QuicStream.Accept(e->PeerStream, bidirectional: (e->PeerStreamFlags & MsQuic.UnidirectionalStream) == 0));
                 break;
             case MsQuic.ConnectionEvent.ShutdownComplete:
                 self.OnShutdownComplete();
@@ -155,5 +199,6 @@ internal sealed class QuicConnection : IAsyncDisposable
         _connected.TrySetException(reason);
         _ = _connected.Task.Exception; // Seen, even if nobody is waiting to connect.
         _closed.TrySetResult(reason);
+        _streams.Writer.Complete();
     }
 }

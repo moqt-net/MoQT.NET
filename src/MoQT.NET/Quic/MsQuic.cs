@@ -13,6 +13,21 @@ internal static unsafe class MsQuic
     /// <summary>QUIC_PARAM_LISTENER_LOCAL_ADDRESS.</summary>
     public const uint ListenerLocalAddress = 0x04000000;
 
+    /// <summary>QUIC_STREAM_OPEN_FLAG_UNIDIRECTIONAL.</summary>
+    public const uint UnidirectionalStream = 0x1;
+
+    /// <summary>QUIC_STREAM_START_FLAG_IMMEDIATE.</summary>
+    public const uint StartImmediately = 0x1;
+
+    /// <summary>QUIC_STREAM_START_FLAG_SHUTDOWN_ON_FAIL.</summary>
+    public const uint EndIfNotStarted = 0x4;
+
+    /// <summary>QUIC_STREAM_START_FLAG_INDICATE_PEER_ACCEPT.</summary>
+    public const uint ReportPeerAccepted = 0x8;
+
+    /// <summary>QUIC_STREAM_SHUTDOWN_FLAG_ABORT and QUIC_STREAM_SHUTDOWN_FLAG_IMMEDIATE.</summary>
+    public const uint AbortNow = 0xE;
+
     private const uint ApiVersion = 2;
 
     public static readonly ApiTable* Api = Open();
@@ -55,12 +70,12 @@ internal static unsafe class MsQuic
     public readonly struct ApiTable
     {
         private readonly nint _setContext, _getContext;
-        public readonly delegate* unmanaged<nint, delegate* unmanaged<nint, nint, ConnectionEvent*, int>, nint, void> SetConnectionHandler;
+        public readonly delegate* unmanaged<nint, void*, nint, void> SetCallbackHandler;
         private readonly nint _setParam;
         public readonly delegate* unmanaged<nint, uint, uint*, void*, int> GetParam;
         public readonly delegate* unmanaged<void*, nint*, int> RegistrationOpen;
         private readonly nint _registrationClose, _registrationShutdown;
-        public readonly delegate* unmanaged<nint, Buffer*, uint, void*, uint, void*, nint*, int> ConfigurationOpen;
+        public readonly delegate* unmanaged<nint, Buffer*, uint, Settings*, uint, void*, nint*, int> ConfigurationOpen;
         public readonly delegate* unmanaged<nint, void> ConfigurationClose;
         public readonly delegate* unmanaged<nint, CredentialConfig*, int> ConfigurationLoadCredential;
         public readonly delegate* unmanaged<nint, delegate* unmanaged<nint, nint, ListenerEvent*, int>, nint, nint*, int> ListenerOpen;
@@ -72,6 +87,11 @@ internal static unsafe class MsQuic
         public readonly delegate* unmanaged<nint, uint, ulong, void> ConnectionShutdown;
         public readonly delegate* unmanaged<nint, nint, ushort, byte*, ushort, int> ConnectionStart;
         public readonly delegate* unmanaged<nint, nint, int> ConnectionSetConfiguration;
+        private readonly nint _connectionSendResumptionTicket;
+        public readonly delegate* unmanaged<nint, uint, delegate* unmanaged<nint, nint, StreamEvent*, int>, nint, nint*, int> StreamOpen;
+        public readonly delegate* unmanaged<nint, void> StreamClose;
+        public readonly delegate* unmanaged<nint, uint, int> StreamStart;
+        public readonly delegate* unmanaged<nint, uint, ulong, int> StreamShutdown;
     }
 
     /// <summary>QUIC_BUFFER.</summary>
@@ -120,6 +140,7 @@ internal static unsafe class MsQuic
         public const int ShutdownByTransport = 1;
         public const int ShutdownByPeer = 2;
         public const int ShutdownComplete = 3;
+        public const int PeerStreamStarted = 6;
 
         [FieldOffset(0)]
         public int Type;
@@ -132,6 +153,12 @@ internal static unsafe class MsQuic
 
         [FieldOffset(8)]
         public ulong PeerErrorCode;
+
+        [FieldOffset(8)]
+        public nint PeerStream;
+
+        [FieldOffset(16)]
+        public uint PeerStreamFlags;
     }
 
     public struct ConnectedData
@@ -139,5 +166,37 @@ internal static unsafe class MsQuic
         public byte SessionResumed;
         public byte AlpnLength;
         public byte* Alpn;
+    }
+
+    /// <summary>QUIC_STREAM_EVENT.</summary>
+    [StructLayout(LayoutKind.Explicit)]
+    public struct StreamEvent
+    {
+        public const int StartComplete = 0;
+        public const int ShutdownComplete = 7;
+        public const int PeerAccepted = 9;
+        public const byte PeerAcceptedFlag = 0x1;
+
+        [FieldOffset(0)]
+        public int Type;
+
+        [FieldOffset(24)]
+        public byte StartFlags;
+    }
+
+    /// <summary>QUIC_SETTINGS, with the settings that are in use.</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 144)]
+    public struct Settings
+    {
+        public const ulong PeerStreamCountsSet = 0xC0000;
+
+        [FieldOffset(0)]
+        public ulong IsSet;
+
+        [FieldOffset(94)]
+        public ushort PeerBidirectionalStreams;
+
+        [FieldOffset(96)]
+        public ushort PeerUnidirectionalStreams;
     }
 }
