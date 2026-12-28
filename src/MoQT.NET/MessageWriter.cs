@@ -15,6 +15,13 @@ internal sealed class MessageWriter
 
     public void Clear() => _length = 0;
 
+    /// <summary>Sends what's written, then clears it.</summary>
+    public async ValueTask SendAsync(ITransportStream stream)
+    {
+        await stream.WriteAsync(_buffer.AsMemory(0, _length), endStream: false).ConfigureAwait(false);
+        Clear();
+    }
+
     /// <summary>Drafts 18 and 22, section "Control Messages": a type, the body's length in 16 bits, then the body.</summary>
     public void Begin(ulong type)
     {

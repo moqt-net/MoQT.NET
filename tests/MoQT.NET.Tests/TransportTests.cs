@@ -51,12 +51,14 @@ public abstract class TransportTests
     {
         ITransportStream stream = await Client.OpenStreamAsync(bidirectional: true, priority: 1, Cancel);
         Task<int> reading = stream.ReadAsync(new byte[1]).AsTask();
+        Task writing = WriteForeverAsync(stream);
         Task<ITransportStream> accepting = Client.AcceptStreamAsync(Cancel);
 
         QuicException local = await Client.CloseAsync(3);
 
         Assert.True(local.IsLocal);
         await Assert.ThrowsAsync<QuicException>(() => reading);
+        await Assert.ThrowsAsync<QuicException>(() => writing.WaitAsync(Cancel));
         Assert.Same(local, await Assert.ThrowsAsync<QuicException>(() => accepting));
         QuicException remote = await Assert.ThrowsAsync<QuicException>(async () =>
         {
@@ -69,6 +71,33 @@ public abstract class TransportTests
         Assert.False(remote.IsLocal);
         Assert.Same(remote, await Server.CloseAsync(4));
         await Assert.ThrowsAsync<QuicException>(() => Server.OpenStreamAsync(bidirectional: true, priority: 1, Cancel));
+    }
+
+    [Fact]
+    public async Task A_session_starts_and_ends()
+    {
+        var setup = new SetupMessage(Authority: "a.example", Path: "/live");
+
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(Client, isServer: false, setup, Cancel);
+        MoqtSession server = await MoqtSession.StartAsync(Server, isServer: true, new(), Cancel);
+        MoqtSession client = await connecting;
+
+        Assert.Equal(setup, server.PeerSetup);
+        Assert.Equal(new SetupMessage(), client.PeerSetup);
+        Assert.False(client.Closed.IsCompleted);
+
+        await client.CloseAsync();
+
+        Assert.Equal((ulong)SessionError.NoError, Assert.IsType<QuicException>(await server.Closed.WaitAsync(Cancel)).ErrorCode);
+        Assert.True(Assert.IsType<QuicException>(await client.Closed.WaitAsync(Cancel)).IsLocal);
+    }
+
+    private static async Task WriteForeverAsync(ITransportStream stream)
+    {
+        while (true)
+        {
+            await stream.WriteAsync(new byte[100_000], endStream: false);
+        }
     }
 }
 

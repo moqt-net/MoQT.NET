@@ -1,0 +1,142 @@
+using MoQT.NET.Quic;
+
+namespace MoQT.NET;
+
+/// <summary>Drafts 18 and 22, section "Session initialization": each side opens a control stream, which starts with its setup message.</summary>
+internal sealed class MoqtSession
+{
+    private readonly ITransportConnection _connection;
+    private readonly bool _isServer;
+    private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<Exception> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private Exception? _error;
+
+    private MoqtSession(ITransportConnection connection, bool isServer) => (_connection, _isServer) = (connection, isServer);
+
+    /// <summary>The setup message from the other side.</summary>
+    public SetupMessage PeerSetup => _peerSetup.Task.Result;
+
+    /// <summary>Completes when the session has ended, with the reason. It never fails.</summary>
+    public Task<Exception> Closed => _closed.Task;
+
+    /// <summary>Exchanges setup messages. If that fails, the connection is closed.</summary>
+    /// <param name="connection">The connection, which the session takes over.</param>
+    /// <param name="isServer">Whether this side accepted the connection.</param>
+    /// <param name="setup">What to send. Only a client over plain QUIC names an authority and a path.</param>
+    /// <param name="cancellationToken">Gives up on the session.</param>
+    public static async Task<MoqtSession> StartAsync(
+        ITransportConnection connection, bool isServer, SetupMessage setup, CancellationToken cancellationToken)
+    {
+        var session = new MoqtSession(connection, isServer);
+        var writer = new MessageWriter();
+        setup.Write(writer);
+        _ = session.RunAsync(session.OpenControlStreamAsync(writer));
+        _ = session.RunAsync(session.AcceptStreamsAsync());
+        try
+        {
+            await Task.WhenAny(session._peerSetup.Task, session.Closed).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            await session.CloseAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        return session._peerSetup.Task.IsCompleted ? session : throw await session.Closed.ConfigureAwait(false);
+    }
+
+    public Task CloseAsync() => EndAsync(new QuicException("The session was closed.") { IsLocal = true });
+
+    /// <summary>Waits for a part of the session's work. If it fails, so does the whole session.</summary>
+    private async Task RunAsync(Task work)
+    {
+        try
+        {
+            await work.ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is MoqtException or QuicException)
+        {
+            await EndAsync(e).ConfigureAwait(false);
+        }
+    }
+
+    private async Task EndAsync(Exception error)
+    {
+        Interlocked.CompareExchange(ref _error, error, null); // The first error is the cause of any others.
+        ulong code = (ulong)((error as MoqtException)?.Error ?? SessionError.NoError);
+        QuicException reason = await _connection.CloseAsync(code).ConfigureAwait(false);
+        _closed.TrySetResult(reason.IsLocal ? _error : reason);
+    }
+
+    private async Task OpenControlStreamAsync(MessageWriter setup)
+    {
+        // Section "Scheduling Algorithm": control streams go before all others.
+        ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: false, priority: ushort.MaxValue, CancellationToken.None).ConfigureAwait(false);
+        await setup.SendAsync(stream).ConfigureAwait(false);
+    }
+
+    private async Task AcceptStreamsAsync()
+    {
+        while (true)
+        {
+            _ = RunAsync(ReadStreamAsync(await _connection.AcceptStreamAsync(CancellationToken.None).ConfigureAwait(false)));
+        }
+    }
+
+    private async Task ReadStreamAsync(ITransportStream stream)
+    {
+        var reader = new TransportReader(stream);
+        ulong? type;
+        try
+        {
+            type = await reader.ReadNumberAsync().ConfigureAwait(false);
+        }
+        catch (QuicException)
+        {
+            return; // Reset before it said what it's for.
+        }
+
+        if (type != SetupMessage.Type || stream.IsBidirectional)
+        {
+            throw new MoqtException(SessionError.ProtocolViolation, $"A stream starts with the unknown type 0x{type:x}.");
+        }
+
+        await ReadControlStreamAsync(reader).ConfigureAwait(false);
+    }
+
+    private async Task ReadControlStreamAsync(TransportReader reader)
+    {
+        try
+        {
+            OnSetup(SetupMessage.Read((await reader.ReadBodyAsync().ConfigureAwait(false)).Span));
+            if (await reader.ReadNumberAsync().ConfigureAwait(false) is ulong type)
+            {
+                throw new MoqtException(SessionError.ProtocolViolation, $"The control stream has a message of the unknown type 0x{type:x}.");
+            }
+        }
+        catch (QuicException)
+        {
+            // Reset, which is as bad as ending it.
+        }
+
+        throw new MoqtException(SessionError.ProtocolViolation, "The other side closed its control stream.");
+    }
+
+    private void OnSetup(SetupMessage setup)
+    {
+        if (!_isServer && setup.Authority is not null)
+        {
+            throw new MoqtException(SessionError.InvalidAuthority, "The server sent an authority.");
+        }
+
+        if (!_isServer && setup.Path is not null)
+        {
+            throw new MoqtException(SessionError.InvalidPath, "The server sent a path.");
+        }
+
+        if (!_peerSetup.TrySetResult(setup))
+        {
+            throw new MoqtException(SessionError.ProtocolViolation, "The other side opened a second control stream.");
+        }
+    }
+}

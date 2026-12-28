@@ -1,0 +1,100 @@
+using MoQT.NET.Quic;
+
+namespace MoQT.NET.Tests;
+
+// Drafts 18 and 22, section "Session initialization", unless a test names another one.
+public class MoqtSessionTests
+{
+    private const string Setup = "af000000";
+
+    private readonly InMemoryConnection _client;
+    private readonly InMemoryConnection _server;
+
+    public MoqtSessionTests() => (_client, _server) = InMemoryConnection.CreatePair();
+
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task A_control_stream_is_one_way_and_starts_with_the_setup_message()
+    {
+        _ = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+
+        ITransportStream stream = await _server.AcceptStreamAsync(Cancel);
+
+        Assert.False(stream.IsBidirectional);
+        Assert.Equal(SetupMessage.Type, await new TransportReader(stream).ReadNumberAsync());
+    }
+
+    // The last three lines are from the section "SETUP": a server must not send a path or an authority, not even an empty one.
+    [Theory]
+    [InlineData("04", 0x3)] // Section "Unidirectional Streams": an unknown type.
+    [InlineData("", 0x3)] // No type at all.
+    [InlineData("af0000", 0x3)] // Ends inside the setup message.
+    [InlineData(Setup, 0x3)] // Ends after it, though "A control stream MUST NOT be closed".
+    [InlineData(Setup + "3f0000", 0x3)] // Section "Control Messages": an unknown type.
+    [InlineData("af0000020100", 0x8)]
+    [InlineData("af00000401022f61", 0x8)]
+    [InlineData("af0000020500", 0x19)]
+    public async Task Breaking_a_rule_closes_the_session(string bytes, ulong code)
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+
+        await SendAsync(bytes, endStream: true);
+
+        Assert.Equal(code, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
+        Exception? reason = await Record.ExceptionAsync(async () => throw await (await connecting).Closed);
+        Assert.Equal(code, (ulong)Assert.IsType<MoqtException>(reason).Error);
+    }
+
+    [Fact]
+    public async Task Resetting_the_control_stream_closes_the_session()
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+        InMemoryStream stream = await SendAsync(Setup);
+        await connecting; // By then the message has been read. Resetting drops what hasn't.
+
+        stream.Reset(0);
+
+        Assert.Equal(0x3ul, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
+    }
+
+    [Fact]
+    public async Task A_second_control_stream_closes_the_session()
+    {
+        _ = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+
+        await SendAsync(Setup);
+        await SendAsync(Setup);
+
+        Assert.Equal(0x3ul, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
+    }
+
+    [Fact]
+    public async Task Starting_fails_with_the_code_that_the_other_side_closed_with()
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+
+        await _server.CloseAsync((ulong)SessionError.InvalidPath);
+
+        Assert.Equal((ulong)SessionError.InvalidPath, (await Assert.ThrowsAsync<QuicException>(() => connecting)).ErrorCode);
+    }
+
+    [Fact]
+    public async Task Giving_up_on_starting_closes_the_connection()
+    {
+        using var giveUp = new CancellationTokenSource();
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), giveUp.Token);
+
+        await giveUp.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => connecting);
+        Assert.Equal(0ul, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
+    }
+
+    private async Task<InMemoryStream> SendAsync(string bytes, bool endStream = false)
+    {
+        var stream = (InMemoryStream)await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
+        await stream.WriteAsync(Convert.FromHexString(bytes), endStream);
+        return stream;
+    }
+}
