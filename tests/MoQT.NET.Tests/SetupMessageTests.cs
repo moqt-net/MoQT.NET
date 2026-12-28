@@ -74,5 +74,20 @@ public class SetupMessageTests
         }
     }
 
+    // Sections "AUTHORITY" and "PATH" follow RFC 3986, which only has ASCII characters.
+    [Theory]
+    [InlineData("moqt://example.com", "example.com", "/")]
+    [InlineData("moqt://example.com:443/a?b=1#c", "example.com:443", "/a?b=1")]
+    [InlineData("moqt://m\u00fcnchen.example:4443/\u00fc", "xn--mnchen-3ya.example:4443", "/%C3%BC")]
+    [InlineData("moqt://[::1]:4443", "[::1]:4443", "/")]
+    [InlineData("moqt://192.0.2.1", "192.0.2.1", "/")]
+    public void A_client_sends_the_parts_of_a_uri(string uri, string authority, string path)
+    {
+        var setup = SetupMessage.For(new Uri(uri));
+
+        Assert.Equal(new(authority, path), setup);
+        setup.ThrowIfMalformed();
+    }
+
     private static string Hex(string text) => Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text));
 }
