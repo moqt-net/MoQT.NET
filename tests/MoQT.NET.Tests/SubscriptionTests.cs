@@ -236,7 +236,7 @@ public class SubscriptionTests
         if (isAnswered)
         {
             await SendAsync(asked, SubscribeOk); // Which it shouldn't have been by now.
-            await Assert.ThrowsAsync<NotSupportedException>(() => subscribing);
+            await Assert.ThrowsAsync<MoqtException>(() => subscribing);
         }
 
         await offer.AcceptAsync(new());
@@ -286,7 +286,7 @@ public class SubscriptionTests
 
         await SendAsync(request, answer);
 
-        Assert.Equal(isMandatory, await Record.ExceptionAsync(() => subscribing) is NotSupportedException);
+        Assert.Equal(isMandatory, await Record.ExceptionAsync(() => subscribing) is MoqtException);
         Assert.False(session.Closed.IsCompleted);
     }
 
@@ -753,7 +753,7 @@ public class SubscriptionTests
 
         Exception? error = await Record.ExceptionAsync(() => subscribing);
         Assert.Equal(code, (ulong?)(error as SessionException)?.Error);
-        Assert.Equal(name == "b", error is NotSupportedException);
+        Assert.Equal(name == "b" || code is not null, error is MoqtException);
         Assert.Equal(code is not null, session.Closed.IsCompleted);
         if (name == "b")
         {
