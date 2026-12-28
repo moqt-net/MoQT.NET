@@ -30,6 +30,9 @@ internal readonly record struct TrackName
         _text = $"{string.Join('-', fields.Select(ToText))}--{ToText(name)}";
     }
 
+    /// <summary>Section "Session-Level Tracks and Namespaces": the first field is ".session", which applications can't use.</summary>
+    public bool IsSessionLevel => _text.StartsWith(".2esession-", StringComparison.Ordinal);
+
     public static TrackName Read(ref MessageReader reader)
     {
         try
