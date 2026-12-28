@@ -1,4 +1,4 @@
-// Connects to MoQT relays and prints what each one agreed to: dotnet run --project samples/CheckRelays [host:port ...]
+// Opens a session with MoQT relays and prints what each one agreed to: dotnet run --project samples/CheckRelays [host:port/path ...]
 using System.Diagnostics;
 using MoQT.NET;
 using MoQT.NET.Quic;
@@ -28,13 +28,22 @@ static async Task<bool> ConnectAsync(Uri relay, MoqtDraft[] offer)
     {
         await using QuicConnection connection = await QuicConnection.ConnectAsync(
             relay.Host, (ushort)relay.Port, offer, trustedCertificateFile: null, timeout.Token);
-        Console.WriteLine(
-            $"{connection.Draft} in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F0} ms, datagrams up to {connection.MaxDatagramSize} bytes");
+        Console.Write(
+            $"{connection.Draft} in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F0} ms, datagrams up to {connection.MaxDatagramSize} bytes, ");
+        MoqtSession session = await MoqtSession.StartAsync(connection, isServer: false, new(relay.Authority, relay.PathAndQuery), timeout.Token);
+        Console.Write($"session open in {Stopwatch.GetElapsedTime(start).TotalMilliseconds:F0} ms, ");
+        if (await Task.WhenAny(session.Closed, Task.Delay(1000)) == session.Closed)
+        {
+            throw await session.Closed; // A relay that refuses our setup message closes when it has read it.
+        }
+
+        Console.WriteLine("still open a second later");
+        await session.CloseAsync();
         return true;
     }
-    catch (Exception e) when (e is QuicException or OperationCanceledException)
+    catch (Exception e) when (e is QuicException or MoqtException or OperationCanceledException)
     {
-        Console.WriteLine(e is QuicException ? e.Message : "no answer within 10 seconds");
+        Console.WriteLine(e is OperationCanceledException ? "no answer within 10 seconds" : e.Message);
         return false;
     }
 }
