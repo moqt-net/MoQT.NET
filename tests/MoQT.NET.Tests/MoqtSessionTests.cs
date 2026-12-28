@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests;
@@ -239,10 +240,18 @@ public class MoqtSessionTests
     {
         public MoqtDraft Draft => inner.Draft;
 
+        public int MaxDatagramSize => inner.MaxDatagramSize;
+
+        public ChannelReader<ReadOnlyMemory<byte>> Datagrams => inner.Datagrams;
+
+        public DatagramPool Pool => inner.Pool;
+
         public Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken) =>
             Task.FromException<ITransportStream>(fault);
 
         public Task<ITransportStream> AcceptStreamAsync(CancellationToken cancellationToken) => inner.AcceptStreamAsync(cancellationToken);
+
+        public bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait) => inner.TrySendDatagram(bytes, maxWait);
 
         public Task<QuicException> CloseAsync(ulong errorCode) => inner.CloseAsync(errorCode);
     }

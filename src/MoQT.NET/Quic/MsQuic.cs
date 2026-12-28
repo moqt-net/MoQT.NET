@@ -13,6 +13,9 @@ internal static unsafe class MsQuic
     /// <summary>QUIC_PARAM_LISTENER_LOCAL_ADDRESS.</summary>
     public const uint ListenerLocalAddress = 0x04000000;
 
+    /// <summary>QUIC_PARAM_CONN_DATAGRAM_SEND_ENABLED.</summary>
+    public const uint ConnectionTakesDatagrams = 0x0500000E;
+
     /// <summary>QUIC_PARAM_STREAM_PRIORITY.</summary>
     public const uint StreamPriority = 0x08000003;
 
