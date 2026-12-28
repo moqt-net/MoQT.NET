@@ -220,6 +220,61 @@ public class PublicationTests
         Assert.Equal(0x20ul, (ulong)(await Assert.ThrowsAsync<RequestException>(() => publishing)).Error.ErrorCode);
     }
 
+    // Section "REQUEST_UPDATE". REQUEST_OK is 0x7, with the largest object as parameter 0x9.
+    [Fact]
+    public async Task A_subscriber_can_pause_and_resume()
+    {
+        (Publication publication, ITransportStream request) = await AcceptByHandAsync("030009" + "00" + Track + "01" + "1000");
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 3);
+        await sender.WriteAsync(0, new byte[] { 0xaa });
+
+        await SendAsync(request, "020004" + "02" + "01" + "1001");
+        Assert.Equal("070004" + "01" + "09" + "0300", await ReadAsync(request, count: 7));
+        await sender.WriteAsync(1, new byte[] { 0xbb });
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+        Assert.Equal("10" + "01" + "03" + "80" + "01" + "01" + "bb", await ReadAsync(stream, count: 6) + await ReadAsync(stream, count: 1));
+
+        await SendAsync(request, "020004" + "04" + "01" + "1000");
+        Assert.Equal("070004" + "01" + "09" + "0301", await ReadAsync(request, count: 7));
+        await sender.WriteAsync(2, new byte[] { 0xcc });
+        await sender.EndAsync();
+        await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1));
+    }
+
+    // Section "LARGEST OBJECT Parameter": the largest that was published, whether or not this subscriber took it.
+    [Fact]
+    public async Task Objects_of_a_stopped_stream_still_count_as_the_largest()
+    {
+        (Publication publication, ITransportStream request) = await AcceptByHandAsync("030007" + "00" + Track + "00");
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 3);
+        await sender.WriteAsync(0, new byte[] { 0xaa });
+        (await _client.AcceptStreamAsync(Cancel)).StopReading(RequestStream.Cancelled);
+        await sender.WriteAsync(1, new byte[] { 0xbb });
+        await sender.WriteAsync(2, new byte[] { 0xcc });
+
+        await SendAsync(request, "020002" + "02" + "00");
+
+        Assert.Equal("070004" + "01" + "09" + "0302", await ReadAsync(request, count: 7));
+    }
+
+    // Section "REQUEST_UPDATE": if it fails, the publisher also ends the subscription with UPDATE_FAILED, which is 0x8.
+    [Fact]
+    public async Task A_change_that_fails_ends_the_subscription()
+    {
+        (Publication publication, ITransportStream request) = await AcceptByHandAsync("030007" + "00" + Track + "00");
+
+        await SendAsync(request, "020007" + "02" + "01" + "2503000005");
+
+        Assert.StartsWith("05", await ReadAsync(request, count: 3));
+        Assert.StartsWith("36", await ReadAsync(request, count: 0x22));
+        Assert.StartsWith("0b", await ReadAsync(request, count: 3));
+        Assert.Equal("08", await ReadAsync(request, count: 1));
+        Assert.True(publication.Over.IsCancellationRequested);
+    }
+
+    private static async Task SendAsync(ITransportStream stream, string bytes) =>
+        await stream.WriteAsync(Convert.FromHexString(bytes), endStream: false);
+
     private static async Task<string> ReadAsync(ITransportStream stream, int count)
     {
         byte[] bytes = new byte[count];
@@ -235,14 +290,21 @@ public class PublicationTests
         return (publication, await subscribing);
     }
 
+    private async Task<(Publication Publication, ITransportStream Request)> AcceptByHandAsync(string subscribe)
+    {
+        MoqtSession session = await StartAsync();
+        await _client.AcceptStreamAsync(Cancel); // The control stream.
+        ITransportStream request = await OpenAsync(subscribe);
+        Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
+        Assert.Equal("040002" + "0100", await ReadAsync(request, count: 5));
+        return (publication, request);
+    }
+
     private async Task<MoqtSession> StartAsync()
     {
         await OpenAsync(Setup, bidirectional: false);
         return await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
     }
-
-    private static async Task SendAsync(ITransportStream stream, string bytes) =>
-        await stream.WriteAsync(Convert.FromHexString(bytes), endStream: false);
 
     private async Task<ITransportStream> OpenAsync(string bytes, bool bidirectional = true)
     {

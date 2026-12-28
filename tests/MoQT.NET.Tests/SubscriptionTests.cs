@@ -78,10 +78,22 @@ public class SubscriptionTests
         await StopReadingAsync(other);
         await SendAsync(other, "050005" + "1000" + "026e6f");
 
-        new SubscribeMessage(0, s_track, new()).Write(request.Writer, MoqtDraft.Draft22);
-        await request.SendAsync();
+        await request.SendAsync(writer => new SubscribeMessage(0, s_track, new()).Write(writer, MoqtDraft.Draft22));
 
         Assert.Equal(RequestErrorMessage.Type, (await request.ReadAsync()).Type);
+    }
+
+    // An application can ask for a parameter that the message can't have, and then has to be able to turn the request down.
+    [Fact]
+    public async Task Nothing_is_sent_of_a_message_that_cant_be_written()
+    {
+        var request = new RequestStream(await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel));
+
+        await Assert.ThrowsAsync<NotSupportedException>(() => request.SendAsync(
+            writer => new SubscribeOkMessage(7, new() { SubscriberPriority = 5 }, []).Write(writer, MoqtDraft.Draft22), endStream: true));
+        await request.SendAsync(new RequestErrorMessage(RequestError.DoesNotExist, RetryInterval: 0, "no").Write, endStream: true);
+
+        Assert.Equal(0, await ReadAsync(await AcceptRequestAsync("050005" + "1000" + "026e6f")));
     }
 
     // Section "Request Cancellation and Rejection". CANCELLED is 0x1.
