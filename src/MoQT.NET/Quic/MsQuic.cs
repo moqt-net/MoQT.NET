@@ -7,6 +7,12 @@ namespace MoQT.NET.Quic;
 /// </summary>
 internal static unsafe class MsQuic
 {
+    /// <summary>The size of QUIC_ADDR.</summary>
+    public const int AddressSize = 28;
+
+    /// <summary>QUIC_PARAM_LISTENER_LOCAL_ADDRESS.</summary>
+    public const uint ListenerLocalAddress = 0x04000000;
+
     private const uint ApiVersion = 2;
 
     public static readonly ApiTable* Api = Open();
@@ -46,12 +52,16 @@ internal static unsafe class MsQuic
     [StructLayout(LayoutKind.Sequential)]
     public readonly struct ApiTable
     {
-        private readonly nint _setContext, _getContext, _setCallbackHandler, _setParam, _getParam;
+        private readonly nint _setContext, _getContext, _setCallbackHandler, _setParam;
+        public readonly delegate* unmanaged<nint, uint, uint*, void*, int> GetParam;
         public readonly delegate* unmanaged<void*, nint*, int> RegistrationOpen;
         private readonly nint _registrationClose, _registrationShutdown;
         public readonly delegate* unmanaged<nint, Buffer*, uint, void*, uint, void*, nint*, int> ConfigurationOpen;
         public readonly delegate* unmanaged<nint, void> ConfigurationClose;
         public readonly delegate* unmanaged<nint, CredentialConfig*, int> ConfigurationLoadCredential;
+        public readonly delegate* unmanaged<nint, delegate* unmanaged<nint, nint, void*, int>, nint, nint*, int> ListenerOpen;
+        public readonly delegate* unmanaged<nint, void> ListenerClose;
+        public readonly delegate* unmanaged<nint, Buffer*, uint, void*, int> ListenerStart;
     }
 
     /// <summary>QUIC_BUFFER.</summary>

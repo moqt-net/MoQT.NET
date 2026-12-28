@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using MoQT.NET.Quic;
@@ -31,9 +30,7 @@ public class QuicConfigurationTests
     [InlineData(false)]
     public void A_server_needs_its_certificates_private_key(bool hasPrivateKey)
     {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256);
-        using X509Certificate2 full = request.CreateSelfSigned(DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddDays(1));
+        using X509Certificate2 full = TestCertificate.Create();
         using X509Certificate2 certificate = hasPrivateKey ? full : X509CertificateLoader.LoadCertificate(full.RawData);
 
         Exception? error = Record.Exception(() => QuicConfiguration.ForServer(s_drafts, certificate).Dispose());
