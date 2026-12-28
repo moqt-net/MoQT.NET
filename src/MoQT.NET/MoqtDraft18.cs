@@ -3,16 +3,16 @@ namespace MoQT.NET;
 internal sealed class MoqtDraft18() : MoqtDraft(18)
 {
     // Section "GOAWAY": the request ID is "Present only when sent on the control stream".
-    public override bool HasRequestIdInGoaway => true;
+    internal override bool HasRequestIdInGoaway => true;
 
     // Section "Subscriptions": an endpoint has "at most one subscription to a Track acting as the publisher and at most one acting as a subscriber".
-    public override bool HasOneSubscriptionPerTrack => true;
+    internal override bool HasOneSubscriptionPerTrack => true;
 
     // Section "FETCH": its own type says whether it names a track, or goes with a subscription.
-    public override bool SkipToName(ulong requestType, ref MessageReader reader) => requestType != (ulong)RequestType.Fetch || reader.ReadNumber() == 1;
+    internal override bool SkipToName(ulong requestType, ref MessageReader reader) => requestType != (ulong)RequestType.Fetch || reader.ReadNumber() == 1;
 
     /// <summary>Section "Subscription Filters": the length of the filter, then its type and fields.</summary>
-    public override void WriteFilter(MessageWriter writer, LocationFilter filter)
+    internal override void WriteFilter(MessageWriter writer, LocationFilter filter)
     {
         var value = new MessageWriter();
         value.WriteNumber((ulong)(filter.Type switch
@@ -27,7 +27,7 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
         writer.WriteBytes(value.Written);
     }
 
-    public override LocationFilter ReadFilter(ref MessageReader reader)
+    internal override LocationFilter ReadFilter(ref MessageReader reader)
     {
         var value = new MessageReader(reader.ReadBytes());
         LocationFilter filter = (SubscriptionFilterType)value.ReadNumber() switch
@@ -42,7 +42,7 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
     }
 
     // Section "Message Parameters": each parameter names the messages it can be in.
-    public override ReadOnlySpan<ParameterType> ParametersOf(ParameterScope scope) => scope switch
+    internal override ReadOnlySpan<ParameterType> ParametersOf(ParameterScope scope) => scope switch
     {
         ParameterScope.Subscribe =>
         [
@@ -69,5 +69,5 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
     };
 
     // Section "Message Parameters": the priority, the filter and the like can be in PUBLISH_OK and not in PUBLISH. FORWARD can be in both.
-    public override MessageParameters ChooseWishes(MessageParameters offer, MessageParameters answer) => answer;
+    internal override MessageParameters ChooseWishes(MessageParameters offer, MessageParameters answer) => answer;
 }

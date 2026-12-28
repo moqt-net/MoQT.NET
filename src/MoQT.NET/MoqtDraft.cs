@@ -6,14 +6,11 @@ namespace MoQT.NET;
 /// What is different between the drafts of draft-ietf-moq-transport that this library speaks. Each has a class of its own,
 /// and a connection picks one when it opens. What the drafts have in common isn't here.
 /// </summary>
-internal abstract class MoqtDraft
+public abstract class MoqtDraft
 {
-    public static readonly MoqtDraft Draft18 = new MoqtDraft18();
-    public static readonly MoqtDraft Draft22 = new MoqtDraft22();
-
     private readonly byte[] _alpn;
 
-    protected MoqtDraft(int number)
+    private protected MoqtDraft(int number)
     {
         Number = number;
         byte[] alpn = Encoding.ASCII.GetBytes($"moqt-{number}");
@@ -21,37 +18,45 @@ internal abstract class MoqtDraft
         alpn.CopyTo(_alpn, 0);
     }
 
+    /// <summary>draft-ietf-moq-transport-18.</summary>
+    public static MoqtDraft Draft18 { get; } = new MoqtDraft18();
+
+    /// <summary>draft-ietf-moq-transport-22.</summary>
+    public static MoqtDraft Draft22 { get; } = new MoqtDraft22();
+
+    /// <summary>The draft's number, like 22.</summary>
     public int Number { get; }
 
     /// <summary>The name that both sides use to agree on a draft while connecting. It stays at one address.</summary>
-    public ReadOnlySpan<byte> Alpn => _alpn;
+    internal ReadOnlySpan<byte> Alpn => _alpn;
 
-    public static MoqtDraft FromAlpn(ReadOnlySpan<byte> alpn) => alpn.SequenceEqual(Draft22.Alpn) ? Draft22 : Draft18;
+    internal static MoqtDraft FromAlpn(ReadOnlySpan<byte> alpn) => alpn.SequenceEqual(Draft22.Alpn) ? Draft22 : Draft18;
 
     /// <summary>Whether a GOAWAY for the whole session ends with a request ID.</summary>
-    public virtual bool HasRequestIdInGoaway => false;
+    internal virtual bool HasRequestIdInGoaway => false;
 
     /// <summary>Whether a track can only have one subscription at a time in each direction.</summary>
-    public virtual bool HasOneSubscriptionPerTrack => false;
+    internal virtual bool HasOneSubscriptionPerTrack => false;
 
     /// <summary>Whether the first object of a subgroup can have delivery timeouts of its own.</summary>
-    public virtual bool HasTimeoutsOnObjects => false;
+    internal virtual bool HasTimeoutsOnObjects => false;
 
     /// <summary>Goes on from a request's ID to the track or namespace that it names. Returns false if it names none.</summary>
-    public virtual bool SkipToName(ulong requestType, ref MessageReader reader) => true;
+    internal virtual bool SkipToName(ulong requestType, ref MessageReader reader) => true;
 
     /// <summary>Fails if the draft has no such filter.</summary>
-    public abstract void WriteFilter(MessageWriter writer, LocationFilter filter);
+    internal abstract void WriteFilter(MessageWriter writer, LocationFilter filter);
 
-    public abstract LocationFilter ReadFilter(ref MessageReader reader);
+    internal abstract LocationFilter ReadFilter(ref MessageReader reader);
 
     /// <summary>The types of the parameters that a message can have.</summary>
-    public abstract ReadOnlySpan<ParameterType> ParametersOf(ParameterScope scope);
+    internal abstract ReadOnlySpan<ParameterType> ParametersOf(ParameterScope scope);
 
     /// <summary>Says which parameters decide how an offered track is sent: those of the offer or those of the answer.</summary>
-    public abstract MessageParameters ChooseWishes(MessageParameters offer, MessageParameters answer);
+    internal abstract MessageParameters ChooseWishes(MessageParameters offer, MessageParameters answer);
 
+    /// <summary>The draft's name, like Draft22.</summary>
     public override string ToString() => $"Draft{Number}";
 
-    protected static SessionException UnknownFilter(ulong type) => new(SessionError.ProtocolViolation, $"A filter has the unknown type {type}.");
+    private protected static SessionException UnknownFilter(ulong type) => new(SessionError.ProtocolViolation, $"A filter has the unknown type {type}.");
 }

@@ -5,15 +5,17 @@ using MoQT.NET.Quic;
 
 namespace MoQT.NET;
 
-/// <summary>Drafts 18 and 22, section "Session initialization": each side opens a control stream, which starts with its setup message.</summary>
-internal sealed class MoqtSession
+/// <summary>A connection to another side that speaks MoQT, like a relay. Dispose of it to end it.</summary>
+/// <remarks>Drafts 18 and 22, section "Session initialization": each side opens a control stream, which starts with its setup message.</remarks>
+public sealed class MoqtSession : IAsyncDisposable
 {
     /// <summary>
     /// How many streams, datagrams, requests or offers can wait here for something. It's a limit of this library, and more than the other side can have
     /// open at once. A stream that was reset makes room for another one over there, though it can still wait here.
     /// </summary>
-    public const int MaxWaiting = 1000;
+    internal const int MaxWaiting = 1000;
 
+    private const int DefaultPort = 443; // Section "MOQT URI Scheme"
     private const ulong PaddingType = 0x132B3E28;
     private const int MaxEarlyRequests = 1000;
 
@@ -27,10 +29,10 @@ internal sealed class MoqtSession
     private readonly ConcurrentDictionary<TrackName, object> _published = new(); // With whatever claimed the track.
     private readonly bool _isServer;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly TaskCompletionSource<Exception> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource<MoqtException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<GoawayMessage> _goaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<GoawayMessage> _ownGoaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private Exception? _error;
+    private MoqtException? _error;
     private ulong _nextRequestId;
     private ulong _nextPeerRequestId;
     private ulong _afterPeerRequests;
@@ -48,24 +50,51 @@ internal sealed class MoqtSession
         _afterPeerRequests = _nextPeerRequestId;
     }
 
+    /// <summary>The draft that both sides use.</summary>
+    public MoqtDraft Draft => _connection.Draft;
+
     /// <summary>The setup message from the other side.</summary>
-    public SetupMessage PeerSetup => _peerSetup.Task.Result;
+    internal SetupMessage PeerSetup => _peerSetup.Task.Result;
 
     /// <summary>Completes when the session has ended, with the reason. It never fails.</summary>
-    public Task<Exception> Closed => _closed.Task;
+    /// <remarks>
+    /// If <see cref="MoqtException.ErrorCode"/> is 0, one of the sides ended the session on purpose, for example by disposing of it.
+    /// Any other code is an error, and without a code the connection was lost.
+    /// </remarks>
+    public Task<MoqtException> Closed => _closed.Task;
 
     /// <summary>Completes if the other side asks for a new session. What's going on in this one can still be finished.</summary>
-    public Task<GoawayMessage> Goaway => _goaway.Task;
+    internal Task<GoawayMessage> Goaway => _goaway.Task;
 
     /// <summary>How long to wait for a message that streams of objects have overtaken, or for streams that a message has.</summary>
-    public TimeSpan ReorderingLimit { get; set; } = TimeSpan.FromSeconds(5);
+    internal TimeSpan ReorderingLimit { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Connects to a relay or another server.</summary>
+    /// <param name="server">Its address, like moqt://relay.example.com/app. The port is 443 if there is none.</param>
+    /// <param name="options">How to connect, if the defaults don't fit.</param>
+    /// <param name="cancellationToken">Gives up on connecting. Without it, a server that never starts the session keeps this waiting.</param>
+    /// <exception cref="MoqtException">There is no answer, or no draft that both sides know, or MsQuic isn't installed.</exception>
+    public static async Task<MoqtSession> ConnectAsync(Uri server, MoqtOptions? options = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        options ??= new();
+        if (!server.IsAbsoluteUri || server.Scheme != "moqt" || server.Host == "")
+        {
+            throw new ArgumentException("The address isn't like moqt://relay.example.com/app.", nameof(server));
+        }
+
+        ArgumentOutOfRangeException.ThrowIfZero(options.Drafts.Count, nameof(options));
+        QuicConnection connection = await QuicConnection.ConnectAsync(
+            server.IdnHost, (ushort)(server.Port < 0 ? DefaultPort : server.Port), [.. options.Drafts], options.TrustedCertificateFile, cancellationToken).ConfigureAwait(false);
+        return await StartAsync(connection, isServer: false, SetupMessage.For(server), cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>Exchanges setup messages. If that fails, the connection is closed.</summary>
     /// <param name="connection">The connection, which the session takes over.</param>
     /// <param name="isServer">Whether this side accepted the connection.</param>
     /// <param name="setup">What to send. Only a client over plain QUIC names an authority and a path.</param>
     /// <param name="cancellationToken">Gives up on the session.</param>
-    public static async Task<MoqtSession> StartAsync(
+    internal static async Task<MoqtSession> StartAsync(
         ITransportConnection connection, bool isServer, SetupMessage setup, CancellationToken cancellationToken)
     {
         var session = new MoqtSession(connection, isServer);
@@ -87,7 +116,10 @@ internal sealed class MoqtSession
         return session._peerSetup.Task.IsCompleted ? session : throw await session.Closed.ConfigureAwait(false);
     }
 
-    public async Task CloseAsync() => await EndAsync(new QuicException("The session was closed.") { IsLocal = true }).ConfigureAwait(false);
+    /// <summary>Ends the session. Whatever isn't sent by now is lost.</summary>
+    public async ValueTask DisposeAsync() => await CloseAsync().ConfigureAwait(false);
+
+    internal async Task CloseAsync() => await EndAsync(new QuicException("The session was closed.", errorCode: 0) { IsLocal = true }).ConfigureAwait(false);
 
     /// <summary>
     /// Asks the other side for a new session and turns down its new requests. Completes when it has closed this one,
@@ -95,7 +127,7 @@ internal sealed class MoqtSession
     /// </summary>
     /// <param name="uri">Where the new session is, or nothing if that's where this one is. Only a server can name one.</param>
     /// <param name="timeout">How long the other side has, or zero for as long as it needs.</param>
-    public async Task GoAwayAsync(string uri, TimeSpan timeout)
+    internal async Task GoAwayAsync(string uri, TimeSpan timeout)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(Encoding.UTF8.GetByteCount(uri), _isServer ? GoawayMessage.MaxUriLength : 0, nameof(uri));
         _ownGoaway.SetResult(new(uri, (ulong)timeout.TotalMilliseconds));
@@ -110,13 +142,13 @@ internal sealed class MoqtSession
     }
 
     /// <summary>Waits for each track that the other side asks for, until the session ends.</summary>
-    public IAsyncEnumerable<SubscribeRequest> ReadRequestsAsync(CancellationToken cancellationToken) => _requests.Reader.ReadAllAsync(cancellationToken);
+    internal IAsyncEnumerable<SubscribeRequest> ReadRequestsAsync(CancellationToken cancellationToken) => _requests.Reader.ReadAllAsync(cancellationToken);
 
     /// <summary>Waits for each track that the other side offers, until the session ends.</summary>
-    public IAsyncEnumerable<PublishRequest> ReadOffersAsync(CancellationToken cancellationToken) => _offers.Reader.ReadAllAsync(cancellationToken);
+    internal IAsyncEnumerable<PublishRequest> ReadOffersAsync(CancellationToken cancellationToken) => _offers.Reader.ReadAllAsync(cancellationToken);
 
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
-    public async Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
+    internal async Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
     {
         using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _subscriptions.StartRequest(track, giveUp);
@@ -155,7 +187,7 @@ internal sealed class MoqtSession
     /// <param name="parameters">How the subscription starts out, unless the draft leaves that to the answer, and the largest object that the track has had.</param>
     /// <param name="properties">The track's own properties, as keys and values.</param>
     /// <param name="cancellationToken">Gives up on an answer.</param>
-    public async Task<Publication> PublishAsync(TrackName track, MessageParameters parameters, byte[] properties, CancellationToken cancellationToken)
+    internal async Task<Publication> PublishAsync(TrackName track, MessageParameters parameters, byte[] properties, CancellationToken cancellationToken)
     {
         ulong alias = Interlocked.Increment(ref _lastAlias);
         object claim = new();
@@ -248,13 +280,11 @@ internal sealed class MoqtSession
 
     private async Task EndAsync(Exception error)
     {
-        Interlocked.CompareExchange(ref _error, error, null); // The first error is the cause of any others.
-        SessionError code = error switch
-        {
-            SessionException broken => broken.Error,
-            QuicException => SessionError.NoError,
-            _ => SessionError.InternalError, // A fault of our own.
-        };
+        MoqtException cause = error is SessionException or QuicException
+            ? (MoqtException)error
+            : new SessionException(SessionError.InternalError, $"A fault of this library: {error.Message}", error);
+        Interlocked.CompareExchange(ref _error, cause, null); // The first error is the cause of any others.
+        SessionError code = (cause as SessionException)?.Error ?? SessionError.NoError;
         QuicException reason = await _connection.CloseAsync((ulong)code).ConfigureAwait(false);
         _closed.TrySetResult(reason.IsLocal ? _error : reason);
         _requests.Writer.TryComplete();
