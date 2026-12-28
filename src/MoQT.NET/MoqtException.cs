@@ -6,7 +6,9 @@ internal enum SessionError : ulong
     NoError = 0x0,
     ProtocolViolation = 0x3,
     InvalidPath = 0x8,
+    MalformedPath = 0x9,
     InvalidAuthority = 0x19,
+    MalformedAuthority = 0x1A,
 }
 
 /// <summary>The other side broke the rules of MoQT, so its session has to be closed.</summary>

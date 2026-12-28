@@ -134,6 +134,11 @@ internal sealed class MoqtSession
             throw new MoqtException(SessionError.InvalidPath, "The server sent a path.");
         }
 
+        if (_isServer)
+        {
+            setup.ThrowIfMalformed();
+        }
+
         if (!_peerSetup.TrySetResult(setup))
         {
             throw new MoqtException(SessionError.ProtocolViolation, "The other side opened a second control stream.");

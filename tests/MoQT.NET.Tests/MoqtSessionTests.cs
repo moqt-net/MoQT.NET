@@ -46,6 +46,39 @@ public class MoqtSessionTests
         Assert.Equal(code, (ulong)Assert.IsType<MoqtException>(reason).Error);
     }
 
+    // Section "SETUP": the authority and path follow RFC 3986 as in moqt://authority/path?query, and the host can't be empty.
+    [Theory]
+    [InlineData("a.example:4443", "/live/%C3%A9?token=a/b?c", null)]
+    [InlineData("user@[2001:db8::1]:443", "", null)]
+    [InlineData("192.0.2.1:", "?x", null)]
+    [InlineData(null, null, null)]
+    [InlineData("a", "live", 0x9ul)]
+    [InlineData("a", "/a b", 0x9ul)]
+    [InlineData("a", "/a#b", 0x9ul)]
+    [InlineData("a", "/%4", 0x9ul)]
+    [InlineData("a", "/é", 0x9ul)]
+    [InlineData("a", "/\n", 0x9ul)]
+    [InlineData("a", "/\uFFFD", 0x9ul)] // What bytes that aren't UTF-8 are read as.
+    [InlineData("", "/", 0x1Aul)]
+    [InlineData(":443", "/", 0x1Aul)]
+    [InlineData("a:b", "/", 0x1Aul)]
+    [InlineData("a/b", "/", 0x1Aul)]
+    [InlineData("[::1", "/", 0x1Aul)]
+    [InlineData("a\n", "/", 0x1Aul)]
+    public async Task A_client_has_to_send_the_parts_of_a_valid_uri(string? authority, string? path, ulong? code)
+    {
+        _ = MoqtSession.StartAsync(_client, isServer: false, new(authority, path), Cancel);
+        Task<MoqtSession> accepting = MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
+
+        Exception? error = await Record.ExceptionAsync(() => accepting);
+
+        Assert.Equal(code, (ulong?)(error as MoqtException)?.Error);
+        if (code is not null)
+        {
+            Assert.Equal(code, (await _client.Closed.WaitAsync(Cancel)).ErrorCode);
+        }
+    }
+
     [Fact]
     public async Task Resetting_the_control_stream_closes_the_session()
     {
