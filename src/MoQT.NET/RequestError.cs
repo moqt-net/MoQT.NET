@@ -6,6 +6,7 @@ internal enum RequestError : ulong
     InternalError = 0x0,
     NotSupported = 0x3,
     GoingAway = 0x6,
+    ExcessiveLoad = 0x9,
     DoesNotExist = 0x10,
     DuplicateSubscription = 0x19,
     Uninterested = 0x20,

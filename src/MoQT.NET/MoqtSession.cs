@@ -8,13 +8,21 @@ namespace MoQT.NET;
 /// <summary>Drafts 18 and 22, section "Session initialization": each side opens a control stream, which starts with its setup message.</summary>
 internal sealed class MoqtSession
 {
+    /// <summary>
+    /// How many streams, requests or offers can wait here for something. It's a limit of this library, and more than the other side can have
+    /// open at once. A stream that was reset makes room for another one over there, though it can still wait here.
+    /// </summary>
+    public const int MaxWaiting = 1000;
+
     private const ulong PaddingType = 0x132B3E28;
     private const int MaxEarlyRequests = 1000;
 
+    private static readonly TimeSpan s_retryInterval = TimeSpan.FromSeconds(1); // After too many requests. The drafts leave it to us.
+
     private readonly ITransportConnection _connection;
     private readonly SubscriptionTable _subscriptions;
-    private readonly Channel<SubscribeRequest> _requests = Channel.CreateUnbounded<SubscribeRequest>(); // The other side can only open so many streams.
-    private readonly Channel<PublishRequest> _offers = Channel.CreateUnbounded<PublishRequest>();
+    private readonly Channel<SubscribeRequest> _requests = Channel.CreateBounded<SubscribeRequest>(MaxWaiting);
+    private readonly Channel<PublishRequest> _offers = Channel.CreateUnbounded<PublishRequest>(); // Offers are counted until they're over.
     private readonly HashSet<ulong> _earlyRequestIds = [];
     private readonly ConcurrentDictionary<TrackName, object> _published = new(); // With whatever claimed the track.
     private readonly bool _isServer;
@@ -27,6 +35,8 @@ internal sealed class MoqtSession
     private ulong _nextPeerRequestId;
     private ulong _afterPeerRequests;
     private ulong _lastAlias;
+    private int _streamCount;
+    private int _offerCount;
 
     private MoqtSession(ITransportConnection connection, bool isServer)
     {
@@ -116,7 +126,7 @@ internal sealed class MoqtSession
         catch (OperationCanceledException)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            throw new RequestException(new(RequestError.DuplicateSubscription, RetryInterval: 0, "The other side offered the track, and that was accepted."));
+            throw new RequestException(new(RequestError.DuplicateSubscription, "The other side offered the track, and that was accepted."));
         }
         finally
         {
@@ -166,6 +176,9 @@ internal sealed class MoqtSession
         }
     }
 
+    private static RequestException TooMany() =>
+        new(new(RequestError.ExcessiveLoad, "Too many requests are waiting.", s_retryInterval));
+
     /// <summary>Only take one for a message that's on its way, because the other side can expect them all.</summary>
     private ulong NextRequestId() => Interlocked.Add(ref _nextRequestId, 2) - 2;
 
@@ -174,7 +187,7 @@ internal sealed class MoqtSession
     {
         if (Goaway.IsCompleted)
         {
-            throw new RequestException(new(RequestError.GoingAway, RetryInterval: 0, "The other side has asked for a new session."));
+            throw new RequestException(new(RequestError.GoingAway, "The other side has asked for a new session."));
         }
 
         ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: true, RequestStream.Priority, cancellationToken).ConfigureAwait(false);
@@ -187,7 +200,7 @@ internal sealed class MoqtSession
             if (type is null or RequestErrorMessage.Type)
             {
                 RequestErrorMessage error = type is null
-                    ? new(RequestError.InternalError, RetryInterval: 0, "There was no answer.")
+                    ? new(RequestError.InternalError, "There was no answer.")
                     : RequestErrorMessage.Read(body.Span, _isServer);
                 await request.SendAsync(endStream: true).ConfigureAwait(false);
                 throw new RequestException(error);
@@ -225,6 +238,10 @@ internal sealed class MoqtSession
     {
         await subscription.RunAsync(ReorderingLimit, checkRequestId).ConfigureAwait(false);
         _subscriptions.Remove(subscription);
+        if (checkRequestId is not null)
+        {
+            Interlocked.Decrement(ref _offerCount);
+        }
     }
 
     private async Task EndAsync(Exception error)
@@ -277,11 +294,25 @@ internal sealed class MoqtSession
     {
         try
         {
-            await ReadStreamAsync(stream, new TransportReader(stream)).ConfigureAwait(false);
+            if (Interlocked.Increment(ref _streamCount) <= MaxWaiting)
+            {
+                await ReadStreamAsync(stream, new TransportReader(stream)).ConfigureAwait(false);
+                return;
+            }
+
+            stream.StopReading((ulong)StreamError.ExcessiveLoad);
+            if (stream.IsBidirectional)
+            {
+                stream.Reset((ulong)StreamError.ExcessiveLoad);
+            }
         }
         catch (QuicException)
         {
             // Reset before it said what it's for.
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _streamCount);
         }
     }
 
@@ -331,12 +362,12 @@ internal sealed class MoqtSession
         {
             if (_ownGoaway.Task.IsCompleted)
             {
-                throw new RequestException(new(RequestError.GoingAway, RetryInterval: 0, "Ask in a new session."));
+                throw new RequestException(new(RequestError.GoingAway, "Ask in a new session."));
             }
 
             if (isSessionLevel)
             {
-                throw new RequestException(new(RequestError.DoesNotExist, RetryInterval: 0, "There is no such track or namespace in this session."));
+                throw new RequestException(new(RequestError.DoesNotExist, "There is no such track or namespace in this session."));
             }
 
             if (type == PublishMessage.Type)
@@ -347,14 +378,18 @@ internal sealed class MoqtSession
 
             if (type != SubscribeMessage.Type)
             {
-                throw new RequestException(new(RequestError.NotSupported, RetryInterval: 0, "Only subscriptions and offers of a track are supported."));
+                throw new RequestException(new(RequestError.NotSupported, "Only subscriptions and offers of a track are supported."));
             }
 
             var message = SubscribeMessage.Read(body.Span, _connection.Draft);
             message.Parameters.ThrowIfUnsupported();
             StartPublishing(message.Track, message);
             _ = StopWhenCancelledAsync();
-            _requests.Writer.TryWrite(new(message, request, (parameters, properties) => AcceptAsync(message, request, parameters, properties), Stop));
+            if (!_requests.Writer.TryWrite(new(message, request, (parameters, properties) => AcceptAsync(message, request, parameters, properties), Stop)))
+            {
+                Stop();
+                throw TooMany();
+            }
 
             void Stop() => StopPublishing(message.Track, message);
 
@@ -375,7 +410,12 @@ internal sealed class MoqtSession
     {
         if (new MessageReader(message.Properties).SkipProperties())
         {
-            throw new RequestException(new(RequestError.UnsupportedExtension, RetryInterval: 0, "The track has an unknown mandatory property."));
+            throw new RequestException(new(RequestError.UnsupportedExtension, "The track has an unknown mandatory property."));
+        }
+
+        if (_offerCount >= MaxWaiting)
+        {
+            throw TooMany();
         }
 
         var answer = new SubscribeOkMessage(message.TrackAlias, message.Parameters, message.Properties);
@@ -387,9 +427,10 @@ internal sealed class MoqtSession
         catch (NotSupportedException e)
         {
             RequestError error = _connection.Draft.HasOneSubscriptionPerTrack ? RequestError.DuplicateSubscription : RequestError.InternalError;
-            throw new RequestException(new(error, RetryInterval: 0, e.Message));
+            throw new RequestException(new(error, e.Message));
         }
 
+        Interlocked.Increment(ref _offerCount);
         _offers.Writer.TryWrite(new(message, _connection.Draft, AnswerAsync));
 
         async Task<Subscription> AnswerAsync(Action<MessageWriter> write, bool isAccepted)
@@ -434,7 +475,7 @@ internal sealed class MoqtSession
     {
         if (_connection.Draft.HasOneSubscriptionPerTrack && !_published.TryAdd(track, claim))
         {
-            throw new RequestException(new(RequestError.DuplicateSubscription, RetryInterval: 0, "There is a subscription to this track already."));
+            throw new RequestException(new(RequestError.DuplicateSubscription, "There is a subscription to this track already."));
         }
     }
 
