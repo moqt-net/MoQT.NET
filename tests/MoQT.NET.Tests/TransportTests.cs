@@ -140,6 +140,59 @@ public abstract class TransportTests
         Assert.True(Assert.IsType<QuicException>(await client.Closed.WaitAsync(Cancel)).IsLocal);
     }
 
+    [Fact]
+    public async Task A_message_goes_from_a_publisher_to_a_subscriber()
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(Client, isServer: false, new(), Cancel);
+        MoqtSession server = await MoqtSession.StartAsync(Server, isServer: true, new(), Cancel);
+        Task<Subscription> subscribing = (await connecting).SubscribeAsync(new(["live"], "chat"), new(), Cancel);
+        Publication publication = await (await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
+
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+        await sender.WriteAsync(0, "hello"u8.ToArray());
+        await sender.EndAsync();
+        await publication.EndAsync(statusCode: 0x2, "");
+
+        SubgroupReader reader = Assert.Single(await (await subscribing).ReadSubgroupsAsync(Cancel).ToArrayAsync(Cancel));
+        Assert.True(await reader.ReadAsync());
+        byte[] payload = new byte[reader.PayloadLength];
+        Assert.Equal(5, await reader.ReadPayloadAsync(payload));
+        Assert.Equal("hello"u8, payload);
+        Assert.False(await reader.ReadAsync());
+    }
+
+    // Section "Graceful Request Stream Closure": a subscriber "MAY FIN immediately", and then cancels with STOP_SENDING.
+    // Section "Subscription State Management": the publisher then "MUST reset any open streams".
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_subscriber_can_leave_after_its_last_message(bool isConnectionOpen)
+    {
+        ITransportStream control = await Client.OpenStreamAsync(bidirectional: false, priority: 1, Cancel);
+        await control.WriteAsync(Convert.FromHexString("af000000"), endStream: false);
+        MoqtSession session = await MoqtSession.StartAsync(Server, isServer: true, new(), Cancel);
+        await Client.AcceptStreamAsync(Cancel); // The other control stream.
+        ITransportStream request = await Client.OpenStreamAsync(bidirectional: true, priority: 1, Cancel);
+        await request.WriteAsync(Convert.FromHexString("030007" + "00" + "010161" + "0162" + "00"), endStream: true);
+        Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
+
+        await publication.OpenSubgroup(groupId: 0).WriteAsync(0, new byte[] { 1 });
+        ITransportStream objects = await Client.AcceptStreamAsync(Cancel);
+        await new TransportReader(objects).ReadBytesAsync(7); // All of the first object.
+        Assert.False(publication.Over.IsCancellationRequested);
+        if (isConnectionOpen)
+        {
+            request.StopReading(RequestStream.Cancelled);
+        }
+        else
+        {
+            await Client.CloseAsync(0);
+        }
+
+        await Assert.ThrowsAsync<QuicException>(async () => await objects.ReadAsync(new byte[100]));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Task.Delay(TimeSpan.FromSeconds(5), publication.Over));
+    }
+
     private static async Task WriteForeverAsync(ITransportStream stream)
     {
         while (true)

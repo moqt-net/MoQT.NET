@@ -1,3 +1,5 @@
+using MoQT.NET.Quic;
+
 namespace MoQT.NET.Tests;
 
 // Drafts 18 and 22, section "Subscriptions", unless a test names another one. The publisher is the server here.
@@ -30,11 +32,11 @@ public class PublicationTests
 
             Publication publication = await request.AcceptAsync(new() { LargestObject = new(4, 2) }, properties: [0x0e, 0x05]);
             Subscription subscription = await subscribing;
-            Assert.Equal((alias, alias), (publication.TrackAlias, subscription.Answer.TrackAlias));
+            Assert.Equal(alias, subscription.Answer.TrackAlias);
             Assert.Equal(new Location(4, 2), subscription.Answer.Parameters.LargestObject);
             Assert.Equal([0x0e, 0x05], subscription.Answer.Properties);
 
-            await publication.EndAsync(new(StatusCode: 2, StreamCount: 0, "end"));
+            await publication.EndAsync(statusCode: 2, "end");
             Assert.Equal("end", (await subscription.Done.WaitAsync(Cancel))?.Reason);
         }
 
@@ -103,10 +105,97 @@ public class PublicationTests
         Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(await session.Closed.WaitAsync(Cancel)).Error);
     }
 
+    [Fact]
+    public async Task Objects_reach_the_subscriber()
+    {
+        (Publication publication, Subscription subscription) = await SubscribeAsync(new());
+
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 3, hasProperties: true);
+        await sender.WriteAsync(0, new byte[] { 0xaa }, properties: new byte[] { 0x0e, 0x05 });
+        await sender.WriteAsync(4, default, ObjectStatus.EndOfGroup);
+        await sender.EndAsync();
+        await publication.EndAsync(statusCode: 2, "end");
+
+        SubgroupReader reader = Assert.Single(await subscription.ReadSubgroupsAsync(Cancel).ToArrayAsync(Cancel));
+        Assert.Equal((3ul, 0ul, (byte?)128, true), (reader.Header.GroupId, reader.Header.SubgroupId!.Value, reader.Header.Priority, reader.Header.StartsSubgroup));
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal([0x0e, 0x05], reader.Properties.ToArray());
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal((4ul, ObjectStatus.EndOfGroup), (reader.ObjectId, reader.Status));
+        Assert.False(await reader.ReadAsync());
+        Assert.Equal(1ul, (await subscription.Done)!.StreamCount);
+    }
+
+    // Section "Location Filters": "A publisher MUST NOT send objects from outside the requested range."
+    // Section "Closing Subgroup Streams": leaving out later objects resets the stream, and leaving out earlier ones doesn't.
+    [Theory]
+    [InlineData(5, 1, 9, 9, new ulong[] { 1, 2 }, false)]
+    [InlineData(5, 1, 5, 1, new ulong[] { 1 }, true)]
+    [InlineData(6, 0, 9, 9, new ulong[0], false)]
+    [InlineData(0, 0, 4, 9, new ulong[0], false)]
+    public async Task Only_objects_in_the_range_are_sent(
+        ulong startGroup, ulong startObject, ulong endGroup, ulong endObject, ulong[] expected, bool isReset)
+    {
+        (Publication publication, Subscription subscription) = await SubscribeAsync(
+            new() { Filter = new(LocationFilterType.Range, new(startGroup, startObject), new(endGroup, endObject)) });
+
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 5);
+        for (ulong id = 0; id < 3; id++)
+        {
+            await sender.WriteAsync(id, default);
+        }
+
+        if (expected.Length > 0)
+        {
+            SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+            Assert.False(reader.Header.StartsSubgroup);
+            foreach (ulong id in expected)
+            {
+                Assert.True(await reader.ReadAsync());
+                Assert.Equal(id, reader.ObjectId);
+            }
+
+            await sender.EndAsync();
+            Assert.Equal(isReset, await Record.ExceptionAsync(async () => Assert.False(await reader.ReadAsync())) is QuicException);
+        }
+
+        await publication.EndAsync(statusCode: 2, "end");
+        Assert.Equal(expected.Length > 0 ? 1ul : 0, (await subscription.Done.WaitAsync(Cancel))!.StreamCount);
+    }
+
+    // Section "Subscription State Management": the publisher "MUST reset any open streams".
+    [Fact]
+    public async Task A_subscriber_that_cancels_gets_nothing_more()
+    {
+        (Publication publication, Subscription subscription) = await SubscribeAsync(new());
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+        await sender.WriteAsync(0, new byte[] { 1 });
+        SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        await reader.ReadAsync();
+        await reader.ReadPayloadAsync(new byte[1]);
+
+        subscription.Cancel();
+
+        await Assert.ThrowsAsync<QuicException>(async () => await reader.ReadAsync());
+        Assert.True(publication.Over.IsCancellationRequested);
+        await sender.WriteAsync(1, new byte[] { 1 });
+        await sender.EndAsync();
+        await publication.OpenSubgroup(groupId: 1).WriteAsync(0, new byte[] { 1 });
+    }
+
     private static async Task<string> ReadAsync(ITransportStream stream, int count)
     {
         byte[] bytes = new byte[count];
         return Convert.ToHexStringLower(bytes.AsSpan(0, await stream.ReadAsync(bytes)));
+    }
+
+    private async Task<(Publication Publication, Subscription Subscription)> SubscribeAsync(MessageParameters parameters)
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+        MoqtSession server = await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
+        Task<Subscription> subscribing = (await connecting).SubscribeAsync(s_track, parameters, Cancel);
+        Publication publication = await (await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
+        return (publication, await subscribing);
     }
 
     private async Task<MoqtSession> StartAsync()
