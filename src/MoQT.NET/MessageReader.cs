@@ -1,0 +1,60 @@
+namespace MoQT.NET;
+
+/// <summary>Reads the body of a message. Anything that doesn't fit in it is a protocol violation.</summary>
+internal ref struct MessageReader(ReadOnlySpan<byte> body)
+{
+    private ReadOnlySpan<byte> _rest = body;
+    private ulong _lastKey;
+
+    public readonly bool IsAtEnd => _rest.IsEmpty;
+
+    public ulong ReadNumber()
+    {
+        if (!VariableInteger.TryRead(_rest, out ulong value, out int length))
+        {
+            throw new MoqtException(SessionError.ProtocolViolation, "A message ends in the middle of a number.");
+        }
+
+        _rest = _rest[length..];
+        return value;
+    }
+
+    /// <summary>Reads a length and that many bytes, without copying them.</summary>
+    public ReadOnlySpan<byte> ReadBytes()
+    {
+        ulong length = ReadNumber();
+        if (length > (ulong)_rest.Length)
+        {
+            throw new MoqtException(SessionError.ProtocolViolation, "A field is longer than its message.");
+        }
+
+        ReadOnlySpan<byte> bytes = _rest[..(int)length];
+        _rest = _rest[(int)length..];
+        return bytes;
+    }
+
+    /// <summary>Drafts 18 and 22, section "Key-Value-Pair Structure": a key is stored as its difference from the last one.</summary>
+    public ulong ReadKey()
+    {
+        ulong difference = ReadNumber();
+        if (difference > ulong.MaxValue - _lastKey)
+        {
+            throw new MoqtException(SessionError.ProtocolViolation, "A key is larger than 2^64 - 1.");
+        }
+
+        return _lastKey += difference;
+    }
+
+    /// <summary>Passes over the value of a key that isn't known here: bytes for an odd key, a number for an even one.</summary>
+    public void SkipValue(ulong key)
+    {
+        if (key % 2 == 1)
+        {
+            ReadBytes();
+        }
+        else
+        {
+            ReadNumber();
+        }
+    }
+}

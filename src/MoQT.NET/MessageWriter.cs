@@ -1,0 +1,58 @@
+using System.Buffers.Binary;
+using System.Text;
+
+namespace MoQT.NET;
+
+/// <summary>Writes control messages one after another into a buffer that's used again after <see cref="Clear"/>.</summary>
+internal sealed class MessageWriter
+{
+    private byte[] _buffer = new byte[256];
+    private int _length;
+    private int _bodyStart;
+    private ulong _lastKey;
+
+    public ReadOnlySpan<byte> Written => _buffer.AsSpan(0, _length);
+
+    public void Clear() => _length = 0;
+
+    /// <summary>Drafts 18 and 22, section "Control Messages": a type, the body's length in 16 bits, then the body.</summary>
+    public void Begin(ulong type)
+    {
+        WriteNumber(type);
+        Reserve(sizeof(ushort));
+        _length += sizeof(ushort);
+        _bodyStart = _length;
+        _lastKey = 0;
+    }
+
+    /// <summary>Fills in the length. Fails if the body is longer than a message can hold.</summary>
+    public void End() =>
+        BinaryPrimitives.WriteUInt16BigEndian(_buffer.AsSpan(_bodyStart - sizeof(ushort)), checked((ushort)(_length - _bodyStart)));
+
+    public void WriteNumber(ulong value) => _length += VariableInteger.Write(Reserve(VariableInteger.MaxLength), value);
+
+    /// <summary>Writes the text as UTF-8, with its length in bytes before it.</summary>
+    public void WriteString(string text)
+    {
+        int length = Encoding.UTF8.GetByteCount(text);
+        WriteNumber((ulong)length);
+        _length += Encoding.UTF8.GetBytes(text, Reserve(length));
+    }
+
+    /// <summary>Drafts 18 and 22, section "Key-Value-Pair Structure". Keys go in ascending order, each with its value after it.</summary>
+    public void WriteKey(ulong key)
+    {
+        WriteNumber(checked(key - _lastKey));
+        _lastKey = key;
+    }
+
+    private Span<byte> Reserve(int count)
+    {
+        if (_buffer.Length - _length < count)
+        {
+            Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, _length + count));
+        }
+
+        return _buffer.AsSpan(_length);
+    }
+}
