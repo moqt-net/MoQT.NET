@@ -86,10 +86,20 @@ internal sealed class InMemoryStream(PipeReader? reader, PipeWriter? writer, Can
 
     public async ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
     {
-        await writer!.WriteAsync(bytes, CancellationToken.None);
+        try
+        {
+            await writer!.WriteAsync(bytes, ended);
+        }
+        catch (OperationCanceledException)
+        {
+            throw new QuicException("The connection ended.");
+        }
+
         if (endStream)
         {
             writer.Complete();
         }
     }
+
+    public void Reset(ulong errorCode) => writer!.Complete(new QuicException("Reset there.", errorCode));
 }
