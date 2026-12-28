@@ -16,9 +16,6 @@ internal static unsafe class MsQuic
     /// <summary>QUIC_STREAM_OPEN_FLAG_UNIDIRECTIONAL.</summary>
     public const uint UnidirectionalStream = 0x1;
 
-    /// <summary>QUIC_STREAM_START_FLAG_IMMEDIATE.</summary>
-    public const uint StartImmediately = 0x1;
-
     /// <summary>QUIC_STREAM_START_FLAG_SHUTDOWN_ON_FAIL.</summary>
     public const uint EndIfNotStarted = 0x4;
 
@@ -27,6 +24,9 @@ internal static unsafe class MsQuic
 
     /// <summary>QUIC_STREAM_SHUTDOWN_FLAG_ABORT and QUIC_STREAM_SHUTDOWN_FLAG_IMMEDIATE.</summary>
     public const uint AbortNow = 0xE;
+
+    /// <summary>QUIC_SEND_FLAG_FIN.</summary>
+    public const uint EndOfStream = 0x4;
 
     private const uint ApiVersion = 2;
 
@@ -92,6 +92,9 @@ internal static unsafe class MsQuic
         public readonly delegate* unmanaged<nint, void> StreamClose;
         public readonly delegate* unmanaged<nint, uint, int> StreamStart;
         public readonly delegate* unmanaged<nint, uint, ulong, int> StreamShutdown;
+        public readonly delegate* unmanaged<nint, Buffer*, uint, uint, nint, int> StreamSend;
+        private readonly nint _streamReceiveComplete;
+        public readonly delegate* unmanaged<nint, byte, int> StreamReceiveSetEnabled;
     }
 
     /// <summary>QUIC_BUFFER.</summary>
@@ -173,15 +176,44 @@ internal static unsafe class MsQuic
     public struct StreamEvent
     {
         public const int StartComplete = 0;
+        public const int Receive = 1;
+        public const int SendComplete = 2;
+        public const int PeerSendShutdown = 3;
+        public const int PeerReceiveAborted = 5;
         public const int ShutdownComplete = 7;
         public const int PeerAccepted = 9;
         public const byte PeerAcceptedFlag = 0x1;
+        public const byte ClosedByPeerFlags = 0x6; // Closed by the application and remotely.
 
         [FieldOffset(0)]
         public int Type;
 
         [FieldOffset(24)]
         public byte StartFlags;
+
+        [FieldOffset(8)]
+        public ReceiveData Received;
+
+        [FieldOffset(8)]
+        public byte SendCanceled;
+
+        [FieldOffset(8)]
+        public ulong PeerErrorCode;
+
+        [FieldOffset(9)]
+        public byte ShutdownFlags;
+
+        [FieldOffset(16)]
+        public ulong ConnectionErrorCode;
+    }
+
+    public struct ReceiveData
+    {
+        public ulong Offset;
+        public ulong TotalLength;
+        public Buffer* Buffers;
+        public uint BufferCount;
+        public uint Flags;
     }
 
     /// <summary>QUIC_SETTINGS, with the settings that are in use.</summary>
