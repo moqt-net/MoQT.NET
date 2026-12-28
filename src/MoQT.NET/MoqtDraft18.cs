@@ -41,4 +41,7 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
         ParameterScope.PublishOk => [0x02, 0x06, 0x08, 0x10, 0x20, 0x21, 0x22, 0x32],
         _ => throw new ArgumentOutOfRangeException(nameof(scope)),
     };
+
+    // Section "Message Parameters": the priority, the filter and the like can be in PUBLISH_OK and not in PUBLISH. FORWARD can be in both.
+    public override MessageParameters ChooseWishes(MessageParameters offer, MessageParameters answer) => answer;
 }
