@@ -118,6 +118,7 @@ internal static unsafe class MsQuic
     {
         public const int Connected = 0;
         public const int ShutdownByTransport = 1;
+        public const int ShutdownByPeer = 2;
         public const int ShutdownComplete = 3;
 
         [FieldOffset(0)]
@@ -128,6 +129,9 @@ internal static unsafe class MsQuic
 
         [FieldOffset(8)]
         public int TransportStatus;
+
+        [FieldOffset(8)]
+        public ulong PeerErrorCode;
     }
 
     public struct ConnectedData
