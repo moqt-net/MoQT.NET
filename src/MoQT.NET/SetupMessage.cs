@@ -57,12 +57,12 @@ internal readonly partial record struct SetupMessage(string? Authority = null, s
     {
         if (Authority is not null && !AuthorityFormat.IsMatch(Authority))
         {
-            throw new MoqtException(SessionError.MalformedAuthority, "The client sent an authority that can't be part of a URI.");
+            throw new SessionException(SessionError.MalformedAuthority, "The client sent an authority that can't be part of a URI.");
         }
 
         if (Path is not null && !PathFormat.IsMatch(Path))
         {
-            throw new MoqtException(SessionError.MalformedPath, "The client sent a path that can't be part of a URI.");
+            throw new SessionException(SessionError.MalformedPath, "The client sent a path that can't be part of a URI.");
         }
     }
 

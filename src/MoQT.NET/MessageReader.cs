@@ -21,7 +21,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
     {
         if (!VariableInteger.TryRead(_rest, out ulong value, out int length))
         {
-            throw new MoqtException(SessionError.ProtocolViolation, "A message ends in the middle of a number.");
+            throw new SessionException(SessionError.ProtocolViolation, "A message ends in the middle of a number.");
         }
 
         _rest = _rest[length..];
@@ -33,7 +33,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
     {
         if (_rest.IsEmpty || _rest[0] < min || _rest[0] > max)
         {
-            throw new MoqtException(SessionError.ProtocolViolation, $"A field isn't from {min} to {max}.");
+            throw new SessionException(SessionError.ProtocolViolation, $"A field isn't from {min} to {max}.");
         }
 
         byte value = _rest[0];
@@ -47,7 +47,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         ulong length = ReadNumber();
         if (length > (ulong)_rest.Length)
         {
-            throw new MoqtException(SessionError.ProtocolViolation, "A field is longer than its message.");
+            throw new SessionException(SessionError.ProtocolViolation, "A field is longer than its message.");
         }
 
         ReadOnlySpan<byte> bytes = _rest[..(int)length];
@@ -61,7 +61,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         ReadOnlySpan<byte> reason = ReadBytes();
         return reason.Length <= MessageWriter.MaxReasonLength
             ? Encoding.UTF8.GetString(reason)
-            : throw new MoqtException(SessionError.ProtocolViolation, "A reason is too long.");
+            : throw new SessionException(SessionError.ProtocolViolation, "A reason is too long.");
     }
 
     /// <summary>A track's own properties take up the rest of the message.</summary>
@@ -76,7 +76,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
     {
         if (!IsAtEnd)
         {
-            throw new MoqtException(SessionError.ProtocolViolation, "A message is longer than its fields.");
+            throw new SessionException(SessionError.ProtocolViolation, "A message is longer than its fields.");
         }
     }
 
@@ -86,7 +86,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         ulong difference = ReadNumber();
         if (difference > ulong.MaxValue - _lastKey)
         {
-            throw new MoqtException(SessionError.ProtocolViolation, "A key is larger than 2^64 - 1.");
+            throw new SessionException(SessionError.ProtocolViolation, "A key is larger than 2^64 - 1.");
         }
 
         return _lastKey += difference;
@@ -99,7 +99,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         {
             if (ReadBytes().Length > ushort.MaxValue)
             {
-                throw new MoqtException(SessionError.ProtocolViolation, "A value is longer than 2^16 - 1 bytes.");
+                throw new SessionException(SessionError.ProtocolViolation, "A value is longer than 2^16 - 1 bytes.");
             }
         }
         else

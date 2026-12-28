@@ -34,7 +34,7 @@ public class TransportReaderTests
     {
         var reader = new TransportReader(new TestStream(Convert.FromHexString(bytes), atATime: 1));
 
-        MoqtException error = await Assert.ThrowsAsync<MoqtException>(async () =>
+        SessionException error = await Assert.ThrowsAsync<SessionException>(async () =>
         {
             await reader.ReadNumberAsync();
             await reader.ReadBodyAsync();
@@ -50,7 +50,7 @@ public class TransportReaderTests
         await reader.ReadNumberAsync();
         long before = GC.GetAllocatedBytesForCurrentThread();
 
-        await Assert.ThrowsAsync<MoqtException>(() => reader.ReadBodyAsync().AsTask());
+        await Assert.ThrowsAsync<SessionException>(() => reader.ReadBodyAsync().AsTask());
 
         Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 20_000);
     }

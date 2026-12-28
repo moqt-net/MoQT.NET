@@ -1,7 +1,15 @@
 namespace MoQT.NET;
 
-/// <summary>The other side broke the rules of MoQT, or didn't leave when it was asked to, so its session has to be closed.</summary>
-internal sealed class MoqtException(SessionError error, string message) : Exception(message)
+/// <summary>The connection failed, the other side refused something, or it broke the rules of MoQT.</summary>
+public class MoqtException : Exception
 {
-    public SessionError Error { get; } = error;
+    internal MoqtException(string message, ulong? errorCode = null)
+        : base(message) => ErrorCode = errorCode;
+
+    /// <summary>The code that the drafts have for the error, or null if there is none, as when nobody answers.</summary>
+    /// <remarks>
+    /// The drafts have separate codes for sessions, requests and streams, and one number can mean something else in each.
+    /// A <see cref="RequestException"/> always has the code of a request.
+    /// </remarks>
+    public ulong? ErrorCode { get; }
 }

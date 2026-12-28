@@ -60,7 +60,7 @@ internal sealed class SubgroupReader(
             _cutOff.Unregister();
             throw;
         }
-        catch (Exception e) when (onViolation is not null && e is MoqtException or MalformedTrackException)
+        catch (Exception e) when (onViolation is not null && e is SessionException or MalformedTrackException)
         {
             await onViolation(e).ConfigureAwait(false);
             throw;
@@ -80,7 +80,7 @@ internal sealed class SubgroupReader(
 
         if (!_isFirst && (ObjectId == ulong.MaxValue || delta > ulong.MaxValue - ObjectId - 1))
         {
-            throw new MoqtException(SessionError.ProtocolViolation, "An object ID is over 2^64 - 1.");
+            throw new SessionException(SessionError.ProtocolViolation, "An object ID is over 2^64 - 1.");
         }
 
         ObjectId = _isFirst ? delta : ObjectId + 1 + delta;
@@ -95,7 +95,7 @@ internal sealed class SubgroupReader(
         if (Status is not (ObjectStatus.Normal or ObjectStatus.EndOfGroup or ObjectStatus.EndOfTrack)
             || (Status != ObjectStatus.Normal && _propertiesLength > 0))
         {
-            throw new MoqtException(SessionError.ProtocolViolation, $"An object has the status 0x{Status:x}, which it can't have.");
+            throw new SessionException(SessionError.ProtocolViolation, $"An object has the status 0x{Status:x}, which it can't have.");
         }
 
         return true;
@@ -121,7 +121,7 @@ internal sealed class SubgroupReader(
         ulong length = await reader.ReadFieldAsync().ConfigureAwait(false);
         if (length > MaxPropertiesLength)
         {
-            throw new MoqtException(SessionError.InternalError, $"An object has more than {MaxPropertiesLength} bytes of properties.");
+            throw new SessionException(SessionError.InternalError, $"An object has more than {MaxPropertiesLength} bytes of properties.");
         }
 
         _propertiesLength = (int)length;

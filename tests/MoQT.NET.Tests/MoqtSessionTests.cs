@@ -44,7 +44,7 @@ public class MoqtSessionTests
 
         Assert.Equal(code, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
         Exception? reason = await Record.ExceptionAsync(async () => throw await (await connecting).Closed);
-        Assert.Equal(code, (ulong)Assert.IsType<MoqtException>(reason).Error);
+        Assert.Equal(code, (ulong)Assert.IsType<SessionException>(reason).Error);
     }
 
     // Section "SETUP": the authority and path follow RFC 3986 as in moqt://authority/path?query, and the host can't be empty.
@@ -73,7 +73,7 @@ public class MoqtSessionTests
 
         Exception? error = await Record.ExceptionAsync(() => accepting);
 
-        Assert.Equal(code, (ulong?)(error as MoqtException)?.Error);
+        Assert.Equal(code, (ulong?)(error as SessionException)?.Error);
         if (code is not null)
         {
             Assert.Equal(code, (await _client.Closed.WaitAsync(Cancel)).ErrorCode);
@@ -103,7 +103,7 @@ public class MoqtSessionTests
         (await _server.AcceptStreamAsync(Cancel)).StopReading(0);
 
         Assert.Equal(0x3ul, (await _server.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).ErrorCode);
-        Assert.IsType<MoqtException>(await session.Closed);
+        Assert.IsType<SessionException>(await session.Closed);
     }
 
     [Fact]
@@ -174,7 +174,7 @@ public class MoqtSessionTests
 
         await leaving.WaitAsync(TimeSpan.FromSeconds(4), Cancel);
         Exception reason = await session.Closed;
-        Assert.Equal(code, closes ? ((QuicException)reason).ErrorCode : (ulong)((MoqtException)reason).Error);
+        Assert.Equal(code, closes ? ((QuicException)reason).ErrorCode : (ulong)((SessionException)reason).Error);
     }
 
     // Section "GOAWAY": a client's has no URI, nobody's is longer than 8,192 bytes, and there is only one.

@@ -26,7 +26,7 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
     /// <summary>Completes if the other side asks for this request to be moved. Until then, it goes on as before.</summary>
     public Task<GoawayMessage> Goaway => _goaway.Task;
 
-    public static MoqtException Unexpected(ulong? type) =>
+    public static SessionException Unexpected(ulong? type) =>
         new(SessionError.ProtocolViolation, $"A request has a message of the type 0x{type:x}, which can't be there.");
 
     public static bool IsType(ulong type) => Enum.IsDefined((RequestType)type);

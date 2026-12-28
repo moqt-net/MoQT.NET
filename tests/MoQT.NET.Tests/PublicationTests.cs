@@ -194,7 +194,7 @@ public class PublicationTests
 
         int count = await session.ReadRequestsAsync(Cancel).Take(ids.Length).CountAsync(Cancel);
         Assert.Equal(code is null, count == ids.Length);
-        Assert.Equal(code, code is null ? null : (ulong)Assert.IsType<MoqtException>(await session.Closed).Error);
+        Assert.Equal(code, code is null ? null : (ulong)Assert.IsType<SessionException>(await session.Closed).Error);
     }
 
     // Section "GOAWAY". In draft 18 it says which requests it's too late for, and later ones "MUST be rejected". GOING_AWAY is 0x6.
@@ -243,7 +243,7 @@ public class PublicationTests
 
         await OpenAsync(bytes, bidirectional);
 
-        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(await session.Closed.WaitAsync(Cancel)).Error);
+        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).Error);
     }
 
     [Fact]

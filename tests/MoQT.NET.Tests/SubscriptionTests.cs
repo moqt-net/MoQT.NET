@@ -162,7 +162,7 @@ public class SubscriptionTests
             Assert.False(session.Closed.IsCompleted);
         }
 
-        Assert.Equal(code, code is null ? null : (ulong)Assert.IsType<MoqtException>(await session.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).Error);
+        Assert.Equal(code, code is null ? null : (ulong)Assert.IsType<SessionException>(await session.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).Error);
     }
 
     // Section "GOAWAY": there are no new requests after one, but a subscription can still change, and takes the next request ID for that.
@@ -236,7 +236,7 @@ public class SubscriptionTests
         if (isAnswered)
         {
             await SendAsync(asked, SubscribeOk); // Which it shouldn't have been by now.
-            await Assert.ThrowsAsync<NotSupportedException>(() => subscribing);
+            await Assert.ThrowsAsync<MoqtException>(() => subscribing);
         }
 
         await offer.AcceptAsync(new());
@@ -286,7 +286,7 @@ public class SubscriptionTests
 
         await SendAsync(request, answer);
 
-        Assert.Equal(isMandatory, await Record.ExceptionAsync(() => subscribing) is NotSupportedException);
+        Assert.Equal(isMandatory, await Record.ExceptionAsync(() => subscribing) is MoqtException);
         Assert.False(session.Closed.IsCompleted);
     }
 
@@ -509,7 +509,7 @@ public class SubscriptionTests
         }
 
         await SendAsync(request, "020002" + "05" + "00"); // Section "Request ID": INVALID_REQUEST_ID is 0x4.
-        Assert.Equal(0x4ul, (ulong)Assert.IsType<MoqtException>(await session.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).Error);
+        Assert.Equal(0x4ul, (ulong)Assert.IsType<SessionException>(await session.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).Error);
     }
 
     // Section "Updating Subscriptions": if it fails, "the publisher MUST also terminate the subscription", with UPDATE_FAILED, which is 0x8.
@@ -544,7 +544,7 @@ public class SubscriptionTests
 
         await SendAsync(await _server.AcceptStreamAsync(Cancel), answer);
 
-        Assert.Equal(isViolation, await Record.ExceptionAsync(() => subscribing) is MoqtException);
+        Assert.Equal(isViolation, await Record.ExceptionAsync(() => subscribing) is SessionException);
     }
 
     [Theory]
@@ -563,8 +563,8 @@ public class SubscriptionTests
 
         await SendAsync(await AcceptRequestAsync(Subscribe), before + bytes);
 
-        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(await session.Closed.WaitAsync(Cancel)).Error);
-        Assert.Equal(before == "", await Record.ExceptionAsync(() => subscribing) is MoqtException);
+        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).Error);
+        Assert.Equal(before == "", await Record.ExceptionAsync(() => subscribing) is SessionException);
         if (before != "")
         {
             Assert.Equal(0, await (await subscribing).ReadSubgroupsAsync(Cancel).CountAsync(Cancel));
@@ -752,8 +752,8 @@ public class SubscriptionTests
         await SendAsync(await _server.AcceptStreamAsync(Cancel), SubscribeOk);
 
         Exception? error = await Record.ExceptionAsync(() => subscribing);
-        Assert.Equal(code, (ulong?)(error as MoqtException)?.Error);
-        Assert.Equal(name == "b", error is NotSupportedException);
+        Assert.Equal(code, (ulong?)(error as SessionException)?.Error);
+        Assert.Equal(name == "b" || code is not null, error is MoqtException);
         Assert.Equal(code is not null, session.Closed.IsCompleted);
         if (name == "b")
         {
@@ -773,10 +773,10 @@ public class SubscriptionTests
         if (await subscription.ReadSubgroupsAsync(Cancel).FirstOrDefaultAsync(Cancel) is { } subgroup)
         {
             Assert.True(await subgroup.ReadAsync());
-            await Assert.ThrowsAsync<MoqtException>(async () => await subgroup.ReadAsync());
+            await Assert.ThrowsAsync<SessionException>(async () => await subgroup.ReadAsync());
         }
 
-        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(await session.Closed.WaitAsync(Cancel)).Error);
+        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).Error);
     }
 
     // Section "Malformed Tracks": the subscriber "MUST cancel any corresponding subscription". A mandatory track property can't be on an object.

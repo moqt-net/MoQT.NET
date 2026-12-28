@@ -49,14 +49,14 @@ internal sealed class SubscriptionTable(bool hasOnePerTrack = false)
         {
             if (hasOnePerTrack && _subscriptions.Values.Any(other => other.Track == subscription.Track && !other.Done.IsCompleted))
             {
-                throw new NotSupportedException("There is a subscription to this track already.");
+                throw new MoqtException("There is a subscription to this track already.");
             }
 
             if (_subscriptions.TryGetValue(alias, out Subscription? other) && !other.Done.IsCompleted)
             {
                 throw other.Track == subscription.Track
-                    ? new NotSupportedException("The publisher uses one alias for two subscriptions to this track, so their objects can't be told apart.")
-                    : new MoqtException(SessionError.DuplicateTrackAlias, $"Two tracks have the alias {alias}.");
+                    ? new MoqtException("The publisher uses one alias for two subscriptions to this track, so their objects can't be told apart.")
+                    : new SessionException(SessionError.DuplicateTrackAlias, $"Two tracks have the alias {alias}.");
             }
 
             _subscriptions[alias] = subscription;

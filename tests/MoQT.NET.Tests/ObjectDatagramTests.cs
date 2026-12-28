@@ -62,7 +62,7 @@ public class ObjectDatagramTests
     public void Some_datagrams_are_protocol_violations(string bytes) =>
         Assert.Equal(
             SessionError.ProtocolViolation,
-            Assert.Throws<MoqtException>(() => ObjectDatagram.Read(Convert.FromHexString(bytes))).Error);
+            Assert.Throws<SessionException>(() => ObjectDatagram.Read(Convert.FromHexString(bytes))).Error);
 
     // Section "Padding Datagrams": "The receiver MUST discard all data received in a padding datagram".
     [Fact]
