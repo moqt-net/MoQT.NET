@@ -202,8 +202,11 @@ public abstract class TransportTests
         SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
         await sender.WriteAsync(0, "hello"u8.ToArray());
         await sender.EndAsync();
+        Assert.True(publication.TrySend(new(0, GroupId: 1, ObjectId: 0, Priority: null, "you"u8.ToArray())));
         await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
 
+        ObjectDatagram datagram = await (await subscribing).ReadDatagramsAsync(Cancel).FirstAsync(Cancel);
+        Assert.Equal("you"u8.ToArray(), datagram.Payload);
         SubgroupReader reader = Assert.Single(await (await subscribing).ReadSubgroupsAsync(Cancel).ToArrayAsync(Cancel));
         Assert.True(await reader.ReadAsync());
         byte[] payload = new byte[reader.PayloadLength];

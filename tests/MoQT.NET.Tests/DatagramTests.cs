@@ -1,0 +1,211 @@
+namespace MoQT.NET.Tests;
+
+// Drafts 18 and 22, section "Datagrams", unless a test names another one. The publisher is the server, and its first alias is 1.
+public class DatagramTests
+{
+    private const string Header = "08" + "01" + "05"; // An object of group 5 with the default priority.
+
+    private static readonly TrackName s_track = new(["a"], "b");
+
+    private readonly InMemoryConnection _client;
+    private readonly InMemoryConnection _server;
+    private MoqtSession _session = null!;
+    private Task<Subscription> _subscribing = null!;
+
+    public DatagramTests() => (_client, _server) = InMemoryConnection.CreatePair();
+
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    // Section "Location Filters": "A publisher MUST NOT send objects from outside the requested range."
+    // Section "Datagrams": an object that's too large "will be dropped without any explicit notification".
+    [Fact]
+    public async Task Objects_that_the_subscriber_wants_and_that_fit_are_sent()
+    {
+        (Publication publication, Subscription subscription) = await AcceptAsync(
+            new MessageParameters { Filter = new(LocationFilterType.Range, new(5, 1), new(9, 9)) });
+
+        Assert.False(publication.TrySend(new(0, GroupId: 5, ObjectId: 0, Priority: null, new byte[] { 1 })));
+        Assert.True(publication.TrySend(new(0, GroupId: 5, ObjectId: 1, Priority: 3, new byte[] { 2 }, Properties: new byte[] { 0x22, 3 })));
+        Assert.False(publication.TrySend(new(0, GroupId: 5, ObjectId: 2, Priority: null, new byte[1200])));
+        Assert.True(publication.TrySend(new(0, GroupId: 6, ObjectId: 0, Priority: null, default, ObjectStatus.EndOfTrack)));
+        await subscription.UpdateAsync(new() { Forward = false });
+        Assert.False(publication.TrySend(new(0, GroupId: 7, ObjectId: 0, Priority: null, new byte[] { 1 })));
+        Assert.Equal(new Location(7, 0), (await subscription.UpdateAsync(new() { Forward = true })).LargestObject);
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+        Assert.False(publication.TrySend(new(0, GroupId: 8, ObjectId: 0, Priority: null, new byte[] { 1 })));
+
+        await using IAsyncEnumerator<ObjectDatagram> objects = subscription.ReadDatagramsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        Assert.True(await objects.MoveNextAsync());
+        Assert.Equal((1ul, 5ul, 1ul, (byte?)3), (objects.Current.TrackAlias, objects.Current.GroupId, objects.Current.ObjectId, objects.Current.Priority));
+        Assert.Equal([2], objects.Current.Payload.ToArray());
+        Assert.Equal([0x22, 3], objects.Current.Properties.ToArray());
+        Assert.True(await objects.MoveNextAsync());
+        Assert.Equal((6ul, ObjectStatus.EndOfTrack), (objects.Current.GroupId, objects.Current.Status));
+    }
+
+    // Section "Delivery Timeouts and Data Reliability": for datagrams, "if both are non-zero, the smaller of the two is used".
+    [Theory]
+    [InlineData("", null, null, -1)]
+    [InlineData("0214", null, null, 20)]
+    [InlineData("0614", null, null, 20)]
+    [InlineData("0214" + "0410", null, null, 16)]
+    [InlineData("0214", 30ul, 10ul, 10)]
+    [InlineData("0214" + "0410", 10ul, 0ul, 10)]
+    public void Both_timeouts_count_for_a_datagram(string properties, ulong? wishedObject, ulong? wishedSubgroup, int expected) =>
+        Assert.Equal(
+            TimeSpan.FromMilliseconds(expected),
+            new DeliveryTimeouts(
+                Convert.FromHexString(properties),
+                new() { ObjectDeliveryTimeout = wishedObject, SubgroupDeliveryTimeout = wishedSubgroup }).ForDatagram());
+
+    // Section "Track Alias": "Objects can be sent before the Subscriber knows the Track Alias".
+    [Fact]
+    public async Task Objects_can_come_before_the_answer()
+    {
+        SubscribeRequest request = await RequestAsync();
+        Send(Header + "00" + "aa");
+        await Task.Delay(50, Cancel);
+
+        (_, Subscription subscription) = await AcceptAsync(request);
+
+        ObjectDatagram datagram = await subscription.ReadDatagramsAsync(Cancel).FirstAsync(Cancel);
+        Assert.Equal((5ul, 0ul), (datagram.GroupId, datagram.ObjectId));
+        Assert.Equal([0xaa], datagram.Payload.ToArray());
+    }
+
+    // Section "Resource Exhaustion"
+    [Fact]
+    public async Task Only_so_many_can_come_before_the_answer()
+    {
+        SubscribeRequest request = await RequestAsync();
+        for (int id = 0; id < 1100; id++)
+        {
+            Send(Header + $"{0x8000 + id:x4}" + "aa");
+        }
+
+        await Task.Delay(200, Cancel);
+        (_, Subscription subscription) = await AcceptAsync(request);
+
+        ObjectDatagram[] objects = await subscription.ReadDatagramsAsync(Cancel).Take(16).ToArrayAsync(Cancel);
+        Assert.All(objects, datagram => Assert.InRange(datagram.ObjectId, 0ul, 999ul));
+    }
+
+    // Section "Padding Datagrams": "The receiver MUST discard all data received in a padding datagram".
+    [Theory]
+    [InlineData("f0132b3e29" + "0000")]
+    [InlineData("08" + "09" + "05" + "00" + "bb")] // Nobody asked for the alias 9.
+    public async Task Datagrams_that_nobody_wants_are_dropped(string bytes)
+    {
+        (_, Subscription subscription) = await AcceptAsync();
+
+        Send(bytes);
+        Send(Header + "00" + "aa");
+
+        Assert.Equal([0xaa], (await subscription.ReadDatagramsAsync(Cancel).FirstAsync(Cancel)).Payload.ToArray());
+        Assert.False(_session.Closed.IsCompleted);
+    }
+
+    // Section "Resource Exhaustion": an application that only reads streams, or hasn't answered an offer yet, leaves few datagrams waiting.
+    [Fact]
+    public async Task Too_many_that_wait_push_out_the_oldest()
+    {
+        (_, Subscription subscription) = await AcceptAsync();
+        await SendManyAsync(first: 0);
+        await using IAsyncEnumerator<ObjectDatagram> objects = subscription.ReadDatagramsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        Assert.True(await objects.MoveNextAsync());
+        Assert.Equal(300ul - 16, objects.Current.ObjectId);
+
+        await SendManyAsync(first: 300);
+
+        Assert.True(await objects.MoveNextAsync());
+        Assert.Equal(600ul - 256, objects.Current.ObjectId);
+
+        async Task SendManyAsync(int first)
+        {
+            for (int id = first; id < first + 300; id++)
+            {
+                Send(Header + $"{0x8000 + id:x4}" + "aa");
+            }
+
+            await Task.Delay(200, Cancel);
+        }
+    }
+
+    [Theory]
+    [InlineData("10" + "01" + "05" + "00")] // An unknown type.
+    [InlineData("09" + "01" + "05" + "00" + "02" + "2280" + "aa")] // A property that ends too early.
+    public async Task A_broken_datagram_closes_the_session(string bytes)
+    {
+        await AcceptAsync();
+
+        Send(bytes);
+
+        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(await _session.Closed.WaitAsync(Cancel)).Error);
+    }
+
+    // Section "Malformed Tracks": the subscriber "MUST cancel any corresponding subscription". A mandatory track property can't be on an object.
+    [Fact]
+    public async Task A_malformed_track_is_cancelled()
+    {
+        (Publication publication, Subscription subscription) = await AcceptAsync();
+
+        Send("09" + "01" + "05" + "00" + "04" + "c0400000" + "aa");
+
+        Assert.Equal(0, await subscription.ReadDatagramsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        await Assert.ThrowsAsync<TaskCanceledException>(() => Task.Delay(TimeSpan.FromSeconds(4), publication.Over));
+        Assert.False(_session.Closed.IsCompleted);
+    }
+
+    // Section "PUBLISH_DONE": the number of streams says nothing about datagrams, so the subscriber waits a while "in case some objects are still inbound".
+    [Fact]
+    public async Task Late_objects_still_arrive()
+    {
+        (Publication publication, Subscription subscription) = await AcceptAsync();
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+        await subscription.Done;
+        Assert.Equal(0, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel));
+
+        Send(Header + "00" + "aa");
+
+        Assert.Equal(1, await subscription.ReadDatagramsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+    }
+
+    [Fact]
+    public async Task Receiving_objects_in_datagrams_allocates_nothing()
+    {
+        var pool = new DatagramPool();
+        var subscription = new Subscription(null!, s_track, new(TrackAlias: 1, new(), []), MoqtDraft.Draft22, () => 0, new(), pool);
+        await using IAsyncEnumerator<ObjectDatagram> objects = subscription.ReadDatagramsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        byte[] sent = Convert.FromHexString(Header + "00" + "aa");
+        long before = 0;
+
+        for (int id = 0; id < 2000; id++)
+        {
+            before = id == 1000 ? GC.GetAllocatedBytesForCurrentThread() : before;
+            subscription.TryAdd(ObjectDatagram.Read(pool.Copy(sent))!.Value);
+            ValueTask<bool> moving = objects.MoveNextAsync();
+            Assert.True(moving.IsCompleted); // Waiting would cost 96 bytes in .NET's channels, because of the token.
+            await moving;
+        }
+
+        Assert.Equal(0, (GC.GetAllocatedBytesForCurrentThread() - before) / 1000);
+    }
+
+    private void Send(string bytes) => Assert.True(_server.TrySendDatagram(Convert.FromHexString(bytes), Timeout.InfiniteTimeSpan));
+
+    private async Task<SubscribeRequest> RequestAsync(MessageParameters? parameters = null)
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+        MoqtSession server = await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
+        _session = await connecting;
+        _session.ReorderingLimit = TimeSpan.FromSeconds(1);
+        _subscribing = _session.SubscribeAsync(s_track, parameters ?? new(), Cancel);
+        return await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+    }
+
+    private async Task<(Publication Publication, Subscription Subscription)> AcceptAsync(MessageParameters? parameters = null) =>
+        await AcceptAsync(await RequestAsync(parameters));
+
+    private async Task<(Publication Publication, Subscription Subscription)> AcceptAsync(SubscribeRequest request) =>
+        (await request.AcceptAsync(new(), properties: []), await _subscribing);
+}
