@@ -46,6 +46,22 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         return bytes;
     }
 
+    /// <summary>A track's own properties take up the rest of the message.</summary>
+    public byte[] ReadProperties()
+    {
+        byte[] properties = _rest.ToArray();
+        SkipProperties();
+        return properties;
+    }
+
+    public readonly void End()
+    {
+        if (!IsAtEnd)
+        {
+            throw new MoqtException(SessionError.ProtocolViolation, "A message is longer than its fields.");
+        }
+    }
+
     /// <summary>Drafts 18 and 22, section "Key-Value-Pair Structure": a key is stored as its difference from the last one.</summary>
     public ulong ReadKey()
     {
