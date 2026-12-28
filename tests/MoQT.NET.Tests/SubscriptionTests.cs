@@ -262,7 +262,7 @@ public class SubscriptionTests
             Assert.True(await reader.ReadAsync());
             if (isReset)
             {
-                stream.Reset(RequestStream.Cancelled);
+                stream.Reset((ulong)StreamError.Cancelled);
             }
 
             Assert.Equal(isReset, await Record.ExceptionAsync(async () => Assert.False(await reader.ReadAsync())) is QuicException);

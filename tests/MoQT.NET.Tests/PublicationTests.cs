@@ -472,7 +472,7 @@ public class PublicationTests
         (Publication publication, ITransportStream request) = await AcceptByHandAsync("030007" + "00" + Track + "00");
         SubgroupSender sender = publication.OpenSubgroup(groupId: 3);
         await sender.WriteAsync(0, new byte[] { 0xaa });
-        (await _client.AcceptStreamAsync(Cancel)).StopReading(RequestStream.Cancelled);
+        (await _client.AcceptStreamAsync(Cancel)).StopReading((ulong)StreamError.Cancelled);
         await sender.WriteAsync(1, new byte[] { 0xbb });
         await sender.WriteAsync(2, new byte[] { 0xcc });
 

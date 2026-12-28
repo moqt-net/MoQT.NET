@@ -196,7 +196,7 @@ public abstract class TransportTests
         Assert.False(publication.Over.IsCancellationRequested);
         if (isConnectionOpen)
         {
-            request.StopReading(RequestStream.Cancelled);
+            request.StopReading((ulong)StreamError.Cancelled);
         }
         else
         {

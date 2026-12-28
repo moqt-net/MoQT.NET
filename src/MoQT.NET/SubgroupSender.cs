@@ -87,12 +87,12 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     }
 
     private void GiveUp() =>
-        _stream?.Reset(publication.Over.IsCancellationRequested ? RequestStream.Cancelled : RequestStream.DeliveryTimeout);
+        _stream?.Reset((ulong)(publication.Over.IsCancellationRequested ? StreamError.Cancelled : StreamError.DeliveryTimeout));
 
     /// <summary>Section "Closing Subgroup Streams": a stream that leaves out an object after its first one has to be reset.</summary>
     private void Cut()
     {
-        _stream?.Reset(RequestStream.Cancelled);
+        _stream?.Reset((ulong)StreamError.Cancelled);
         _cutOff.Unregister();
         (_stream, _writer) = (null, null);
     }

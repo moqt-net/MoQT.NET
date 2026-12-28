@@ -114,7 +114,7 @@ internal sealed class Publication(
             header.WriteNumber(FetchHeaderType);
             header.WriteNumber(requestId);
             await header.SendAsync(stream).ConfigureAwait(false);
-            stream.Reset(RequestStream.InternalError);
+            stream.Reset((ulong)StreamError.InternalError);
         }
         catch (Exception e) when (e is QuicException or OperationCanceledException)
         {
@@ -169,7 +169,7 @@ internal sealed class Publication(
             }
         }
 
-        stream.Reset(RequestStream.Cancelled);
+        stream.Reset((ulong)StreamError.Cancelled);
         throw new OperationCanceledException(Over); // The subscriber has been told how many streams there are.
     }
 }
