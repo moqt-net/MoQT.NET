@@ -19,7 +19,7 @@ public class LocationFilterTests
         Check(MoqtDraft.Draft22, draft22);
         if (draft18 is null)
         {
-            Assert.Throws<NotSupportedException>(() => filter.Write(new MessageWriter(), MoqtDraft.Draft18));
+            Assert.Throws<NotSupportedException>(() => MoqtDraft.Draft18.WriteFilter(new MessageWriter(), filter));
         }
         else
         {
@@ -29,7 +29,7 @@ public class LocationFilterTests
         void Check(MoqtDraft draft, string expected)
         {
             var writer = new MessageWriter();
-            filter.Write(writer, draft);
+            draft.WriteFilter(writer, filter);
             Assert.Equal(expected, Convert.ToHexStringLower(writer.Written));
             Assert.Equal(filter, Read(expected, draft));
         }
@@ -46,16 +46,16 @@ public class LocationFilterTests
     [InlineData(18, "020200")] // Longer than its fields.
     [InlineData(18, "00")]
     public void Breaking_a_rule_is_a_protocol_violation(int draft, string bytes) =>
-        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<MoqtException>(() => Read(bytes, (MoqtDraft)draft)).Error);
+        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<MoqtException>(() => Read(bytes, draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22)).Error);
 
     [Fact]
     public void A_filter_that_ends_before_it_starts_is_not_sent() =>
         Assert.Throws<OverflowException>(
-            () => new LocationFilter(LocationFilterType.GroupRange, new(5, 0), new(0, 0)).Write(new MessageWriter(), MoqtDraft.Draft22));
+            () => MoqtDraft.Draft22.WriteFilter(new MessageWriter(), new(LocationFilterType.GroupRange, new(5, 0), new(0, 0))));
 
     private static LocationFilter Read(string bytes, MoqtDraft draft)
     {
         var reader = new MessageReader(Convert.FromHexString(bytes));
-        return LocationFilter.Read(ref reader, draft);
+        return draft.ReadFilter(ref reader);
     }
 }
