@@ -1,3 +1,4 @@
+using System.Threading.Channels;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET;
@@ -7,20 +8,25 @@ internal sealed class MoqtSession
 {
     private const ushort RequestPriority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
     private const ulong PaddingType = 0x132B3E28;
+    private const int MaxEarlyRequests = 1000;
 
     private readonly ITransportConnection _connection;
     private readonly SubscriptionTable _subscriptions = new();
+    private readonly Channel<SubscribeRequest> _requests = Channel.CreateUnbounded<SubscribeRequest>(); // The other side can only open so many streams.
+    private readonly HashSet<ulong> _earlyRequestIds = [];
     private readonly bool _isServer;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<Exception> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Exception? _error;
     private ulong _nextRequestId;
+    private ulong _nextPeerRequestId;
+    private ulong _lastAlias;
 
     private MoqtSession(ITransportConnection connection, bool isServer)
     {
         _connection = connection;
         _isServer = isServer;
-        _nextRequestId = isServer ? 1ul : 0; // Section "Request ID"
+        (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
     }
 
     /// <summary>The setup message from the other side.</summary>
@@ -59,6 +65,9 @@ internal sealed class MoqtSession
     }
 
     public Task CloseAsync() => EndAsync(new QuicException("The session was closed.") { IsLocal = true });
+
+    /// <summary>Waits for each track that the other side asks for, until the session ends.</summary>
+    public IAsyncEnumerable<SubscribeRequest> ReadRequestsAsync(CancellationToken cancellationToken) => _requests.Reader.ReadAllAsync(cancellationToken);
 
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
     public async Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
@@ -140,6 +149,7 @@ internal sealed class MoqtSession
         };
         QuicException reason = await _connection.CloseAsync((ulong)code).ConfigureAwait(false);
         _closed.TrySetResult(reason.IsLocal ? _error : reason);
+        _requests.Writer.TryComplete();
     }
 
     private async Task OpenControlStreamAsync(MessageWriter setup)
@@ -159,17 +169,19 @@ internal sealed class MoqtSession
 
     private async Task ReadStreamAsync(ITransportStream stream)
     {
-        var reader = new TransportReader(stream);
-        ulong? type;
         try
         {
-            type = await reader.ReadNumberAsync().ConfigureAwait(false);
+            await ReadStreamAsync(stream, new TransportReader(stream)).ConfigureAwait(false);
         }
         catch (QuicException)
         {
-            return; // Reset before it said what it's for.
+            // Reset before it said what it's for.
         }
+    }
 
+    private async Task ReadStreamAsync(ITransportStream stream, TransportReader reader)
+    {
+        ulong? type = await reader.ReadNumberAsync().ConfigureAwait(false);
         if (type == SetupMessage.Type && !stream.IsBidirectional)
         {
             await ReadControlStreamAsync(reader).ConfigureAwait(false);
@@ -178,6 +190,11 @@ internal sealed class MoqtSession
         {
             await _peerSetup.Task.ConfigureAwait(false); // Objects can arrive before the control stream.
             await ReadSubgroupAsync(reader, known).ConfigureAwait(false);
+        }
+        else if (type is { } request && RequestStream.IsType(request) && stream.IsBidirectional)
+        {
+            await _peerSetup.Task.ConfigureAwait(false);
+            await ReadRequestAsync(new RequestStream(stream, reader), request, await reader.ReadBodyAsync().ConfigureAwait(false)).ConfigureAwait(false);
         }
         else if (type == PaddingType && !stream.IsBidirectional)
         {
@@ -191,18 +208,58 @@ internal sealed class MoqtSession
 
     private async Task ReadSubgroupAsync(TransportReader reader, ulong type)
     {
+        SubgroupHeader header = await SubgroupHeader.ReadAsync(reader, type).ConfigureAwait(false);
+        Subscription? subscription = await _subscriptions.FindAsync(header.TrackAlias, ReorderingLimit).ConfigureAwait(false);
+        if (subscription?.TryAdd(new SubgroupReader(reader, header, error => StopAsync(subscription, error))) != true)
+        {
+            reader.Cancel();
+        }
+    }
+
+    private async Task ReadRequestAsync(RequestStream request, ulong type, ReadOnlyMemory<byte> body)
+    {
+        CheckRequestId(new MessageReader(body.Span).ReadNumber());
         try
         {
-            SubgroupHeader header = await SubgroupHeader.ReadAsync(reader, type).ConfigureAwait(false);
-            Subscription? subscription = await _subscriptions.FindAsync(header.TrackAlias, ReorderingLimit).ConfigureAwait(false);
-            if (subscription?.TryAdd(new SubgroupReader(reader, header, error => StopAsync(subscription, error))) != true)
+            if (type != SubscribeMessage.Type)
             {
-                reader.Cancel();
+                throw new RequestException(new(RequestError.NotSupported, RetryInterval: 0, "Only subscriptions are supported."));
             }
+
+            var message = SubscribeMessage.Read(body.Span, _connection.Draft);
+            message.Parameters.ThrowIfUnsupported();
+            if (message.Track.IsSessionLevel)
+            {
+                throw new RequestException(new(RequestError.DoesNotExist, RetryInterval: 0, "There is no such track in this session."));
+            }
+
+            _requests.Writer.TryWrite(new(request, message, _connection.Draft, () => Interlocked.Increment(ref _lastAlias)));
         }
-        catch (QuicException)
+        catch (RequestException e)
         {
-            // Reset before the end of its header.
+            await request.RejectAsync(e.Error).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Section "Request ID": the other side counts up in twos, but its streams can overtake each other.</summary>
+    private void CheckRequestId(ulong id)
+    {
+        lock (_earlyRequestIds)
+        {
+            if (id % 2 != _nextPeerRequestId % 2 || id < _nextPeerRequestId || !_earlyRequestIds.Add(id))
+            {
+                throw new MoqtException(SessionError.InvalidRequestId, $"The request ID {id} is wrong or was used before.");
+            }
+
+            if (_earlyRequestIds.Count > MaxEarlyRequests)
+            {
+                _nextPeerRequestId = _earlyRequestIds.Min(); // The ones before it were cancelled too soon to be seen.
+            }
+
+            while (_earlyRequestIds.Remove(_nextPeerRequestId))
+            {
+                _nextPeerRequestId += 2;
+            }
         }
     }
 
