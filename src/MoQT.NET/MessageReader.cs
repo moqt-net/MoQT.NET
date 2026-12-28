@@ -14,6 +14,9 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
 
     public readonly bool IsAtEnd => _rest.IsEmpty;
 
+    /// <summary>How many bytes are left.</summary>
+    public readonly int Length => _rest.Length;
+
     public ulong ReadNumber()
     {
         if (!VariableInteger.TryRead(_rest, out ulong value, out int length))
