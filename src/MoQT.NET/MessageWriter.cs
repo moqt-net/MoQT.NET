@@ -46,6 +46,12 @@ internal sealed class MessageWriter
         _length += Encoding.UTF8.GetBytes(text, Reserve(length));
     }
 
+    public void WriteByte(byte value)
+    {
+        Reserve(1)[0] = value;
+        _length++;
+    }
+
     /// <summary>Writes the bytes, with their length before them.</summary>
     public void WriteBytes(ReadOnlySpan<byte> bytes)
     {

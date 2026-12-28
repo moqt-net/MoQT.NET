@@ -32,17 +32,15 @@ internal sealed class TransportReader(ITransportStream stream)
     /// </summary>
     public async ValueTask<ReadOnlyMemory<byte>> ReadBodyAsync()
     {
-        await WaitForAsync(sizeof(ushort)).ConfigureAwait(false);
-        int length = BinaryPrimitives.ReadUInt16BigEndian(_buffer.AsSpan(_start));
-        _start += sizeof(ushort);
-        await WaitForAsync(length).ConfigureAwait(false);
-        _start += length;
-        return _buffer.AsMemory(_start - length, length);
+        int length = BinaryPrimitives.ReadUInt16BigEndian((await ReadBytesAsync(sizeof(ushort)).ConfigureAwait(false)).Span);
+        return await ReadBytesAsync(length).ConfigureAwait(false);
     }
 
-    private static MoqtException EndedEarly() => new(SessionError.ProtocolViolation, "A stream ends in the middle of a message.");
+    /// <summary>Reads a number that has to be there.</summary>
+    public async ValueTask<ulong> ReadFieldAsync() => await ReadNumberAsync().ConfigureAwait(false) ?? throw EndedEarly();
 
-    private async ValueTask WaitForAsync(int count)
+    /// <summary>Reads this many bytes, which can be used until the next read.</summary>
+    public async ValueTask<ReadOnlyMemory<byte>> ReadBytesAsync(int count)
     {
         while (_end - _start < count)
         {
@@ -51,7 +49,12 @@ internal sealed class TransportReader(ITransportStream stream)
                 throw EndedEarly();
             }
         }
+
+        _start += count;
+        return _buffer.AsMemory(_start - count, count);
     }
+
+    private static MoqtException EndedEarly() => new(SessionError.ProtocolViolation, "A stream ends in the middle of a message.");
 
     /// <summary>Waits for more bytes. Returns false if the stream has ended.</summary>
     private async ValueTask<bool> TryFillAsync()
