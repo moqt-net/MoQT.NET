@@ -17,6 +17,14 @@ dotnet build
 dotnet test
 ```
 
+To see which drafts a relay speaks, connect to it:
+
+```sh
+dotnet run --project samples/CheckRelays relay.example.com:443
+```
+
+Without an address, it tries two public test relays.
+
 ## Taking part
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) explains how to send a change.
