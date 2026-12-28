@@ -15,6 +15,8 @@ internal sealed class InMemoryConnection : ITransportConnection
 
     private InMemoryConnection(CancellationTokenSource ended) => _ended = ended;
 
+    public MoqtDraft Draft => MoqtDraft.Draft22;
+
     public Task<QuicException> Closed => _closed.Task;
 
     public static (InMemoryConnection Client, InMemoryConnection Server) CreatePair()
@@ -73,6 +75,12 @@ internal sealed class InMemoryStream(PipeReader? reader, PipeWriter? writer, Can
         try
         {
             ReadResult result = await reader!.ReadAsync(ended);
+            if (result.IsCanceled)
+            {
+                reader.Complete();
+                throw new QuicException("This side stopped reading.");
+            }
+
             int count = (int)Math.Min(result.Buffer.Length, buffer.Length);
             ReadOnlySequence<byte> bytes = result.Buffer.Slice(0, count);
             bytes.CopyTo(buffer.Span);
@@ -89,7 +97,10 @@ internal sealed class InMemoryStream(PipeReader? reader, PipeWriter? writer, Can
     {
         try
         {
-            await writer!.WriteAsync(bytes, ended);
+            if ((await writer!.WriteAsync(bytes, ended)).IsCompleted)
+            {
+                throw new QuicException("The other side stopped reading.");
+            }
         }
         catch (OperationCanceledException)
         {
@@ -103,4 +114,6 @@ internal sealed class InMemoryStream(PipeReader? reader, PipeWriter? writer, Can
     }
 
     public void Reset(ulong errorCode) => writer!.Complete(new QuicException("Reset there.", errorCode));
+
+    public void StopReading(ulong errorCode) => reader!.CancelPendingRead();
 }

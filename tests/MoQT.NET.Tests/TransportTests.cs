@@ -46,6 +46,27 @@ public abstract class TransportTests
         Assert.Equal(2, buffer[0]);
     }
 
+    // Section "Request Cancellation and Rejection": both directions of a request's stream can be ended at once.
+    [Fact]
+    public async Task Cancelling_a_stream_stops_both_sides_and_not_the_connection()
+    {
+        ITransportStream client = await Client.OpenStreamAsync(bidirectional: true, priority: 1, Cancel);
+        await client.WriteAsync(new byte[] { 1 }, endStream: false);
+        ITransportStream server = await Server.AcceptStreamAsync(Cancel);
+        Assert.Equal(1, await server.ReadAsync(new byte[2]));
+        Task<int> clientReading = client.ReadAsync(new byte[1]).AsTask();
+        Task<int> serverReading = server.ReadAsync(new byte[1]).AsTask();
+
+        client.Reset(5);
+        client.StopReading(5);
+
+        await Assert.ThrowsAsync<QuicException>(() => clientReading.WaitAsync(Cancel));
+        Assert.Equal(5ul, (await Assert.ThrowsAsync<QuicException>(() => serverReading.WaitAsync(Cancel))).ErrorCode);
+        await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(server).WaitAsync(Cancel));
+        Assert.Equal(Client.Draft, Server.Draft);
+        await Client.OpenStreamAsync(bidirectional: true, priority: 1, Cancel);
+    }
+
     [Fact]
     public async Task Closing_ends_everything_and_tells_each_side_who_did_it()
     {
