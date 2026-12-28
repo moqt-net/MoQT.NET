@@ -46,6 +46,14 @@ internal sealed class MessageWriter
         _length += Encoding.UTF8.GetBytes(text, Reserve(length));
     }
 
+    /// <summary>Writes the bytes, with their length before them.</summary>
+    public void WriteBytes(ReadOnlySpan<byte> bytes)
+    {
+        WriteNumber((ulong)bytes.Length);
+        bytes.CopyTo(Reserve(bytes.Length));
+        _length += bytes.Length;
+    }
+
     /// <summary>Drafts 18 and 22, section "Key-Value-Pair Structure". Keys go in ascending order, each with its value after it.</summary>
     public void WriteKey(ulong key)
     {
