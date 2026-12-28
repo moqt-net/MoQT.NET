@@ -13,6 +13,9 @@ internal static unsafe class MsQuic
     /// <summary>QUIC_PARAM_LISTENER_LOCAL_ADDRESS.</summary>
     public const uint ListenerLocalAddress = 0x04000000;
 
+    /// <summary>QUIC_PARAM_STREAM_PRIORITY.</summary>
+    public const uint StreamPriority = 0x08000003;
+
     /// <summary>QUIC_STREAM_OPEN_FLAG_UNIDIRECTIONAL.</summary>
     public const uint UnidirectionalStream = 0x1;
 
@@ -77,7 +80,7 @@ internal static unsafe class MsQuic
     {
         private readonly nint _setContext, _getContext;
         public readonly delegate* unmanaged<nint, void*, nint, void> SetCallbackHandler;
-        private readonly nint _setParam;
+        public readonly delegate* unmanaged<nint, uint, uint, void*, int> SetParam;
         public readonly delegate* unmanaged<nint, uint, uint*, void*, int> GetParam;
         public readonly delegate* unmanaged<void*, nint*, int> RegistrationOpen;
         private readonly nint _registrationClose, _registrationShutdown;

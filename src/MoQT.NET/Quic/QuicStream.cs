@@ -6,6 +6,8 @@ namespace MoQT.NET.Quic;
 /// <summary>A QUIC stream. It lasts until both directions are over or its connection ends. One read and one write can run at a time.</summary>
 internal sealed class QuicStream
 {
+    public const ushort DefaultPriority = 0x7FFF;
+
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Lock _lock = new();
     private readonly GCHandle _self;
@@ -17,10 +19,12 @@ internal sealed class QuicStream
     private bool _readToEnd;
     private QuicException? _readError;
     private QuicException? _writeError;
+    private readonly ushort _priority;
     private nint _handle;
 
-    private unsafe QuicStream(nint connection, nint accepted, bool bidirectional)
+    private unsafe QuicStream(nint connection, nint accepted, bool bidirectional, ushort priority)
     {
+        _priority = priority;
         IsBidirectional = bidirectional;
         _self = GCHandle.Alloc(this);
         delegate* unmanaged<nint, nint, MsQuic.StreamEvent*, int> handler = &OnEvent;
@@ -55,9 +59,9 @@ internal sealed class QuicStream
     /// <summary>Completes when the other side has room for the stream.</summary>
     public Task Started => _started.Task;
 
-    public static QuicStream Open(nint connection, bool bidirectional) => new(connection, accepted: 0, bidirectional);
+    public static QuicStream Open(nint connection, bool bidirectional, ushort priority) => new(connection, accepted: 0, bidirectional, priority);
 
-    public static QuicStream Accept(nint handle, bool bidirectional) => new(connection: 0, handle, bidirectional);
+    public static QuicStream Accept(nint handle, bool bidirectional) => new(connection: 0, handle, bidirectional, DefaultPriority);
 
     /// <summary>Ends both directions at once. Its last event follows, whatever state the stream is in.</summary>
     public void Abort() => Shutdown(MsQuic.AbortNow, errorCode: 0);
@@ -123,6 +127,8 @@ internal sealed class QuicStream
             {
                 case MsQuic.StreamEvent.StartComplete when (e->StartFlags & MsQuic.StreamEvent.PeerAcceptedFlag) != 0:
                 case MsQuic.StreamEvent.PeerAccepted:
+                    ushort priority = self._priority; // Set here because MsQuic would make any other thread wait for this one.
+                    MsQuic.Api->SetParam(handle, MsQuic.StreamPriority, sizeof(ushort), &priority);
                     self._started.TrySetResult();
                     break;
                 case MsQuic.StreamEvent.Receive:
