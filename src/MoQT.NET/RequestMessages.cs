@@ -5,7 +5,7 @@ namespace MoQT.NET;
 /// <summary>Drafts 18 and 22, section "SUBSCRIBE": asks for a track.</summary>
 internal sealed record SubscribeMessage(ulong RequestId, TrackName Track, MessageParameters Parameters)
 {
-    public const ulong Type = 0x3;
+    public const ulong Type = (ulong)RequestType.Subscribe;
 
     public static SubscribeMessage Read(ReadOnlySpan<byte> body, MoqtDraft draft)
     {
@@ -53,7 +53,7 @@ internal sealed record SubscribeOkMessage(ulong TrackAlias, MessageParameters Pa
 /// <summary>Section "PUBLISH": offers a track.</summary>
 internal sealed record PublishMessage(ulong RequestId, TrackName Track, ulong TrackAlias, MessageParameters Parameters, byte[] Properties)
 {
-    public const ulong Type = 0x1D;
+    public const ulong Type = (ulong)RequestType.Publish;
 
     public static PublishMessage Read(ReadOnlySpan<byte> body, MoqtDraft draft)
     {

@@ -3,6 +3,18 @@ using MoQT.NET.Quic;
 
 namespace MoQT.NET;
 
+/// <summary>Drafts 18 and 22, section "Session initialization": a request's stream starts with one of these.</summary>
+internal enum RequestType : ulong
+{
+    Subscribe = 0x3,
+    PublishNamespace = 0x6,
+    TrackStatus = 0xD,
+    Fetch = 0x16,
+    Publish = 0x1D,
+    SubscribeNamespace = 0x50,
+    SubscribeTracks = 0x51,
+}
+
 /// <summary>Drafts 18 and 22, section "Session initialization": each request has a two-way stream of its own.</summary>
 /// <param name="stream">The stream.</param>
 /// <param name="isServer">Whether this side is the server, which can't be sent to another URI.</param>
@@ -12,7 +24,6 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
 {
     public const ulong Cancelled = 0x1; // Section "Stream Reset Error Codes"
     public const ulong InternalError = 0x0;
-    public const ulong FetchType = 0x16;
     public const ushort Priority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
 
     private readonly MessageWriter _writer = new();
@@ -32,11 +43,7 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
     public static MoqtException Unexpected(ulong? type) =>
         new(SessionError.ProtocolViolation, $"A request has a message of the type 0x{type:x}, which can't be there.");
 
-    /// <summary>
-    /// Section "Session initialization": a request's stream starts with one of seven types, the same in both drafts.
-    /// These are SUBSCRIBE, PUBLISH_NAMESPACE, TRACK_STATUS, FETCH, PUBLISH, SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS.
-    /// </summary>
-    public static bool IsType(ulong type) => type is 0x3 or 0x6 or 0xD or FetchType or 0x1D or 0x50 or 0x51;
+    public static bool IsType(ulong type) => Enum.IsDefined((RequestType)type);
 
     /// <summary>Sends a message, the end of the stream, or both. It doesn't fail if the other side stopped reading, because that side can still say why.</summary>
     public async Task SendAsync(Action<MessageWriter>? write = null, bool endStream = false)
