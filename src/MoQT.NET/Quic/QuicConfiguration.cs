@@ -8,6 +8,9 @@ namespace MoQT.NET.Quic;
 /// <summary>An MsQuic configuration: the drafts one side offers, newest first, and its certificate settings.</summary>
 internal sealed unsafe class QuicConfiguration : IDisposable
 {
+    /// <summary>How many streams of each kind the other side can have open at once.</summary>
+    public const ushort MaxPeerStreams = 256;
+
     private const uint ClientFlag = 0x1;
     private const uint SetCaCertificateFileFlag = 0x100000;
     private const int Pkcs12Credential = 6;
@@ -15,10 +18,16 @@ internal sealed unsafe class QuicConfiguration : IDisposable
     private QuicConfiguration(MoqtDraft[] drafts, MsQuic.CredentialConfig credential)
     {
         nint handle;
+        MsQuic.Settings settings = new()
+        {
+            IsSet = MsQuic.Settings.PeerStreamCountsSet,
+            PeerBidirectionalStreams = MaxPeerStreams,
+            PeerUnidirectionalStreams = MaxPeerStreams,
+        };
         fixed (MsQuic.Buffer* alpns = ToAlpns(drafts))
         {
             MsQuic.ThrowIfFailed(
-                MsQuic.Api->ConfigurationOpen(MsQuic.Registration, alpns, (uint)drafts.Length, null, 0, null, &handle),
+                MsQuic.Api->ConfigurationOpen(MsQuic.Registration, alpns, (uint)drafts.Length, &settings, (uint)sizeof(MsQuic.Settings), null, &handle),
                 "Creating a QUIC configuration");
         }
 
