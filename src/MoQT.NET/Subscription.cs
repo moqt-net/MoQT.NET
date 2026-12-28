@@ -24,6 +24,9 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
     /// <summary>Completes when the publisher won't send anything new. Null if it didn't say why.</summary>
     public Task<PublishDoneMessage?> Done => _done.Task;
 
+    /// <summary>Completes if the publisher asks for the subscription to be moved.</summary>
+    public Task<GoawayMessage> Goaway => request.Goaway;
+
     /// <summary>Cancelled when the rest of the track isn't wanted or won't come, which stops all its streams.</summary>
     public CancellationToken Dropped => _dropped.Token;
 

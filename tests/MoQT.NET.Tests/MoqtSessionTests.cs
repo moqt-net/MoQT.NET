@@ -7,8 +7,8 @@ public class MoqtSessionTests
 {
     private const string Setup = "af000000";
 
-    private readonly InMemoryConnection _client;
-    private readonly InMemoryConnection _server;
+    private InMemoryConnection _client;
+    private InMemoryConnection _server;
 
     public MoqtSessionTests() => (_client, _server) = InMemoryConnection.CreatePair();
 
@@ -114,6 +114,42 @@ public class MoqtSessionTests
         await SendAsync(Setup);
 
         Assert.Equal(0x3ul, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
+    }
+
+    // Section "GOAWAY": an endpoint that gets one "SHOULD NOT initiate new requests". GOING_AWAY is 0x6. In draft 18 it ends with a request ID.
+    [Theory]
+    [InlineData(22, "10000a" + "08" + "6d6f71743a2f2f62" + "05")]
+    [InlineData(18, "10000b" + "08" + "6d6f71743a2f2f62" + "05" + "02")]
+    public async Task The_other_side_can_ask_for_a_new_session(int draft, string goaway)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+
+        await SendAsync(Setup + goaway);
+
+        MoqtSession session = await connecting;
+        Assert.Equal(new GoawayMessage("moqt://b", Timeout: 5), await session.Goaway.WaitAsync(Cancel));
+        RequestException refusal = await Assert.ThrowsAsync<RequestException>(() => session.SubscribeAsync(new(["a"], "b"), new(), Cancel));
+        Assert.Equal(0x6ul, (ulong)refusal.Error.ErrorCode);
+        Assert.False(session.Closed.IsCompleted);
+    }
+
+    // Section "GOAWAY". A server can't be sent to another URI, and in draft 18 the request ID has to be one of the receiver's.
+    [Theory]
+    [InlineData(22, false, "100002" + "0000" + "100002" + "0000", 0x3)]
+    [InlineData(22, false, "100003" + "0000" + "02", 0x3)]
+    [InlineData(22, true, "100003" + "0161" + "00", 0x3)]
+    [InlineData(18, false, "100002" + "0000", 0x3)]
+    [InlineData(18, false, "100003" + "0000" + "01", 0x4)]
+    [InlineData(18, true, "100003" + "0000" + "02", 0x4)]
+    public async Task A_wrong_goaway_closes_the_session(int draft, bool isServer, string goaway, ulong code)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        _ = MoqtSession.StartAsync(_client, isServer, new(), Cancel);
+
+        await SendAsync(Setup + goaway);
+
+        Assert.Equal(code, (await _server.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).ErrorCode);
     }
 
     [Fact]

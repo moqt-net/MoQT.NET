@@ -4,8 +4,11 @@ using MoQT.NET.Quic;
 namespace MoQT.NET;
 
 /// <summary>Drafts 18 and 22, section "Session initialization": each request has a two-way stream of its own.</summary>
+/// <param name="stream">The stream.</param>
+/// <param name="isServer">Whether this side is the server, which can't be sent to another URI.</param>
+/// <param name="reader">What has read the start of the stream, if anything has.</param>
 [SuppressMessage("Design", "CA1001", Justification = "A semaphore without a wait handle has nothing to dispose of.")]
-internal sealed class RequestStream(ITransportStream stream, TransportReader? reader = null)
+internal sealed class RequestStream(ITransportStream stream, bool isServer = false, TransportReader? reader = null)
 {
     public const ulong Cancelled = 0x1; // Section "Stream Reset Error Codes"
     public const ushort Priority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
@@ -13,10 +16,14 @@ internal sealed class RequestStream(ITransportStream stream, TransportReader? re
     private readonly MessageWriter _writer = new();
     private readonly SemaphoreSlim _sending = new(1);
     private readonly TransportReader _reader = reader ?? new(stream);
+    private readonly TaskCompletionSource<GoawayMessage> _goaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _hasEnded;
 
     /// <summary>Completes when the other side cancels the request by no longer reading, or when the request is over.</summary>
     public Task Ended => stream.WritingEnded;
+
+    /// <summary>Completes if the other side asks for this request to be moved. Until then, it goes on as before.</summary>
+    public Task<GoawayMessage> Goaway => _goaway.Task;
 
     public static MoqtException Unexpected(ulong? type) =>
         new(SessionError.ProtocolViolation, $"A request has a message of the type 0x{type:x}, which can't be there.");
@@ -51,11 +58,24 @@ internal sealed class RequestStream(ITransportStream stream, TransportReader? re
         }
     }
 
-    /// <summary>Waits for a message. Its type is null if the other side has nothing more to send.</summary>
+    /// <summary>Waits for a message other than a GOAWAY. Its type is null if the other side has nothing more to send.</summary>
     public async ValueTask<(ulong? Type, ReadOnlyMemory<byte> Body)> ReadAsync()
     {
-        ulong? type = await _reader.ReadNumberAsync().ConfigureAwait(false);
-        return (type, type is null ? default : await _reader.ReadBodyAsync().ConfigureAwait(false));
+        while (await _reader.ReadNumberAsync().ConfigureAwait(false) is { } type)
+        {
+            ReadOnlyMemory<byte> body = await _reader.ReadBodyAsync().ConfigureAwait(false);
+            if (type != GoawayMessage.Type)
+            {
+                return (type, body);
+            }
+
+            if (!_goaway.TrySetResult(GoawayMessage.Read(body.Span, isServer)))
+            {
+                throw Unexpected(type);
+            }
+        }
+
+        return (null, default);
     }
 
     /// <summary>Section "Request Cancellation and Rejection": ends both directions at once.</summary>

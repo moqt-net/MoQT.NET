@@ -28,6 +28,9 @@ internal abstract class MoqtDraft
 
     public static MoqtDraft FromAlpn(ReadOnlySpan<byte> alpn) => alpn.SequenceEqual(Draft22.Alpn) ? Draft22 : Draft18;
 
+    /// <summary>Whether a GOAWAY for the whole session ends with a request ID.</summary>
+    public virtual bool HasRequestIdInGoaway => false;
+
     /// <summary>Fails if the draft has no such filter.</summary>
     public abstract void WriteFilter(MessageWriter writer, LocationFilter filter);
 

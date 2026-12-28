@@ -113,6 +113,38 @@ internal sealed record RequestUpdateMessage(ulong RequestId, MessageParameters P
     }
 }
 
+/// <summary>Section "GOAWAY": asks the other side to move the session, or a single request, to a new one.</summary>
+/// <param name="Uri">Where the new session is. If it's empty, that's where this one is.</param>
+/// <param name="Timeout">After how many milliseconds the sender gives up on the old one, or 0 if it doesn't say.</param>
+internal sealed record GoawayMessage(string Uri, ulong Timeout)
+{
+    public const ulong Type = 0x10;
+
+    private const int MaxUriLength = 8192;
+
+    /// <param name="body">The message, after its type and length.</param>
+    /// <param name="isServer">Whether a server got it.</param>
+    /// <param name="hasRequestId">Whether it also says which requests it's too late for. They're all turned down one by one, so only a wrong ID matters.</param>
+    public static GoawayMessage Read(ReadOnlySpan<byte> body, bool isServer, bool hasRequestId = false)
+    {
+        var reader = new MessageReader(body);
+        ReadOnlySpan<byte> uri = reader.ReadBytes();
+        if (uri.Length > (isServer ? 0 : MaxUriLength))
+        {
+            throw new MoqtException(SessionError.ProtocolViolation, "A GOAWAY has a URI that is too long, or that only a client can get.");
+        }
+
+        var message = new GoawayMessage(Encoding.UTF8.GetString(uri), reader.ReadNumber());
+        if (hasRequestId && reader.ReadNumber() % 2 != (isServer ? 1ul : 0))
+        {
+            throw new MoqtException(SessionError.InvalidRequestId, "A GOAWAY has a request ID of the side that sent it.");
+        }
+
+        reader.End();
+        return message;
+    }
+}
+
 /// <summary>Section "Redirect Structure": where to ask instead. An empty URI means the same session.</summary>
 internal sealed record Redirect(string Uri, TrackName Track);
 
@@ -159,6 +191,7 @@ internal enum RequestError : ulong
 {
     InternalError = 0x0,
     NotSupported = 0x3,
+    GoingAway = 0x6,
     DoesNotExist = 0x10,
     Redirect = 0x34,
     InvalidFilter = 0x36,
