@@ -9,9 +9,10 @@ namespace MoQT.NET;
 /// <param name="trackAlias">The number that the track's objects name it by. No other track in the session gets it.</param>
 /// <param name="wishes">What the subscriber asked for.</param>
 /// <param name="largest">The largest object that the track has had, which some filters start from.</param>
+/// <param name="properties">The track's own properties, as keys and values.</param>
 [SuppressMessage("Design", "CA1001", Justification = "A source without a timer has nothing to dispose of.")]
 internal sealed class Publication(
-    ITransportConnection connection, RequestStream request, ulong trackAlias, MessageParameters wishes, Location? largest)
+    ITransportConnection connection, RequestStream request, ulong trackAlias, MessageParameters wishes, Location? largest, byte[] properties)
 {
     private const byte DefaultPriority = 128; // Sections "SUBSCRIBER PRIORITY Parameter" and "DEFAULT PUBLISHER PRIORITY"
     private const ulong UpdateFailed = 0x8; // Section "Publish Done Codes"
@@ -31,6 +32,9 @@ internal sealed class Publication(
 
     /// <summary>Completes if the subscriber asks for the subscription to be moved.</summary>
     public Task<GoawayMessage> Goaway => request.Goaway;
+
+    /// <summary>How long the track's data can wait, if it's live.</summary>
+    public DeliveryTimeouts Timeouts { get; } = new(properties, wishes);
 
     /// <summary>Starts a part of a group. The subscriber hears of it with its first object.</summary>
     /// <param name="groupId">The group that its objects are in.</param>
@@ -105,12 +109,12 @@ internal sealed class Publication(
 
         try
         {
-            ITransportStream stream = await OpenStreamAsync(DefaultPriority).ConfigureAwait(false);
+            ITransportStream stream = await OpenStreamAsync(DefaultPriority, Over).ConfigureAwait(false);
             var header = new MessageWriter();
             header.WriteNumber(FetchHeaderType);
             header.WriteNumber(requestId);
             await header.SendAsync(stream).ConfigureAwait(false);
-            stream.Reset(RequestStream.InternalError);
+            stream.Reset((ulong)StreamError.InternalError);
         }
         catch (Exception e) when (e is QuicException or OperationCanceledException)
         {
@@ -142,6 +146,7 @@ internal sealed class Publication(
         {
             _isPaused = !(changes.Forward ?? !_isPaused);
             _priority = changes.SubscriberPriority ?? _priority;
+            Timeouts.Change(changes);
             _range = changes.Filter?.Resolve(_largest) ?? _range;
             answer.LargestObject = _largest;
         }
@@ -150,11 +155,11 @@ internal sealed class Publication(
     }
 
     /// <summary>Opens a stream for a subgroup. Section "Scheduling Algorithm": the subscriber's priority counts before the publisher's.</summary>
-    public async Task<ITransportStream> OpenStreamAsync(byte priority)
+    public async Task<ITransportStream> OpenStreamAsync(byte priority, CancellationToken cancellationToken)
     {
         int rank = (_priority << 8) | priority;
         ITransportStream stream = await connection.OpenStreamAsync(
-            bidirectional: false, (ushort)Math.Min(ushort.MaxValue - rank, RequestStream.Priority - 1), Over).ConfigureAwait(false);
+            bidirectional: false, (ushort)Math.Min(ushort.MaxValue - rank, RequestStream.Priority - 1), cancellationToken).ConfigureAwait(false);
         lock (_lock)
         {
             if (!_hasEnded)
@@ -164,7 +169,7 @@ internal sealed class Publication(
             }
         }
 
-        stream.Reset(RequestStream.Cancelled);
+        stream.Reset((ulong)StreamError.Cancelled);
         throw new OperationCanceledException(Over); // The subscriber has been told how many streams there are.
     }
 }

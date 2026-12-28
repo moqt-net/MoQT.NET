@@ -280,6 +280,90 @@ public class PublicationTests
         Assert.Equal(0x20ul, (ulong)(await Assert.ThrowsAsync<RequestException>(() => publishing)).Error.ErrorCode);
     }
 
+    // Section "Delivery Timeouts and Data Reliability": OBJECT_DELIVERY_TIMEOUT is property and parameter 0x2, in milliseconds.
+    // The smaller one counts, 0 is none, and one of 2^64 - 1 may as well be none. DELIVERY_TIMEOUT is 0x2.
+    [Theory]
+    [InlineData("", "", false)] // A track that isn't marked is complete.
+    [InlineData("0200", "010200", false)]
+    [InlineData("02ffffffffffffffffff", "", false)]
+    [InlineData("0280c8", "", true)]
+    [InlineData("0014" + "0280c8", "", true)] // After another property.
+    [InlineData("", "010280c8", true)]
+    [InlineData("02bfff", "010280c8", true)]
+    [InlineData("0280c8", "0102bfff", true)]
+    [InlineData("0280c8", "010200", true)]
+    public async Task An_object_that_waits_too_long_is_given_up(string property, string parameter, bool isLive)
+    {
+        parameter = parameter == "" ? "00" : parameter;
+        (Publication publication, ITransportStream request) = await AcceptByHandAsync($"0300{6 + (parameter.Length / 2):x2}00{Track}{parameter}", property);
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+
+        Task writing = sender.WriteAsync(0, new byte[100_000]).AsTask(); // More than there is room for.
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+        await Task.WhenAny(writing, Task.Delay(isLive ? 4000 : 100, Cancel));
+
+        Assert.Equal(isLive, writing.IsCompletedSuccessfully);
+        if (isLive)
+        {
+            Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1))).ErrorCode);
+            await sender.WriteAsync(1, new byte[] { 1 }); // The section also says not to go on with the subgroup on a new stream.
+            await sender.EndAsync();
+            await publication.OpenSubgroup(groupId: 1).WriteAsync(0, new byte[] { 1 });
+            Assert.StartsWith("50" + "01" + "01", await ReadAsync(await _client.AcceptStreamAsync(Cancel), count: 100));
+            Assert.False(publication.Over.IsCancellationRequested);
+        }
+        else
+        {
+            for (int left = 100_000; left > 0;)
+            {
+                left -= await stream.ReadAsync(new byte[left]);
+            }
+
+            await writing.WaitAsync(TimeSpan.FromSeconds(4), Cancel);
+        }
+    }
+
+    // An application that writes an object now and then doesn't lose the stream in between.
+    [Fact]
+    public async Task Only_waiting_counts_and_not_the_time_between_objects()
+    {
+        (Publication publication, ITransportStream request) = await AcceptByHandAsync("030007" + "00" + Track + "00");
+        await SendAsync(request, "020005" + "02" + "01" + "0280c8"); // A subscriber can change it too.
+        await ReadAsync(request, count: 100);
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+
+        await sender.WriteAsync(0, new byte[] { 1 });
+        await Task.Delay(500, Cancel);
+        await sender.WriteAsync(1, new byte[] { 2 });
+        await sender.EndAsync();
+
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+        Assert.EndsWith("02", await ReadAsync(stream, count: 100));
+        Assert.Equal("", await ReadAsync(stream, count: 1));
+    }
+
+#if DEBUG
+    [Fact(Skip = "The compiler makes async methods allocate in debug builds.")]
+#else
+    [Fact]
+#endif
+    public async Task Sending_objects_of_a_live_track_allocates_nothing()
+    {
+        var connection = new FakeConnection(() => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0)));
+        var publication = new Publication(connection, new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: [0x02, 0x7f]);
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+        byte[] payload = new byte[100];
+        await sender.WriteAsync(0, payload);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+
+        for (ulong id = 1; id < 1000; id++)
+        {
+            await sender.WriteAsync(id, payload);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
     // Section "REQUEST_UPDATE". REQUEST_OK is 0x7, with the largest object as parameter 0x9.
     [Fact]
     public async Task A_subscriber_can_pause_and_resume()
@@ -361,13 +445,18 @@ public class PublicationTests
     [Fact]
     public async Task A_stream_that_opens_too_late_isnt_used()
     {
-        var connection = new SlowConnection(_server);
+        var isOpen = new TaskCompletionSource();
+        var connection = new FakeConnection(async () =>
+        {
+            await isOpen.Task; // Just too late to notice that nobody wants the stream any more.
+            return await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
+        });
         ITransportStream request = await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel);
-        var publication = new Publication(connection, new(await _server.AcceptStreamAsync(Cancel)), trackAlias: 1, new(), largest: null);
+        var publication = new Publication(connection, new(await _server.AcceptStreamAsync(Cancel)), trackAlias: 1, new(), largest: null, properties: []);
         ValueTask writing = publication.OpenSubgroup(groupId: 0).WriteAsync(0, new byte[] { 1 });
 
         await publication.EndAsync(statusCode: 2, "");
-        connection.Opening.SetResult();
+        isOpen.SetResult();
         await writing;
 
         Assert.Equal("0b0003" + "020000", await ReadAsync(request, count: 100));
@@ -383,7 +472,7 @@ public class PublicationTests
         (Publication publication, ITransportStream request) = await AcceptByHandAsync("030007" + "00" + Track + "00");
         SubgroupSender sender = publication.OpenSubgroup(groupId: 3);
         await sender.WriteAsync(0, new byte[] { 0xaa });
-        (await _client.AcceptStreamAsync(Cancel)).StopReading(RequestStream.Cancelled);
+        (await _client.AcceptStreamAsync(Cancel)).StopReading((ulong)StreamError.Cancelled);
         await sender.WriteAsync(1, new byte[] { 0xbb });
         await sender.WriteAsync(2, new byte[] { 0xcc });
 
@@ -446,13 +535,13 @@ public class PublicationTests
         return (publication, await subscribing);
     }
 
-    private async Task<(Publication Publication, ITransportStream Request)> AcceptByHandAsync(string subscribe)
+    private async Task<(Publication Publication, ITransportStream Request)> AcceptByHandAsync(string subscribe, string properties = "")
     {
         MoqtSession session = await StartAsync();
         await _client.AcceptStreamAsync(Cancel); // The control stream.
         ITransportStream request = await OpenAsync(subscribe);
-        Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
-        Assert.Equal("040002" + "0100", await ReadAsync(request, count: 5));
+        Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), Convert.FromHexString(properties));
+        Assert.EndsWith("0100" + properties, await ReadAsync(request, count: 100));
         return (publication, request);
     }
 
@@ -469,21 +558,14 @@ public class PublicationTests
         return stream;
     }
 
-    /// <summary>Has a stream ready just too late to notice that nobody wants it any more.</summary>
-    private sealed class SlowConnection(ITransportConnection inner) : ITransportConnection
+    private sealed class FakeConnection(Func<Task<ITransportStream>> open) : ITransportConnection
     {
-        public TaskCompletionSource Opening { get; } = new();
+        public MoqtDraft Draft => MoqtDraft.Draft22;
 
-        public MoqtDraft Draft => inner.Draft;
+        public Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken) => open();
 
-        public async Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken)
-        {
-            await Opening.Task;
-            return await inner.OpenStreamAsync(bidirectional, priority, CancellationToken.None);
-        }
+        public Task<ITransportStream> AcceptStreamAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public Task<ITransportStream> AcceptStreamAsync(CancellationToken cancellationToken) => inner.AcceptStreamAsync(cancellationToken);
-
-        public Task<QuicException> CloseAsync(ulong errorCode) => inner.CloseAsync(errorCode);
+        public Task<QuicException> CloseAsync(ulong errorCode) => throw new NotSupportedException();
     }
 }

@@ -110,9 +110,10 @@ internal sealed class InMemoryStream(
         LastWrite = bytes.ToArray();
         try
         {
-            if ((await writer!.WriteAsync(bytes, ended)).IsCompleted)
+            FlushResult result = await writer!.WriteAsync(bytes, ended);
+            if (result.IsCompleted || result.IsCanceled)
             {
-                throw new QuicException("The other side stopped reading.");
+                throw new QuicException("The other side stopped reading, or this side reset the stream.");
             }
         }
         catch (OperationCanceledException)
@@ -130,7 +131,8 @@ internal sealed class InMemoryStream(
 
     public void Reset(ulong errorCode)
     {
-        writer!.Complete(new QuicException("Reset there.", errorCode));
+        writer!.CancelPendingFlush();
+        writer.Complete(new QuicException("Reset there.", errorCode));
         writingEnded.TrySetResult();
     }
 

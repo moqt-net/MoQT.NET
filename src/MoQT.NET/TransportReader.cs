@@ -10,7 +10,7 @@ internal sealed class TransportReader(ITransportStream stream)
     private int _end;
 
     /// <summary>Tells the other side to stop sending. A waiting read fails.</summary>
-    public void Cancel() => stream.StopReading(RequestStream.Cancelled);
+    public void Cancel() => stream.StopReading((ulong)StreamError.Cancelled);
 
     /// <summary>Reads the type of a stream or message, or another number. Returns null if the stream has ended.</summary>
     public async ValueTask<ulong?> ReadNumberAsync()

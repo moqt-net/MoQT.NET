@@ -101,6 +101,23 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         }
     }
 
+    /// <summary>Finds the number of a key in properties. Returns 0 if it isn't there.</summary>
+    public ulong FindNumber(ulong wanted)
+    {
+        while (!IsAtEnd)
+        {
+            ulong key = ReadKey();
+            if (key == wanted)
+            {
+                return ReadNumber();
+            }
+
+            SkipValue(key);
+        }
+
+        return 0;
+    }
+
     /// <summary>
     /// Drafts 18 and 22, section "Track and Object Properties": keys and values up to the end.
     /// Returns whether one of them is a mandatory track property. This library knows none of those.

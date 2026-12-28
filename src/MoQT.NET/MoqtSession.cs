@@ -134,7 +134,7 @@ internal sealed class MoqtSession
         Publication Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
             MessageParameters answer = RequestOkMessage.Read(body.Span, _connection.Draft, ParameterScope.PublishOk).Parameters;
-            return StartPublication(request, message.TrackAlias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject);
+            return StartPublication(request, message.TrackAlias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject, properties);
         }
     }
 
@@ -370,14 +370,14 @@ internal sealed class MoqtSession
         ulong alias = Interlocked.Increment(ref _lastAlias);
         var answer = new SubscribeOkMessage(alias, parameters, properties);
         await request.SendAsync(writer => answer.Write(writer, _connection.Draft)).ConfigureAwait(false);
-        Publication publication = StartPublication(request, alias, message.Parameters, parameters.LargestObject);
+        Publication publication = StartPublication(request, alias, message.Parameters, parameters.LargestObject, properties);
         _ = publication.RefuseFillAsync(message.RequestId, message.Parameters);
         return publication;
     }
 
-    private Publication StartPublication(RequestStream request, ulong alias, MessageParameters wishes, Location? largest)
+    private Publication StartPublication(RequestStream request, ulong alias, MessageParameters wishes, Location? largest, byte[] properties)
     {
-        var publication = new Publication(_connection, request, alias, wishes, largest);
+        var publication = new Publication(_connection, request, alias, wishes, largest, properties);
         _ = RunAsync(publication.RunAsync(CheckRequestId));
         return publication;
     }

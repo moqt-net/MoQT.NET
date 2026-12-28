@@ -22,8 +22,6 @@ internal enum RequestType : ulong
 [SuppressMessage("Design", "CA1001", Justification = "A semaphore without a wait handle has nothing to dispose of.")]
 internal sealed class RequestStream(ITransportStream stream, bool isServer = false, TransportReader? reader = null)
 {
-    public const ulong Cancelled = 0x1; // Section "Stream Reset Error Codes"
-    public const ulong InternalError = 0x0;
     public const ushort Priority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
 
     private readonly MessageWriter _writer = new();
@@ -92,7 +90,7 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
     /// <summary>Section "Request Cancellation and Rejection": ends both directions at once.</summary>
     public void Cancel()
     {
-        stream.Reset(Cancelled);
-        stream.StopReading(Cancelled);
+        stream.Reset((ulong)StreamError.Cancelled);
+        stream.StopReading((ulong)StreamError.Cancelled);
     }
 }
