@@ -108,7 +108,7 @@ internal sealed class MoqtSession
 
         Subscription Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
-            var subscription = new Subscription(request, track, SubscribeOkMessage.Read(body.Span, _connection.Draft));
+            var subscription = new Subscription(request, track, SubscribeOkMessage.Read(body.Span, _connection.Draft), _connection.Draft, NextRequestId);
             if (new MessageReader(subscription.Answer.Properties).SkipProperties())
             {
                 // Section "Mandatory Track Properties"
@@ -116,7 +116,7 @@ internal sealed class MoqtSession
             }
 
             _subscriptions.Add(subscription);
-            _ = RunAsync(RunSubscriptionAsync(subscription));
+            _ = RunAsync(RunSubscriptionAsync(subscription, checkRequestId: null));
             return subscription;
         }
     }
@@ -159,12 +159,7 @@ internal sealed class MoqtSession
             {
                 RequestErrorMessage error = type is null
                     ? new(RequestError.InternalError, RetryInterval: 0, "There was no answer.")
-                    : RequestErrorMessage.Read(body.Span);
-                if (_isServer && error.Redirect is { Uri: not "" })
-                {
-                    throw new MoqtException(SessionError.ProtocolViolation, "A client can't send a server to another URI.");
-                }
-
+                    : RequestErrorMessage.Read(body.Span, _isServer);
                 await request.SendAsync(endStream: true).ConfigureAwait(false);
                 throw new RequestException(error);
             }
@@ -197,9 +192,9 @@ internal sealed class MoqtSession
         }
     }
 
-    private async Task RunSubscriptionAsync(Subscription subscription)
+    private async Task RunSubscriptionAsync(Subscription subscription, Action<ulong>? checkRequestId)
     {
-        await subscription.RunAsync(_connection.Draft, ReorderingLimit).ConfigureAwait(false);
+        await subscription.RunAsync(ReorderingLimit, checkRequestId).ConfigureAwait(false);
         _subscriptions.Remove(subscription);
     }
 
@@ -347,7 +342,8 @@ internal sealed class MoqtSession
             throw new RequestException(new(RequestError.UnsupportedExtension, RetryInterval: 0, "The track has an unknown mandatory property."));
         }
 
-        var subscription = new Subscription(request, message.Track, new(message.TrackAlias, message.Parameters, message.Properties));
+        var answer = new SubscribeOkMessage(message.TrackAlias, message.Parameters, message.Properties);
+        var subscription = new Subscription(request, message.Track, answer, _connection.Draft, NextRequestId);
         try
         {
             _subscriptions.Add(subscription);
@@ -359,15 +355,15 @@ internal sealed class MoqtSession
 
         _offers.Writer.TryWrite(new(message, _connection.Draft, AnswerAsync));
 
-        async Task<Subscription> AnswerAsync(Action<MessageWriter> answer, bool isAccepted)
+        async Task<Subscription> AnswerAsync(Action<MessageWriter> write, bool isAccepted)
         {
-            await request.SendAsync(answer, endStream: !isAccepted).ConfigureAwait(false);
+            await request.SendAsync(write, endStream: !isAccepted).ConfigureAwait(false);
             if (!isAccepted)
             {
                 subscription.Drop();
             }
 
-            _ = RunAsync(RunSubscriptionAsync(subscription));
+            _ = RunAsync(RunSubscriptionAsync(subscription, CheckRequestId));
             return subscription;
         }
     }
