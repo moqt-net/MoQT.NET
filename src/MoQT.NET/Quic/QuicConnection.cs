@@ -98,6 +98,9 @@ internal sealed class QuicConnection : IAsyncDisposable
             case MsQuic.ConnectionEvent.ShutdownByTransport:
                 self._closeReason = new QuicException($"The QUIC connection failed with MsQuic status 0x{e->TransportStatus:x}.");
                 break;
+            case MsQuic.ConnectionEvent.ShutdownByPeer:
+                self._closeReason = new QuicException($"The other side closed the connection with code 0x{e->PeerErrorCode:x}.", e->PeerErrorCode);
+                break;
             case MsQuic.ConnectionEvent.ShutdownComplete:
                 self.OnShutdownComplete();
                 break;

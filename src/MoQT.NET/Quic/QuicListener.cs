@@ -46,12 +46,21 @@ internal sealed class QuicListener : IAsyncDisposable
     /// <summary>Stops listening, and closes the connections that nobody accepted.</summary>
     public async ValueTask DisposeAsync()
     {
-        Close();
-        _connected.Writer.Complete();
-        await foreach (QuicConnection connection in _connected.Reader.ReadAllAsync().ConfigureAwait(false))
+        if (!_connected.Writer.TryComplete())
         {
-            await connection.DisposeAsync().ConfigureAwait(false);
+            return; // Disposed before.
         }
+
+        Close();
+
+        // MsQuic waits a while for a client that no longer answers, so start every close before waiting for any.
+        var closing = new List<Task>();
+        while (_connected.Reader.TryRead(out QuicConnection? connection))
+        {
+            closing.Add(connection.CloseAsync(errorCode: 0));
+        }
+
+        await Task.WhenAll(closing).ConfigureAwait(false);
     }
 
     [UnmanagedCallersOnly]
