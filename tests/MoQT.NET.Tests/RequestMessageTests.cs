@@ -42,18 +42,18 @@ public class RequestMessageTests
     [Fact]
     public void Publish_ok()
     {
-        Assert.Equal("070003" + "010809", Write(new PublishOkMessage(new() { Expires = 9 }).Write));
-        Assert.Equal(9ul, PublishOkMessage.Read(Bytes("010809"), MoqtDraft.Draft22).Parameters.Expires);
+        Assert.Equal("070003" + "010809", Write((writer, draft) => new RequestOkMessage(new() { Expires = 9 }).Write(writer, draft, ParameterScope.PublishOk)));
+        Assert.Equal(9ul, RequestOkMessage.Read(Bytes("010809"), MoqtDraft.Draft22, ParameterScope.PublishOk).Parameters.Expires);
     }
 
     // Only draft 18 has a priority in the answer to a PUBLISH. The other side would close the session.
     [Fact]
     public void A_parameter_that_a_message_cant_have_isnt_sent()
     {
-        var message = new PublishOkMessage(new() { SubscriberPriority = 5 });
+        var message = new RequestOkMessage(new() { SubscriberPriority = 5 });
 
-        message.Write(new MessageWriter(), MoqtDraft.Draft18);
-        Assert.Throws<NotSupportedException>(() => message.Write(new MessageWriter(), MoqtDraft.Draft22));
+        message.Write(new MessageWriter(), MoqtDraft.Draft18, ParameterScope.PublishOk);
+        Assert.Throws<NotSupportedException>(() => message.Write(new MessageWriter(), MoqtDraft.Draft22, ParameterScope.PublishOk));
     }
 
     [Fact]
@@ -105,7 +105,7 @@ public class RequestMessageTests
             "subscribe" => SubscribeMessage.Read(Bytes(body), MoqtDraft.Draft22),
             "subscribe ok" => SubscribeOkMessage.Read(Bytes(body), MoqtDraft.Draft22),
             "publish" => PublishMessage.Read(Bytes(body), MoqtDraft.Draft22),
-            "publish ok" => PublishOkMessage.Read(Bytes(body), MoqtDraft.Draft22),
+            "publish ok" => RequestOkMessage.Read(Bytes(body), MoqtDraft.Draft22, ParameterScope.PublishOk),
             "error" => RequestErrorMessage.Read(Bytes(body)),
             _ => PublishDoneMessage.Read(Bytes(body)),
         };

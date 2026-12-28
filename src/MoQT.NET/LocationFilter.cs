@@ -1,19 +1,19 @@
 namespace MoQT.NET;
 
 /// <summary>Drafts 18 and 22, section "Location Structure": where an object is in its track.</summary>
-internal readonly record struct Location(ulong Group, ulong Object);
+internal readonly record struct Location(ulong Group, ulong Object)
+{
+    public bool IsAtLeast(Location other) => Group > other.Group || (Group == other.Group && Object >= other.Object);
+}
 
 /// <summary>The objects from one place in a track to another. Both are included.</summary>
 internal readonly record struct LocationRange(Location Start, Location End)
 {
     public static LocationRange From(Location start) => new(start, new(ulong.MaxValue, ulong.MaxValue));
 
-    public bool StartsAfter(Location location) => IsBefore(location, Start);
+    public bool StartsAfter(Location location) => !location.IsAtLeast(Start);
 
-    public bool EndsBefore(Location location) => IsBefore(End, location);
-
-    private static bool IsBefore(Location one, Location other) =>
-        one.Group < other.Group || (one.Group == other.Group && one.Object < other.Object);
+    public bool EndsBefore(Location location) => !End.IsAtLeast(location);
 }
 
 /// <summary>Numbered as in draft 22, section "LOCATION FILTER Parameter".</summary>

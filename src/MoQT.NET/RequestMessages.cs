@@ -78,24 +78,38 @@ internal sealed record PublishMessage(ulong RequestId, TrackName Track, ulong Tr
     }
 }
 
-/// <summary>Section "REQUEST_OK", in answer to a PUBLISH, where it can't have properties.</summary>
-internal sealed record PublishOkMessage(MessageParameters Parameters)
+/// <summary>Section "REQUEST_OK": the answer to a PUBLISH or a REQUEST_UPDATE, where it can't have properties.</summary>
+internal sealed record RequestOkMessage(MessageParameters Parameters)
 {
     public const ulong Type = 0x7;
 
-    public static PublishOkMessage Read(ReadOnlySpan<byte> body, MoqtDraft draft)
+    public static RequestOkMessage Read(ReadOnlySpan<byte> body, MoqtDraft draft, ParameterScope scope)
     {
         var reader = new MessageReader(body);
-        var message = new PublishOkMessage(MessageParameters.Read(ref reader, draft, ParameterScope.PublishOk));
+        var message = new RequestOkMessage(MessageParameters.Read(ref reader, draft, scope));
         reader.End();
         return message;
     }
 
-    public void Write(MessageWriter writer, MoqtDraft draft)
+    public void Write(MessageWriter writer, MoqtDraft draft, ParameterScope scope)
     {
         writer.Begin(Type);
-        Parameters.Write(writer, draft, ParameterScope.PublishOk);
+        Parameters.Write(writer, draft, scope);
         writer.End();
+    }
+}
+
+/// <summary>Section "REQUEST_UPDATE": changes a subscription. What isn't in it stays as it was.</summary>
+internal sealed record RequestUpdateMessage(ulong RequestId, MessageParameters Parameters)
+{
+    public const ulong Type = 0x2;
+
+    public static RequestUpdateMessage Read(ReadOnlySpan<byte> body, MoqtDraft draft)
+    {
+        var reader = new MessageReader(body);
+        var message = new RequestUpdateMessage(reader.ReadNumber(), MessageParameters.Read(ref reader, draft, ParameterScope.SubscriptionUpdate));
+        reader.End();
+        return message;
     }
 }
 

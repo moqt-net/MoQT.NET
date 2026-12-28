@@ -36,7 +36,8 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
     public override ReadOnlySpan<byte> ParametersOf(ParameterScope scope) => scope switch
     {
         ParameterScope.Subscribe => [0x02, 0x03, 0x04, 0x06, 0x10, 0x20, 0x21, 0x22, 0x32],
-        ParameterScope.SubscribeOk => [0x08, 0x09],
+        ParameterScope.SubscribeOk or ParameterScope.SubscriptionUpdateOk => [0x08, 0x09],
+        ParameterScope.SubscriptionUpdate => [0x02, 0x03, 0x06, 0x10, 0x20, 0x21, 0x32],
         ParameterScope.Publish => [0x03, 0x08, 0x09, 0x10],
         ParameterScope.PublishOk => [0x02, 0x06, 0x08, 0x10, 0x20, 0x21, 0x22, 0x32],
         _ => throw new ArgumentOutOfRangeException(nameof(scope)),
