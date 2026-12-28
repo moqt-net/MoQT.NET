@@ -156,6 +156,58 @@ public sealed class QuicStreamTests : IAsyncLifetime
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await stream.ReadAsync(Memory<byte>.Empty).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel));
     }
 
+    // Drafts 18 and 22, section "Stream Reset Error Codes": 0x1 is CANCELLED.
+    [Fact]
+    public async Task Resetting_tells_the_reader_why()
+    {
+        QuicStream sender = await _client.OpenStreamAsync(bidirectional: true, Cancel);
+        await sender.WriteAsync(new byte[1], endStream: false);
+        QuicStream receiver = await _server.AcceptStreamAsync(Cancel);
+        Assert.Equal(1, await receiver.ReadAsync(new byte[1]));
+        ValueTask<int> reading = receiver.ReadAsync(new byte[1]);
+
+        sender.Reset(0x1);
+
+        Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(async () => await reading)).ErrorCode);
+        Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(async () => await receiver.ReadAsync(new byte[1]))).ErrorCode);
+        await Assert.ThrowsAsync<QuicException>(async () => await sender.WriteAsync(new byte[1], endStream: false));
+
+        // The other direction goes on.
+        await receiver.WriteAsync(new byte[1], endStream: true);
+        Assert.Single(await ReadToEndAsync(sender, bufferSize: 16));
+    }
+
+    [Fact]
+    public async Task Stopping_reading_tells_the_writer_why()
+    {
+        QuicStream sender = await _client.OpenStreamAsync(bidirectional: false, Cancel);
+        await sender.WriteAsync(new byte[1_000_000], endStream: false); // Fills MsQuic's buffer, so the next write waits.
+        ValueTask writing = sender.WriteAsync(new byte[1], endStream: false);
+        QuicStream receiver = await _server.AcceptStreamAsync(Cancel);
+
+        receiver.StopReading(0x1);
+
+        Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(async () => await writing)).ErrorCode);
+        Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(async () => await sender.WriteAsync(new byte[1], endStream: false))).ErrorCode);
+        await Assert.ThrowsAsync<QuicException>(async () => await receiver.ReadAsync(new byte[1]));
+    }
+
+    [Fact]
+    public async Task Ending_a_direction_early_fails_what_waits_on_it()
+    {
+        QuicStream stream = await _client.OpenStreamAsync(bidirectional: true, Cancel);
+        ValueTask<int> reading = stream.ReadAsync(new byte[1]);
+
+        await stream.WriteAsync(new byte[1_000_000], endStream: false); // Fills MsQuic's buffer, so the next write waits.
+        ValueTask writing = stream.WriteAsync(new byte[1], endStream: false);
+
+        stream.StopReading(0x1);
+        stream.Reset(0x1);
+
+        await Assert.ThrowsAsync<QuicException>(async () => await reading);
+        await Assert.ThrowsAsync<QuicException>(async () => await writing);
+    }
+
     [Fact]
     public async Task Streams_end_with_their_connection()
     {
