@@ -36,6 +36,9 @@ internal sealed class Publication(
     /// <summary>How long the track's data can wait, if it's live.</summary>
     public DeliveryTimeouts Timeouts { get; } = new(properties, wishes);
 
+    /// <summary>Whether the first object of a subgroup can have timeouts of its own.</summary>
+    public bool HasTimeoutsOnObjects => connection.Draft.HasTimeoutsOnObjects;
+
     /// <summary>Starts a part of a group. The subscriber hears of it with its first object.</summary>
     /// <param name="groupId">The group that its objects are in.</param>
     /// <param name="subgroupId">Tells it from the group's other parts.</param>

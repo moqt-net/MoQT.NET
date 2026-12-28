@@ -6,9 +6,12 @@ namespace MoQT.NET;
 
 /// <summary>Drafts 18 and 22, section "Subscriptions": a track that the other side sends.</summary>
 [SuppressMessage("Design", "CA1001", Justification = "A source without a timer and a semaphore without a wait handle have nothing to dispose of.")]
-internal sealed class Subscription(RequestStream request, TrackName track, SubscribeOkMessage answer, MoqtDraft draft, Func<ulong> nextRequestId)
+internal sealed class Subscription(
+    RequestStream request, TrackName track, SubscribeOkMessage answer, MoqtDraft draft, Func<ulong> nextRequestId, MessageParameters wishes)
 {
     private const ulong StateNotify = 0x22;
+
+    private static readonly TimeSpan s_maxWait = TimeSpan.FromMinutes(1); // A limit of this library, because a publisher can name any time.
 
     private readonly Channel<SubgroupReader> _subgroups = Channel.CreateUnbounded<SubgroupReader>(); // The other side can only open so many.
     private readonly TaskCompletionSource<PublishDoneMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -22,6 +25,9 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
 
     /// <summary>What the publisher said about the track, with the alias that its objects name it by.</summary>
     public SubscribeOkMessage Answer { get; } = answer;
+
+    /// <summary>How long the track's data can wait before the publisher gives it up, if it's live.</summary>
+    public DeliveryTimeouts Timeouts { get; } = new(answer.Properties, wishes);
 
     /// <summary>Completes when the publisher won't send anything new. Null if it didn't say why.</summary>
     public Task<PublishDoneMessage?> Done => _done.Task;
@@ -61,9 +67,11 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
             TaskCompletionSource<MessageParameters> update = _update = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await request.SendAsync(writer => new RequestUpdateMessage(nextRequestId(), changes).Write(writer, draft)).ConfigureAwait(false);
             await Task.WhenAny(update.Task, Done).ConfigureAwait(false);
-            return update.Task.IsCompleted
+            MessageParameters result = update.Task.IsCompleted
                 ? await update.Task.ConfigureAwait(false)
                 : throw new RequestException(new(RequestError.InternalError, RetryInterval: 0, "The subscription has ended."));
+            Timeouts.Change(changes);
+            return result;
         }
         finally
         {
@@ -80,7 +88,7 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
     }
 
     /// <summary>Reads what the publisher says about the subscription until it ends, and then waits a while for streams that are late.</summary>
-    /// <param name="limit">How long that is.</param>
+    /// <param name="limit">How long that is, unless the data of a live track can take longer.</param>
     /// <param name="checkRequestId">Only there if the publisher offered the track, because then it can send a REQUEST_UPDATE too.</param>
     public async Task RunAsync(TimeSpan limit, Action<ulong>? checkRequestId)
     {
@@ -131,6 +139,11 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
         }
 
         // Section "PUBLISH_DONE": the number can be unknown or wrong, and streams that are later than this are dropped.
+        foreach (TimeSpan timeout in new[] { Timeouts.ForObject(), Timeouts.ForSubgroup() })
+        {
+            limit = timeout > limit ? TimeSpan.FromTicks(Math.Min(timeout.Ticks, s_maxWait.Ticks)) : limit;
+        }
+
         await Task.Delay(limit).ConfigureAwait(false);
         _subgroups.Writer.TryComplete();
     }

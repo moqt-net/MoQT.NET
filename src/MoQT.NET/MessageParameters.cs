@@ -49,6 +49,12 @@ internal sealed class MessageParameters
         set => Set(ParameterType.ObjectDeliveryTimeout, value);
     }
 
+    public ulong? SubgroupDeliveryTimeout
+    {
+        get => Get<ulong>(ParameterType.SubgroupDeliveryTimeout);
+        set => Set(ParameterType.SubgroupDeliveryTimeout, value);
+    }
+
     public ulong? Expires
     {
         get => Get<ulong>(ParameterType.Expires);

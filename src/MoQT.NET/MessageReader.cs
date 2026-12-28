@@ -101,8 +101,8 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         }
     }
 
-    /// <summary>Finds the number of a key in properties. Returns 0 if it isn't there.</summary>
-    public ulong FindNumber(ulong wanted)
+    /// <summary>Finds the number of a key in properties. Returns null if it isn't there.</summary>
+    public ulong? FindNumber(ulong wanted)
     {
         while (!IsAtEnd)
         {
@@ -115,7 +115,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
             SkipValue(key);
         }
 
-        return 0;
+        return null;
     }
 
     /// <summary>

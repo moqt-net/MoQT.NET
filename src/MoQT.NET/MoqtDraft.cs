@@ -31,6 +31,9 @@ internal abstract class MoqtDraft
     /// <summary>Whether a GOAWAY for the whole session ends with a request ID.</summary>
     public virtual bool HasRequestIdInGoaway => false;
 
+    /// <summary>Whether the first object of a subgroup can have delivery timeouts of its own.</summary>
+    public virtual bool HasTimeoutsOnObjects => false;
+
     /// <summary>Goes on from a request's ID to the track or namespace that it names. Returns false if it names none.</summary>
     public virtual bool SkipToName(ulong requestType, ref MessageReader reader) => true;
 

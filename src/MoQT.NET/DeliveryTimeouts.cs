@@ -6,15 +6,30 @@ namespace MoQT.NET;
 /// </summary>
 internal sealed class DeliveryTimeouts(byte[] trackProperties, MessageParameters wishes)
 {
-    private const ulong ObjectProperty = 0x2;
-
-    private readonly ulong _object = new MessageReader(trackProperties).FindNumber(ObjectProperty);
+    private readonly ulong _object = FindForObject(trackProperties) ?? 0;
+    private readonly ulong _subgroup = FindForSubgroup(trackProperties) ?? 0;
     private ulong _wishedObject = wishes.ObjectDeliveryTimeout ?? 0;
+    private ulong _wishedSubgroup = wishes.SubgroupDeliveryTimeout ?? 0;
+
+    /// <summary>Finds OBJECT_DELIVERY_TIMEOUT in the properties of a track or an object.</summary>
+    public static ulong? FindForObject(ReadOnlySpan<byte> properties) => new MessageReader(properties).FindNumber(0x2);
+
+    /// <summary>Finds SUBGROUP_DELIVERY_TIMEOUT in them.</summary>
+    public static ulong? FindForSubgroup(ReadOnlySpan<byte> properties) => new MessageReader(properties).FindNumber(0x6);
 
     /// <summary>For an object, until it goes to the transport.</summary>
-    public TimeSpan Object => Combine(_object, _wishedObject);
+    /// <param name="own">What the first object of the subgroup says, which replaces the track's property, even if it's 0.</param>
+    public TimeSpan ForObject(ulong? own = null) => Combine(own ?? _object, _wishedObject);
 
-    public void Change(MessageParameters changes) => _wishedObject = changes.ObjectDeliveryTimeout ?? _wishedObject;
+    /// <summary>For a subgroup, from its end until all of it has arrived.</summary>
+    /// <param name="own">The same.</param>
+    public TimeSpan ForSubgroup(ulong? own = null) => Combine(own ?? _subgroup, _wishedSubgroup);
+
+    public void Change(MessageParameters changes)
+    {
+        _wishedObject = changes.ObjectDeliveryTimeout ?? _wishedObject;
+        _wishedSubgroup = changes.SubgroupDeliveryTimeout ?? _wishedSubgroup;
+    }
 
     private static TimeSpan Combine(ulong own, ulong wished)
     {

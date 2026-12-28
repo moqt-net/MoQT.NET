@@ -108,7 +108,7 @@ internal sealed class MoqtSession
 
         Subscription Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
-            var subscription = new Subscription(request, track, SubscribeOkMessage.Read(body.Span, _connection.Draft), _connection.Draft, NextRequestId);
+            var subscription = new Subscription(request, track, SubscribeOkMessage.Read(body.Span, _connection.Draft), _connection.Draft, NextRequestId, parameters);
             if (new MessageReader(subscription.Answer.Properties).SkipProperties())
             {
                 // Section "Mandatory Track Properties"
@@ -340,7 +340,7 @@ internal sealed class MoqtSession
         }
 
         var answer = new SubscribeOkMessage(message.TrackAlias, message.Parameters, message.Properties);
-        var subscription = new Subscription(request, message.Track, answer, _connection.Draft, NextRequestId);
+        var subscription = new Subscription(request, message.Track, answer, _connection.Draft, NextRequestId, message.Parameters);
         try
         {
             _subscriptions.Add(subscription);

@@ -9,6 +9,9 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     private ITransportStream? _stream;
     private SubgroupWriter? _writer;
     private CancellationTokenRegistration _cutOff;
+    private ulong? _objectTimeout;
+    private ulong? _subgroupTimeout;
+    private bool _hasStarted;
     private bool _hasGap;
     private bool _isRefused;
 
@@ -19,13 +22,21 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     public async ValueTask WriteAsync(
         ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default)
     {
+        if (!_hasStarted && publication.HasTimeoutsOnObjects)
+        {
+            // Whether or not the subscriber wants this object. On later ones, these properties are ignored.
+            _objectTimeout = DeliveryTimeouts.FindForObject(properties.Span);
+            _subgroupTimeout = DeliveryTimeouts.FindForSubgroup(properties.Span);
+        }
+
+        _hasStarted = true;
         if (!publication.Includes(new(header.GroupId, objectId)) || _isRefused)
         {
             _hasGap = true;
             return;
         }
 
-        TimeSpan timeout = publication.Timeouts.Object;
+        TimeSpan timeout = publication.Timeouts.ForObject(_objectTimeout);
         try
         {
             if (timeout != Timeout.InfiniteTimeSpan)
@@ -74,6 +85,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         {
             if (_writer is not null)
             {
+                _ = CutOffAsync(_stream!, publication.Timeouts.ForSubgroup(_subgroupTimeout));
                 await _writer.EndAsync().ConfigureAwait(false);
             }
         }
@@ -84,6 +96,22 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
 
         await _cutOff.DisposeAsync().ConfigureAwait(false);
         _giveUp.Dispose();
+    }
+
+    /// <summary>
+    /// Resets a stream if the other side doesn't acknowledge all of it in time, even if the subscription has ended by then.
+    /// Section "PUBLISH_DONE" only wants the stream closed before that message, and it is: closing it is what starts the time.
+    /// </summary>
+    private static async Task CutOffAsync(ITransportStream stream, TimeSpan timeout)
+    {
+        try
+        {
+            await stream.WritingEnded.WaitAsync(timeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            stream.Reset((ulong)StreamError.DeliveryTimeout);
+        }
     }
 
     private void GiveUp() =>

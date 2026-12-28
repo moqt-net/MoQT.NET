@@ -323,6 +323,84 @@ public class PublicationTests
         }
     }
 
+    // The section also has SUBGROUP_DELIVERY_TIMEOUT, which is 0x6: the time from the end of a subgroup until all of it has arrived.
+    [Theory]
+    [InlineData("0680c8", "00", true)]
+    [InlineData("", "010680c8", true)]
+    [InlineData("0280c8", "00", false)] // The timeout for objects is only about the time before that.
+    [InlineData("0680c8", "00", false)]
+    public async Task A_subgroup_that_arrives_too_late_is_cut_off(string property, string parameter, bool isLate)
+    {
+        (Publication publication, _) = await AcceptByHandAsync($"0300{6 + (parameter.Length / 2):x2}00{Track}{parameter}", property);
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+        await sender.WriteAsync(0, new byte[] { 1 });
+        await sender.EndAsync();
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+
+        if (isLate)
+        {
+            await Task.Delay(1000, Cancel);
+            Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1))).ErrorCode);
+        }
+        else
+        {
+            Assert.EndsWith("01", await ReadAsync(stream, count: 100));
+            Assert.Equal("", await ReadAsync(stream, count: 1));
+            await Task.Delay(500, Cancel);
+            Assert.Equal("", await ReadAsync(stream, count: 1));
+        }
+    }
+
+    // In draft 22, the first object of a subgroup can have the timeouts as properties, "overriding the Track-level value for that subgroup".
+    // The subscriber doesn't have to want that object. Here the track has 200 ms for its objects, and 100,000 bytes are more than there is room for.
+    [Theory]
+    [InlineData(22, "00", "02bfff", "", false)]
+    [InlineData(22, "00", "0200", "", false)] // An explicit 0 overrides it too, so there is no timeout.
+    [InlineData(22, "010280c8", "0200", "", true)] // The subscriber's still counts then.
+    [InlineData(22, "00", "0600", "", true)] // The other timeout.
+    [InlineData(22, "00", "", "02bfff", true)] // Too late to count.
+    [InlineData(22, "0121020001", "02bfff", "", false)] // A filter that starts at object 1.
+    [InlineData(18, "00", "02bfff", "", true)]
+    public async Task The_first_object_can_have_a_timeout_for_its_subgroup(int draft, string parameter, string first, string second, bool isLive)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (Publication publication, _) = await AcceptByHandAsync($"0300{6 + (parameter.Length / 2):x2}00{Track}{parameter}", "0280c8");
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0, hasProperties: true);
+        await sender.WriteAsync(0, new byte[] { 1 }, properties: Convert.FromHexString(first));
+
+        Task writing = sender.WriteAsync(1, new byte[100_000], properties: Convert.FromHexString(second)).AsTask();
+        await Task.WhenAny(writing, Task.Delay(isLive ? 4000 : 600, Cancel));
+
+        Assert.Equal(isLive, writing.IsCompletedSuccessfully);
+    }
+
+    // Section "PUBLISH_DONE": streams are closed before it goes out, and the sender can still "enforce the subgroup delivery timeout" after it.
+    [Theory]
+    [InlineData("0600", "00")]
+    [InlineData("0680c8", "02")]
+    public async Task The_end_of_a_subscription_leaves_an_ended_subgroup_its_time(string timeout, string code)
+    {
+        (Publication publication, ITransportStream request) = await AcceptByHandAsync("030007" + "00" + Track + "00", "0600");
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0, hasProperties: true);
+        await sender.WriteAsync(0, new byte[] { 1 }, properties: Convert.FromHexString(timeout));
+        await sender.EndAsync();
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+
+        await publication.EndAsync(statusCode: 2, "");
+
+        Assert.Equal("0b0003" + "020100", await ReadAsync(request, count: 100));
+        await Task.Delay(1000, Cancel);
+        if (code == "02")
+        {
+            Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1))).ErrorCode);
+        }
+        else
+        {
+            Assert.EndsWith("01", await ReadAsync(stream, count: 100));
+            Assert.Equal("", await ReadAsync(stream, count: 1));
+        }
+    }
+
     // An application that writes an object now and then doesn't lose the stream in between.
     [Fact]
     public async Task Only_waiting_counts_and_not_the_time_between_objects()
