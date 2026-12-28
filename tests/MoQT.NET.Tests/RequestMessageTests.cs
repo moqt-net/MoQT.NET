@@ -1,6 +1,6 @@
 namespace MoQT.NET.Tests;
 
-// Drafts 18 and 22, sections "SUBSCRIBE" to "REQUEST_ERROR". The bodies below come after a message's type and length.
+// Drafts 18 and 22, sections "SUBSCRIBE" to "PUBLISH_DONE". The bodies below come after a message's type and length.
 public class RequestMessageTests
 {
     private const string Track = "0201610162" + "0163"; // a-b--c
@@ -56,10 +56,41 @@ public class RequestMessageTests
         Assert.Throws<NotSupportedException>(() => message.Write(new MessageWriter(), MoqtDraft.Draft22));
     }
 
+    [Fact]
+    public void Request_error()
+    {
+        var message = new RequestErrorMessage(RequestError.DoesNotExist, RetryInterval: 0, Reason: "no");
+
+        Assert.Equal("050005" + "1000" + "026e6f", Write((writer, _) => message.Write(writer)));
+        Assert.Equal(message, RequestErrorMessage.Read(Bytes("1000" + "026e6f")));
+    }
+
+    // Section "Redirect Structure": "Present only when Error Code is REDIRECT."
+    [Fact]
+    public void Request_error_with_a_redirect()
+    {
+        var message = new RequestErrorMessage(RequestError.Redirect, RetryInterval: 1, Reason: "", new Redirect("moqt://a", s_track));
+        const string Body = "3401" + "00" + "086d6f71743a2f2f61" + Track;
+
+        Assert.Equal("050013" + Body, Write((writer, _) => message.Write(writer)));
+        Assert.Equal(message, RequestErrorMessage.Read(Bytes(Body)));
+    }
+
+    [Fact]
+    public void Publish_done()
+    {
+        var message = new PublishDoneMessage(StatusCode: 2, StreamCount: 300, Reason: "end");
+
+        Assert.Equal("0b0007" + "02812c" + "03656e64", Write((writer, _) => message.Write(writer)));
+        Assert.Equal(message, PublishDoneMessage.Read(Bytes("02812c" + "03656e64")));
+    }
+
     // Section "Control Messages": a length that doesn't match the body is a protocol violation. A body can end with properties.
     [Theory]
     [InlineData("subscribe", "02" + Track + "00", "00")]
     [InlineData("publish ok", "00", "0200")] // Section "REQUEST_OK": this one can't have properties.
+    [InlineData("error", "1000" + "00", "00")]
+    [InlineData("done", "0200" + "00", "00")]
     [InlineData("subscribe ok", "07" + "00", "0e")] // A property without its value.
     [InlineData("publish", "01" + Track + "07" + "00", "0105aa")]
     public void A_body_has_to_have_the_length_of_its_fields(string message, string fields, string extra)
@@ -74,8 +105,48 @@ public class RequestMessageTests
             "subscribe" => SubscribeMessage.Read(Bytes(body), MoqtDraft.Draft22),
             "subscribe ok" => SubscribeOkMessage.Read(Bytes(body), MoqtDraft.Draft22),
             "publish" => PublishMessage.Read(Bytes(body), MoqtDraft.Draft22),
-            _ => PublishOkMessage.Read(Bytes(body), MoqtDraft.Draft22),
+            "publish ok" => PublishOkMessage.Read(Bytes(body), MoqtDraft.Draft22),
+            "error" => RequestErrorMessage.Read(Bytes(body)),
+            _ => PublishDoneMessage.Read(Bytes(body)),
         };
+    }
+
+    // Section "Reason Phrase Structure": "a maximum value of 1024 bytes".
+    [Theory]
+    [InlineData(1024, true)]
+    [InlineData(1025, false)]
+    public void A_reason_has_at_most_1024_bytes(int length, bool isAllowed)
+    {
+        var writer = new MessageWriter();
+        writer.WriteNumber(2);
+        writer.WriteNumber(0);
+        writer.WriteString(new string('a', length));
+
+        Exception? error = Record.Exception(() => PublishDoneMessage.Read(writer.Written));
+
+        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (error as MoqtException)?.Error);
+        Assert.Equal(1024 + 7, Write((other, _) => new PublishDoneMessage(2, 0, new string('a', length)).Write(other)).Length / 2);
+    }
+
+    [Fact]
+    public void A_reason_is_cut_between_two_characters()
+    {
+        var writer = new MessageWriter();
+        writer.WriteReason("a" + new string('é', 512));
+
+        Assert.Equal(new string('é', 511), new MessageReader(writer.Written).ReadReason()[1..]);
+    }
+
+    // Draft 22, section "Range Filters": they "are only allowed if the setup option MAX_FILTER_RANGES is non-zero", and we don't send it.
+    [Fact]
+    public void Range_filters_fail_the_request_and_not_the_session()
+    {
+        SubscribeMessage.Read(Bytes("02" + Track + "00"), MoqtDraft.Draft22).Parameters.ThrowIfUnsupported();
+        SubscribeMessage message = SubscribeMessage.Read(Bytes("02" + Track + "01" + "2503000005"), MoqtDraft.Draft22);
+
+        var error = Assert.Throws<RequestException>(message.Parameters.ThrowIfUnsupported);
+
+        Assert.Equal((RequestError.InvalidFilter, 0ul), (error.Error.ErrorCode, error.Error.RetryInterval));
     }
 
     private static byte[] Bytes(string hex) => Convert.FromHexString(hex);
