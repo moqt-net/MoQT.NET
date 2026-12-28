@@ -19,6 +19,8 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
     private readonly TaskCompletionSource<GoawayMessage> _goaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _hasEnded;
 
+    public bool IsServer => isServer;
+
     /// <summary>Completes when the other side cancels the request by no longer reading, or when the request is over.</summary>
     public Task Ended => stream.WritingEnded;
 

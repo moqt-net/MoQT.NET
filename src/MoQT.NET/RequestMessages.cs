@@ -111,6 +111,14 @@ internal sealed record RequestUpdateMessage(ulong RequestId, MessageParameters P
         reader.End();
         return message;
     }
+
+    public void Write(MessageWriter writer, MoqtDraft draft)
+    {
+        writer.Begin(Type);
+        writer.WriteNumber(RequestId);
+        Parameters.Write(writer, draft, ParameterScope.SubscriptionUpdate);
+        writer.End();
+    }
 }
 
 /// <summary>Section "GOAWAY": asks the other side to move the session, or a single request, to a new one.</summary>
@@ -170,13 +178,19 @@ internal sealed record RequestErrorMessage(RequestError ErrorCode, ulong RetryIn
 {
     public const ulong Type = 0x5;
 
-    public static RequestErrorMessage Read(ReadOnlySpan<byte> body)
+    /// <param name="body">The message, after its type and length.</param>
+    /// <param name="isServer">Whether a server got it, which can't be sent to another URI. Section "Redirect Structure".</param>
+    public static RequestErrorMessage Read(ReadOnlySpan<byte> body, bool isServer)
     {
         var reader = new MessageReader(body);
         var message = new RequestErrorMessage((RequestError)reader.ReadNumber(), reader.ReadNumber(), reader.ReadReason());
         if (message.ErrorCode == RequestError.Redirect)
         {
             message = message with { Redirect = new(Encoding.UTF8.GetString(reader.ReadBytes()), TrackName.Read(ref reader)) };
+            if (isServer && message.Redirect.Uri != "")
+            {
+                throw new MoqtException(SessionError.ProtocolViolation, "A client can't send a server to another URI.");
+            }
         }
 
         reader.End();

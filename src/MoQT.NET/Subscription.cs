@@ -5,14 +5,16 @@ using MoQT.NET.Quic;
 namespace MoQT.NET;
 
 /// <summary>Drafts 18 and 22, section "Subscriptions": a track that the other side sends.</summary>
-[SuppressMessage("Design", "CA1001", Justification = "A source without a timer has nothing to dispose of.")]
-internal sealed class Subscription(RequestStream request, TrackName track, SubscribeOkMessage answer)
+[SuppressMessage("Design", "CA1001", Justification = "A source without a timer and a semaphore without a wait handle have nothing to dispose of.")]
+internal sealed class Subscription(RequestStream request, TrackName track, SubscribeOkMessage answer, MoqtDraft draft, Func<ulong> nextRequestId)
 {
     private const ulong StateNotify = 0x22;
 
     private readonly Channel<SubgroupReader> _subgroups = Channel.CreateUnbounded<SubgroupReader>(); // The other side can only open so many.
     private readonly TaskCompletionSource<PublishDoneMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _dropped = new();
+    private readonly SemaphoreSlim _updating = new(1); // Section "MAX_REQUEST_UPDATES": every publisher allows at least one at a time.
+    private TaskCompletionSource<MessageParameters>? _update;
     private ulong _received;
     private ulong? _expected;
 
@@ -45,6 +47,31 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
         }
     }
 
+    /// <summary>
+    /// Changes how the track is sent, for example pausing it with FORWARD. Drafts 18 and 22, section "REQUEST_UPDATE".
+    /// Fails with a <see cref="RequestException"/> if the publisher says no, which also ends the subscription.
+    /// </summary>
+    /// <param name="changes">What isn't in here stays as it is.</param>
+    /// <returns>What the publisher said about the track, like its largest object.</returns>
+    public async Task<MessageParameters> UpdateAsync(MessageParameters changes)
+    {
+        await _updating.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            TaskCompletionSource<MessageParameters> update = _update = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            await request.SendAsync(writer => new RequestUpdateMessage(nextRequestId(), changes).Write(writer, draft)).ConfigureAwait(false);
+            await Task.WhenAny(update.Task, Done).ConfigureAwait(false);
+            return update.Task.IsCompleted
+                ? await update.Task.ConfigureAwait(false)
+                : throw new RequestException(new(RequestError.InternalError, RetryInterval: 0, "The subscription has ended."));
+        }
+        finally
+        {
+            _update = null;
+            _updating.Release();
+        }
+    }
+
     /// <summary>Tells the publisher to stop, and stops the streams that are still open.</summary>
     public void Cancel()
     {
@@ -53,21 +80,33 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
     }
 
     /// <summary>Reads what the publisher says about the subscription until it ends, and then waits a while for streams that are late.</summary>
-    public async Task RunAsync(MoqtDraft draft, TimeSpan limit)
+    /// <param name="limit">How long that is.</param>
+    /// <param name="checkRequestId">Only there if the publisher offered the track, because then it can send a REQUEST_UPDATE too.</param>
+    public async Task RunAsync(TimeSpan limit, Action<ulong>? checkRequestId)
     {
         PublishDoneMessage? done = null;
         try
         {
-            (ulong? type, ReadOnlyMemory<byte> body) = await request.ReadAsync().ConfigureAwait(false);
-            while (type == StateNotify && draft != MoqtDraft.Draft18)
+            while (done is null && await request.ReadAsync().ConfigureAwait(false) is ({ } type, var body))
             {
-                // Section "PUBLISH_STATE_NOTIFY": "no action is required by the recipient".
-                (type, body) = await request.ReadAsync().ConfigureAwait(false);
-            }
-
-            if (type is not null)
-            {
-                done = type == PublishDoneMessage.Type ? PublishDoneMessage.Read(body.Span) : throw RequestStream.Unexpected(type);
+                switch (type)
+                {
+                    case PublishDoneMessage.Type:
+                        done = PublishDoneMessage.Read(body.Span);
+                        break;
+                    case RequestOkMessage.Type or RequestErrorMessage.Type:
+                        FinishUpdate(type, body.Span);
+                        break;
+                    case RequestUpdateMessage.Type when checkRequestId is not null:
+                        var change = RequestUpdateMessage.Read(body.Span, draft);
+                        checkRequestId(change.RequestId);
+                        await AnswerAsync(change).ConfigureAwait(false);
+                        break;
+                    case StateNotify when draft != MoqtDraft.Draft18:
+                        break; // Section "PUBLISH_STATE_NOTIFY": "no action is required by the recipient".
+                    default:
+                        throw RequestStream.Unexpected(type);
+                }
             }
 
             await request.SendAsync(endStream: true).ConfigureAwait(false);
@@ -107,6 +146,33 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
         }
 
         _dropped.Cancel();
+    }
+
+    /// <summary>Agrees to what the publisher changes about its offer. None of it matters to this side.</summary>
+    private async Task AnswerAsync(RequestUpdateMessage change)
+    {
+        try
+        {
+            change.Parameters.ThrowIfUnsupported();
+            await request.SendAsync(writer => new RequestOkMessage(new()).Write(writer, draft, ParameterScope.SubscriptionUpdateOk)).ConfigureAwait(false);
+        }
+        catch (RequestException e)
+        {
+            await request.SendAsync(e.Error.Write).ConfigureAwait(false);
+        }
+    }
+
+    private void FinishUpdate(ulong type, ReadOnlySpan<byte> body)
+    {
+        TaskCompletionSource<MessageParameters> update = Interlocked.Exchange(ref _update, null) ?? throw RequestStream.Unexpected(type);
+        if (type == RequestOkMessage.Type)
+        {
+            update.SetResult(RequestOkMessage.Read(body, draft, ParameterScope.SubscriptionUpdateOk).Parameters);
+        }
+        else
+        {
+            update.SetException(new RequestException(RequestErrorMessage.Read(body, request.IsServer)));
+        }
     }
 
     private void EndIfComplete()
