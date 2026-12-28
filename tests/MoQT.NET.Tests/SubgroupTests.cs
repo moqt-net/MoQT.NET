@@ -28,12 +28,86 @@ public class SubgroupTests
     }
 
     [Fact]
+    public async Task Objects_are_read_as_they_were_written()
+    {
+        byte[] big = new byte[100_000];
+        new Random(22).NextBytes(big);
+        var writer = new SubgroupWriter(await OpenAsync(), Header(hasProperties: true));
+        Task writing = WriteAsync();
+        SubgroupReader reader = await AcceptAsync();
+        byte[] buffer = new byte[big.Length];
+
+        Assert.Equal(7ul, reader.Header.TrackAlias);
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal((0ul, ObjectStatus.Normal, 100_000ul), (reader.ObjectId, reader.Status, reader.PayloadLength));
+        Assert.Equal([0x0e, 0x10], reader.Properties.ToArray());
+        int length = 0;
+        while (await reader.ReadPayloadAsync(buffer.AsMemory(length)) is > 0 and int count)
+        {
+            length += count;
+        }
+
+        Assert.Equal(big, buffer);
+
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal((3ul, 2ul, true), (reader.ObjectId, reader.PayloadLength, reader.Properties.IsEmpty));
+
+        Assert.True(await reader.ReadAsync()); // Passes over the payload that nobody read.
+        Assert.Equal((4ul, ObjectStatus.EndOfTrack, 0ul), (reader.ObjectId, reader.Status, reader.PayloadLength));
+        Assert.False(await reader.ReadAsync());
+        await writing;
+
+        async Task WriteAsync()
+        {
+            await writer.WriteAsync(0, big, properties: new byte[] { 0x0e, 0x10 });
+            await writer.WriteAsync(3, new byte[] { 1, 2 });
+            await writer.WriteAsync(4, default, ObjectStatus.EndOfTrack);
+            await writer.EndAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData("310705" + "00020e10" + "0003")] // Section "Object Properties": only a normal object can have them.
+    [InlineData("310705" + "00020e80" + "0161")] // A property that ends early.
+    [InlineData("300705" + "000001")] // Section "Object Status": an unknown one.
+    [InlineData("300705" + "0000")] // It ends inside an object.
+    [InlineData("300705" + "0002aa")]
+    [InlineData("300705" + "ffffffffffffffffff0161" + "000161")] // An object ID over 2^64 - 1.
+    public async Task Breaking_a_rule_is_a_protocol_violation(string bytes)
+    {
+        ITransportStream stream = await OpenAsync();
+        await stream.WriteAsync(Convert.FromHexString(bytes), endStream: true);
+        SubgroupReader reader = await AcceptAsync();
+
+        var error = await Assert.ThrowsAsync<MoqtException>(async () =>
+        {
+            while (await reader.ReadAsync())
+            {
+            }
+        });
+
+        Assert.Equal(SessionError.ProtocolViolation, error.Error);
+    }
+
+    [Fact]
+    public async Task Properties_have_a_limit()
+    {
+        var reader = new TransportReader(new TestStream(Convert.FromHexString("00ffffffffffffffffff"), atATime: 100));
+
+        var error = await Assert.ThrowsAsync<MoqtException>(async () => await new SubgroupReader(reader, Header(hasProperties: true)).ReadAsync());
+
+        Assert.Equal(SessionError.InternalError, error.Error);
+    }
+
+    [Fact]
     public async Task An_object_has_to_come_after_the_last_one()
     {
         var writer = new SubgroupWriter(await OpenAsync(), Header(hasProperties: false));
         await writer.WriteAsync(4, default);
 
         await Assert.ThrowsAsync<OverflowException>(async () => await writer.WriteAsync(4, default));
+        await writer.WriteAsync(ulong.MaxValue, default);
+        await Assert.ThrowsAsync<OverflowException>(async () => await writer.WriteAsync(0, default));
     }
 
 #if DEBUG
@@ -55,10 +129,42 @@ public class SubgroupTests
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
     }
 
+#if DEBUG
+    [Fact(Skip = "The compiler makes async methods allocate in debug builds.")]
+#else
+    [Fact]
+#endif
+    public async Task Reading_objects_allocates_nothing()
+    {
+        byte[] first = Convert.FromHexString("310705" + "00020e10" + "02aabb");
+        byte[] next = Convert.FromHexString("00020e10" + "02aabb");
+        var stream = new TestStream([.. first, .. Enumerable.Repeat(next, 1000).SelectMany(bytes => bytes)], atATime: 100);
+        var transportReader = new TransportReader(stream);
+        var reader = new SubgroupReader(
+            transportReader, await SubgroupHeader.ReadAsync(transportReader, (await transportReader.ReadNumberAsync())!.Value));
+        await reader.ReadAsync();
+        byte[] payload = new byte[2];
+        long before = GC.GetAllocatedBytesForCurrentThread();
+
+        while (await reader.ReadAsync())
+        {
+            await reader.ReadPayloadAsync(payload);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.Equal(1000ul, reader.ObjectId);
+    }
+
     private static SubgroupHeader Header(bool hasProperties) =>
         new(TrackAlias: 7, GroupId: 5, SubgroupId: 0, Priority: null, hasProperties, EndsGroup: false, StartsSubgroup: false);
 
     private Task<ITransportStream> OpenAsync() => _client.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
+
+    private async Task<SubgroupReader> AcceptAsync()
+    {
+        var reader = new TransportReader(await _server.AcceptStreamAsync(Cancel));
+        return new(reader, await SubgroupHeader.ReadAsync(reader, (await reader.ReadNumberAsync())!.Value));
+    }
 
     private async Task<byte[]> ReadToEndAsync()
     {

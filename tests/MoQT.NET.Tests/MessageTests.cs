@@ -37,6 +37,21 @@ public class MessageTests
         });
     }
 
+    // Drafts 18 and 22, section "Key-Value-Pair Structure": "The maximum length of a value is 2^16-1 bytes".
+    [Theory]
+    [InlineData(65_535, true)]
+    [InlineData(65_536, false)]
+    public void A_value_has_a_limit(int length, bool isAllowed)
+    {
+        var writer = new MessageWriter();
+        writer.WriteKey(1);
+        writer.WriteBytes(new byte[length]);
+
+        Exception? error = Record.Exception(() => new MessageReader(writer.Written).SkipProperties());
+
+        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (error as MoqtException)?.Error);
+    }
+
     // Drafts 18 and 22, section "Key-Value-Pair Structure": each type is the difference from the one before.
     [Fact]
     public void Keys_are_stored_as_differences()

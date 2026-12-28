@@ -50,11 +50,24 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
     {
         if (key % 2 == 1)
         {
-            ReadBytes();
+            if (ReadBytes().Length > ushort.MaxValue)
+            {
+                throw new MoqtException(SessionError.ProtocolViolation, "A value is longer than 2^16 - 1 bytes.");
+            }
         }
         else
         {
             ReadNumber();
+        }
+    }
+
+    /// <summary>Drafts 18 and 22, section "Track and Object Properties": keys and values up to the end.</summary>
+    public void SkipProperties()
+    {
+        _lastKey = 0;
+        while (!IsAtEnd)
+        {
+            SkipValue(ReadKey());
         }
     }
 }

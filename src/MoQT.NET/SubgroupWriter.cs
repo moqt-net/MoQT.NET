@@ -6,7 +6,7 @@ internal sealed class SubgroupWriter
     private readonly ITransportStream _stream;
     private readonly bool _hasProperties;
     private readonly MessageWriter _fields = new();
-    private ulong _nextId;
+    private ulong? _lastId;
 
     public SubgroupWriter(ITransportStream stream, SubgroupHeader header)
     {
@@ -28,8 +28,8 @@ internal sealed class SubgroupWriter
             throw new ArgumentException("This object can't have a payload or properties.");
         }
 
-        _fields.WriteNumber(checked(objectId - _nextId));
-        _nextId = objectId + 1;
+        _fields.WriteNumber(_lastId is { } last ? checked(objectId - last - 1) : objectId);
+        _lastId = objectId;
         if (_hasProperties)
         {
             _fields.WriteBytes(properties.Span);
