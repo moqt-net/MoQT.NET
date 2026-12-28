@@ -6,7 +6,7 @@ using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests.Quic;
 
-public sealed class QuicStreamTests : IAsyncLifetime
+public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
 {
     private static readonly MoqtDraft[] s_drafts = [MoqtDraft.Draft22];
 
@@ -16,14 +16,13 @@ public sealed class QuicStreamTests : IAsyncLifetime
     private QuicConnection _client = null!;
     private QuicConnection _server = null!;
 
-    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
-
     public async ValueTask InitializeAsync()
     {
         File.WriteAllText(_trustedFile, _certificate.ExportCertificatePem());
         _listener = new(new IPEndPoint(IPAddress.IPv6Any, 0), s_drafts, _certificate);
         _client = await QuicConnection.ConnectAsync("localhost", _listener.Port, s_drafts, _trustedFile, Cancel);
         _server = await _listener.AcceptAsync(Cancel);
+        (Client, Server) = (_client, _server);
     }
 
     public async ValueTask DisposeAsync()
@@ -33,20 +32,6 @@ public sealed class QuicStreamTests : IAsyncLifetime
         await _listener.DisposeAsync();
         _certificate.Dispose();
         File.Delete(_trustedFile);
-    }
-
-    // Drafts 18 and 22, section "Session initialization": control and object streams are one-way, requests two-way.
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task A_stream_reaches_the_other_side_with_its_kind(bool bidirectional)
-    {
-        QuicStream opened = await _client.OpenStreamAsync(bidirectional, Cancel);
-        await opened.WriteAsync(new byte[1], endStream: false);
-        QuicStream accepted = await _server.AcceptStreamAsync(Cancel);
-
-        Assert.Equal(bidirectional, opened.IsBidirectional);
-        Assert.Equal(bidirectional, accepted.IsBidirectional);
     }
 
     [Fact]
@@ -108,18 +93,6 @@ public sealed class QuicStreamTests : IAsyncLifetime
 
         Assert.Equal("moqt22"u8.ToArray(), await ReadToEndAsync(receiver, bufferSize: 3));
         await Assert.ThrowsAsync<QuicException>(async () => await sender.WriteAsync(new byte[1], endStream: false));
-    }
-
-    [Fact]
-    public async Task Both_sides_can_send_on_a_two_way_stream()
-    {
-        QuicStream client = await _client.OpenStreamAsync(bidirectional: true, Cancel);
-        await client.WriteAsync("ask"u8.ToArray(), endStream: true);
-        QuicStream server = await _server.AcceptStreamAsync(Cancel);
-        await server.WriteAsync("answer"u8.ToArray(), endStream: true);
-
-        Assert.Equal("ask"u8.ToArray(), await ReadToEndAsync(server, bufferSize: 16));
-        Assert.Equal("answer"u8.ToArray(), await ReadToEndAsync(client, bufferSize: 16));
     }
 
     [Fact]

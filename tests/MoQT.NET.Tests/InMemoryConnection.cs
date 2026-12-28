@@ -1,0 +1,95 @@
+using System.Buffers;
+using System.IO.Pipelines;
+using System.Threading.Channels;
+using MoQT.NET.Quic;
+
+namespace MoQT.NET.Tests;
+
+/// <summary>One side of a connection that only lives in memory.</summary>
+internal sealed class InMemoryConnection : ITransportConnection
+{
+    private readonly Channel<ITransportStream> _accepted = Channel.CreateUnbounded<ITransportStream>();
+    private readonly TaskCompletionSource<QuicException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly CancellationTokenSource _ended;
+    private InMemoryConnection _peer = null!;
+
+    private InMemoryConnection(CancellationTokenSource ended) => _ended = ended;
+
+    public Task<QuicException> Closed => _closed.Task;
+
+    public static (InMemoryConnection Client, InMemoryConnection Server) CreatePair()
+    {
+        var ended = new CancellationTokenSource();
+        var client = new InMemoryConnection(ended);
+        var server = new InMemoryConnection(ended) { _peer = client };
+        client._peer = server;
+        return (client, server);
+    }
+
+    public Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken)
+    {
+        var there = new Pipe();
+        Pipe? back = bidirectional ? new Pipe() : null;
+        return _peer._accepted.Writer.TryWrite(new InMemoryStream(there.Reader, back?.Writer, _ended.Token))
+            ? Task.FromResult<ITransportStream>(new InMemoryStream(back?.Reader, there.Writer, _ended.Token))
+            : Task.FromException<ITransportStream>(Closed.Result);
+    }
+
+    public async Task<ITransportStream> AcceptStreamAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _accepted.Reader.ReadAsync(cancellationToken);
+        }
+        catch (ChannelClosedException)
+        {
+            throw await Closed;
+        }
+    }
+
+    public Task<QuicException> CloseAsync(ulong errorCode)
+    {
+        lock (_ended)
+        {
+            if (_closed.TrySetResult(new QuicException("Closed here.") { IsLocal = true }))
+            {
+                _peer._closed.TrySetResult(new QuicException("Closed there.", errorCode));
+                _accepted.Writer.TryComplete();
+                _peer._accepted.Writer.TryComplete();
+                _ended.Cancel();
+            }
+        }
+
+        return Closed;
+    }
+}
+
+internal sealed class InMemoryStream(PipeReader? reader, PipeWriter? writer, CancellationToken ended) : ITransportStream
+{
+    public bool IsBidirectional => reader is not null && writer is not null;
+
+    public async ValueTask<int> ReadAsync(Memory<byte> buffer)
+    {
+        try
+        {
+            ReadResult result = await reader!.ReadAsync(ended);
+            ReadOnlySequence<byte> bytes = result.Buffer.Slice(0, Math.Min(result.Buffer.Length, buffer.Length));
+            bytes.CopyTo(buffer.Span);
+            reader.AdvanceTo(bytes.End);
+            return (int)bytes.Length;
+        }
+        catch (OperationCanceledException)
+        {
+            throw new QuicException("The connection ended.");
+        }
+    }
+
+    public async ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
+    {
+        await writer!.WriteAsync(bytes, CancellationToken.None);
+        if (endStream)
+        {
+            writer.Complete();
+        }
+    }
+}

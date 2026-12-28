@@ -1,0 +1,78 @@
+using MoQT.NET.Quic;
+
+namespace MoQT.NET.Tests;
+
+/// <summary>What a session relies on. Every transport has to pass these, so tests in memory say something about the others.</summary>
+public abstract class TransportTests
+{
+    private protected ITransportConnection Client { get; set; } = null!;
+
+    private protected ITransportConnection Server { get; set; } = null!;
+
+    protected static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    // Drafts 18 and 22, section "Session initialization": control and object streams are one-way, requests two-way.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Bytes_reach_the_other_side_and_then_the_end(bool bidirectional)
+    {
+        ITransportStream sender = await Client.OpenStreamAsync(bidirectional, priority: 1, Cancel);
+        await sender.WriteAsync(new byte[] { 1, 2, 3 }, endStream: true);
+
+        ITransportStream receiver = await Server.AcceptStreamAsync(Cancel);
+
+        Assert.Equal(bidirectional, sender.IsBidirectional);
+        Assert.Equal(bidirectional, receiver.IsBidirectional);
+        byte[] buffer = new byte[2];
+        Assert.Equal(2, await receiver.ReadAsync(buffer));
+        Assert.Equal([1, 2], buffer);
+        Assert.Equal(1, await receiver.ReadAsync(buffer));
+        Assert.Equal(3, buffer[0]);
+        Assert.Equal(0, await receiver.ReadAsync(buffer));
+        Assert.Equal(0, await receiver.ReadAsync(buffer));
+    }
+
+    [Fact]
+    public async Task Both_sides_can_send_on_a_two_way_stream()
+    {
+        ITransportStream client = await Client.OpenStreamAsync(bidirectional: true, priority: 1, Cancel);
+        await client.WriteAsync(new byte[] { 1 }, endStream: false);
+        ITransportStream server = await Server.AcceptStreamAsync(Cancel);
+        await server.WriteAsync(new byte[] { 2 }, endStream: false);
+
+        byte[] buffer = new byte[1];
+        Assert.Equal(1, await client.ReadAsync(buffer));
+        Assert.Equal(2, buffer[0]);
+    }
+
+    [Fact]
+    public async Task Closing_ends_everything_and_tells_each_side_who_did_it()
+    {
+        ITransportStream stream = await Client.OpenStreamAsync(bidirectional: true, priority: 1, Cancel);
+        Task<int> reading = stream.ReadAsync(new byte[1]).AsTask();
+        Task<ITransportStream> accepting = Client.AcceptStreamAsync(Cancel);
+
+        QuicException local = await Client.CloseAsync(3);
+
+        Assert.True(local.IsLocal);
+        await Assert.ThrowsAsync<QuicException>(() => reading);
+        Assert.Same(local, await Assert.ThrowsAsync<QuicException>(() => accepting));
+        QuicException remote = await Assert.ThrowsAsync<QuicException>(async () =>
+        {
+            while (true)
+            {
+                await Server.AcceptStreamAsync(Cancel);
+            }
+        });
+        Assert.Equal(3ul, remote.ErrorCode);
+        Assert.False(remote.IsLocal);
+        Assert.Same(remote, await Server.CloseAsync(4));
+        await Assert.ThrowsAsync<QuicException>(() => Server.OpenStreamAsync(bidirectional: true, priority: 1, Cancel));
+    }
+}
+
+public sealed class InMemoryTransportTests : TransportTests
+{
+    public InMemoryTransportTests() => (Client, Server) = InMemoryConnection.CreatePair();
+}

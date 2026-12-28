@@ -84,6 +84,10 @@ public class TransportReaderTests
     {
         private int _position;
 
+        public bool IsBidirectional => false;
+
+        public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream) => throw new NotSupportedException();
+
         public ValueTask<int> ReadAsync(Memory<byte> buffer)
         {
             int count = Math.Min(Math.Min(atATime, buffer.Length), bytes.Length - _position);
