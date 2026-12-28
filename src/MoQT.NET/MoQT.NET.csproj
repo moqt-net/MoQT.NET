@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="MoQT.NET.Tests" />
+    <InternalsVisibleTo Include="CheckRelays" />
   </ItemGroup>
 
 </Project>

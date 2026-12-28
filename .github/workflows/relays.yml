@@ -1,0 +1,25 @@
+name: Check relays
+
+# Started by hand, and not part of the checks, because a relay that's down must not hold up a change.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Connect to public relays
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - run: sudo apt-get update && sudo apt-get install --yes libmsquic
+      - run: dotnet build samples/CheckRelays --configuration Release
+      # Bash is named here because GitHub then also fails the step if the program fails.
+      - run: dotnet run --project samples/CheckRelays --no-build --configuration Release | sed 's/^/- /' | tee --append "$GITHUB_STEP_SUMMARY"
+        shell: bash
