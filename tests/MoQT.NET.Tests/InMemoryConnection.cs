@@ -73,10 +73,11 @@ internal sealed class InMemoryStream(PipeReader? reader, PipeWriter? writer, Can
         try
         {
             ReadResult result = await reader!.ReadAsync(ended);
-            ReadOnlySequence<byte> bytes = result.Buffer.Slice(0, Math.Min(result.Buffer.Length, buffer.Length));
+            int count = (int)Math.Min(result.Buffer.Length, buffer.Length);
+            ReadOnlySequence<byte> bytes = result.Buffer.Slice(0, count);
             bytes.CopyTo(buffer.Span);
-            reader.AdvanceTo(bytes.End);
-            return (int)bytes.Length;
+            reader.AdvanceTo(bytes.End); // From here on, the pipe can use them again.
+            return count;
         }
         catch (OperationCanceledException)
         {
