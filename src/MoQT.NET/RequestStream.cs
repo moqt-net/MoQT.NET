@@ -6,8 +6,12 @@ namespace MoQT.NET;
 internal sealed class RequestStream(ITransportStream stream, TransportReader? reader = null)
 {
     public const ulong Cancelled = 0x1; // Section "Stream Reset Error Codes"
+    public const ushort Priority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
 
     private readonly TransportReader _reader = reader ?? new(stream);
+
+    /// <summary>Completes when the other side cancels the request by no longer reading, or when the request is over.</summary>
+    public Task Ended => stream.WritingEnded;
 
     /// <summary>Takes the messages that <see cref="SendAsync"/> sends.</summary>
     public MessageWriter Writer { get; } = new();
