@@ -1,0 +1,89 @@
+namespace MoQT.NET.Tests;
+
+// Drafts 18 and 22, section "Message Parameters", and in draft 22 "Control Message Parameters".
+public class MessageParametersTests
+{
+    [Fact]
+    public void Parameters_are_written_in_order_of_their_type_after_their_number()
+    {
+        var parameters = new MessageParameters
+        {
+            SubscriberPriority = 200,
+            Forward = false,
+            ObjectDeliveryTimeout = 300,
+            GroupOrder = GroupOrder.Descending,
+            Filter = new(LocationFilterType.NextObject),
+        };
+
+        Assert.Equal("05" + "02812c" + "0e00" + "10c8" + "0105" + "0102", Write(parameters, MoqtDraft.Draft22));
+        Assert.Equal("05" + "02812c" + "0e00" + "10c8" + "010102" + "0102", Write(parameters, MoqtDraft.Draft18));
+        MessageParameters read = Read("05" + "02812c" + "0e00" + "10c8" + "0105" + "0102");
+        Assert.Equal(200, read.SubscriberPriority!.Value);
+        Assert.False(read.Forward);
+        Assert.Equal(300ul, read.ObjectDeliveryTimeout);
+        Assert.Equal(GroupOrder.Descending, read.GroupOrder);
+        Assert.Equal(LocationFilterType.NextObject, read.Filter!.Value.Type);
+        Assert.Null(read.Expires);
+    }
+
+    [Fact]
+    public void The_answer_to_a_subscribe_has_an_expiry_and_the_largest_object()
+    {
+        var parameters = new MessageParameters { LargestObject = new(300, 4), Expires = 5 };
+
+        Assert.Equal("02" + "0805" + "01812c04", Write(parameters, MoqtDraft.Draft22));
+        MessageParameters read = Read("02" + "0805" + "01812c04", scope: ParameterScope.SubscribeOk);
+        Assert.Equal(new Location(300, 4), read.LargestObject);
+        Assert.Equal(5ul, read.Expires);
+    }
+
+    // Sections "Authorization Token Compression" and "Range Filters": tokens and range filters "MAY" be there more than once.
+    [Theory]
+    [InlineData("03" + "03020300" + "0001ff" + "0101")]
+    [InlineData("05" + "2503000005" + "0003010709" + "0103000005" + "0103000005" + "010400020105")]
+    public void Tokens_and_range_filters_can_be_there_twice(string bytes) =>
+        Assert.Equal(bytes, Write(Read(bytes), MoqtDraft.Draft22));
+
+    [Theory]
+    [InlineData("01" + "0100")] // An unknown type.
+    [InlineData("02" + "0201" + "0001")] // Twice the same type.
+    [InlineData("01" + "0801")] // EXPIRES can't be in SUBSCRIBE.
+    [InlineData("01" + "1002")] // FORWARD is 0 or 1.
+    [InlineData("01" + "2200")] // GROUP_ORDER is 1 or 2.
+    [InlineData("01" + "2203")]
+    [InlineData("01" + "3502")] // INCLUDE_PROPERTIES is 0 or 1.
+    [InlineData("02" + "0201")] // One less than it says.
+    [InlineData("01" + "20")] // No value.
+    [InlineData("02" + "0201" + "ffffffffffffffffff" + "00")] // A type over 2^64 - 1.
+    public void Breaking_a_rule_is_a_protocol_violation(string bytes) =>
+        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<MoqtException>(() => Read(bytes)).Error);
+
+    // Draft 18 has fewer parameters, and puts others in the answer to a PUBLISH.
+    [Theory]
+    [InlineData("01" + "3501", nameof(ParameterScope.Subscribe), false, true)]
+    [InlineData("01" + "2001", nameof(ParameterScope.PublishOk), true, false)]
+    [InlineData("01" + "2001", nameof(ParameterScope.Publish), false, true)]
+    [InlineData("01" + "0901" + "02", nameof(ParameterScope.Publish), true, true)]
+    public void Each_draft_says_which_messages_a_parameter_can_be_in(string bytes, string scope, bool in18, bool in22)
+    {
+        Assert.Equal(in18, Record.Exception(() => Read(bytes, MoqtDraft.Draft18, Enum.Parse<ParameterScope>(scope))) is null);
+        Assert.Equal(in22, Record.Exception(() => Read(bytes, MoqtDraft.Draft22, Enum.Parse<ParameterScope>(scope))) is null);
+    }
+
+    private static string Write(MessageParameters parameters, MoqtDraft draft)
+    {
+        var writer = new MessageWriter();
+        writer.Begin(0);
+        parameters.Write(writer, draft);
+        return Convert.ToHexStringLower(writer.Written[3..]);
+    }
+
+    private static MessageParameters Read(
+        string bytes, MoqtDraft? draft = null, ParameterScope scope = ParameterScope.Subscribe)
+    {
+        var reader = new MessageReader(Convert.FromHexString(bytes));
+        var parameters = MessageParameters.Read(ref reader, draft ?? MoqtDraft.Draft22, scope);
+        Assert.True(reader.IsAtEnd);
+        return parameters;
+    }
+}
