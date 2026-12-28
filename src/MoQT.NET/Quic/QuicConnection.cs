@@ -86,14 +86,18 @@ internal sealed class QuicConnection : IAsyncDisposable
     }
 
     /// <summary>Opens a stream, waiting for as long as the other side has too many open already.</summary>
-    public async Task<QuicStream> OpenStreamAsync(bool bidirectional, CancellationToken cancellationToken)
+    /// <param name="bidirectional">Whether the other side can send on it too.</param>
+    /// <param name="cancellationToken">Gives up on opening the stream.</param>
+    /// <param name="priority">Streams with a higher priority send first.</param>
+    public async Task<QuicStream> OpenStreamAsync(
+        bool bidirectional, CancellationToken cancellationToken, ushort priority = QuicStream.DefaultPriority)
     {
         QuicStream? stream = null;
         try
         {
             lock (_handleLock)
             {
-                stream = QuicStream.Open(_handle, bidirectional);
+                stream = QuicStream.Open(_handle, bidirectional, priority);
             }
 
             await stream.Started.WaitAsync(cancellationToken).ConfigureAwait(false);
