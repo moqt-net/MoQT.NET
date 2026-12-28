@@ -50,7 +50,7 @@ public class PublicationTests
         MoqtSession session = await StartAsync();
         ITransportStream stream = await OpenAsync("030007" + "00" + Track + "00");
 
-        await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).RejectAsync(new(RequestError.DoesNotExist, RetryInterval: 0, "no"));
+        await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).RejectAsync(new(RequestError.DoesNotExist, "no"));
 
         Assert.Equal("050005" + "1000" + "026e6f", await ReadAsync(stream, count: 8));
         Assert.Equal("", await ReadAsync(stream, count: 1));
@@ -139,7 +139,7 @@ public class PublicationTests
         switch (end)
         {
             case "reject":
-                await asked!.RejectAsync(new(RequestError.DoesNotExist, RetryInterval: 0, "no"));
+                await asked!.RejectAsync(new(RequestError.DoesNotExist, "no"));
                 break;
             case "cancel":
                 stream.StopReading((ulong)StreamError.Cancelled);
@@ -598,6 +598,62 @@ public class PublicationTests
         await Assert.ThrowsAsync<QuicException>(() => ReadAsync(fill, count: 1));
         Assert.Equal([0x05, 0x02], _server.LastOpened!.LastWrite);
         Assert.False(publication.Over.IsCancellationRequested);
+    }
+
+    // A subscriber that leaves no room for streams could ask for any number of fills.
+    [Fact]
+    public async Task Refused_fills_dont_pile_up()
+    {
+        int count = 0;
+        var room = new SemaphoreSlim(0);
+        var connection = new FakeConnection(async () =>
+        {
+            Interlocked.Increment(ref count);
+            await room.WaitAsync(Cancel);
+            return await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
+        });
+        ITransportStream request = await OpenAsync("");
+        var publication = new Publication(connection, new(await _server.AcceptStreamAsync(Cancel)), trackAlias: 1, new(), largest: new(4, 2), properties: []);
+        _ = publication.RunAsync(checkRequestId: _ => { });
+
+        for (int i = 0; i < 5; i++)
+        {
+            await SendAsync(request, "020004" + "02" + "01" + "2300");
+        }
+
+        await Task.Delay(100, Cancel);
+        Assert.Equal(1, count);
+        room.Release(5);
+        for (int i = 0; i < 5; i++)
+        {
+            await _client.AcceptStreamAsync(Cancel).WaitAsync(TimeSpan.FromSeconds(4), Cancel);
+        }
+    }
+
+    // Section "Subscription Amplification": a publisher "MAY reject excessive subscriptions with REQUEST_ERROR using the EXCESSIVE_LOAD error code", 0x9.
+    [Fact]
+    public async Task Only_so_many_requests_can_wait()
+    {
+        MoqtSession session = await StartAsync();
+        for (ulong i = 0; i < 1000; i++)
+        {
+            await AskAsync(i);
+        }
+
+        await Task.Delay(200, Cancel); // Streams can overtake each other.
+        Assert.Equal("09" + "83e9", (await ReadAsync(await AskAsync(1000), count: 100))[6..12]); // It can try again after a second.
+        await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        await AskAsync(1001);
+        Assert.Equal(1000, await session.ReadRequestsAsync(Cancel).Take(1000).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+
+        async Task<ITransportStream> AskAsync(ulong i)
+        {
+            ITransportStream stream = await OpenAsync("");
+            var writer = new MessageWriter();
+            new SubscribeMessage(RequestId: 2 * i, s_track, new()).Write(writer, MoqtDraft.Draft22);
+            await writer.SendAsync(stream);
+            return stream;
+        }
     }
 
     // Section "PUBLISH_DONE": the number of streams has to be right, also when one opens while the subscription ends.

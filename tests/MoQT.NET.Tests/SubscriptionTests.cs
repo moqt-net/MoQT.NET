@@ -92,7 +92,7 @@ public class SubscriptionTests
 
         await Assert.ThrowsAsync<NotSupportedException>(() => request.SendAsync(
             writer => new SubscribeOkMessage(7, new() { SubscriberPriority = 5 }, []).Write(writer, MoqtDraft.Draft22), endStream: true));
-        await request.SendAsync(new RequestErrorMessage(RequestError.DoesNotExist, RetryInterval: 0, "no").Write, endStream: true);
+        await request.SendAsync(new RequestErrorMessage(RequestError.DoesNotExist, "no").Write, endStream: true);
 
         Assert.Equal(0, await ReadAsync(await AcceptRequestAsync("050005" + "1000" + "026e6f")));
     }
@@ -128,7 +128,7 @@ public class SubscriptionTests
         ITransportStream request = await OfferAsync("01" + Track + "07" + "00");
         ITransportStream early = await OpenAsync(Subgroup);
 
-        await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).RejectAsync(new(RequestError.Uninterested, RetryInterval: 0, "no"));
+        await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).RejectAsync(new(RequestError.Uninterested, "no"));
 
         Assert.Equal("050005" + "2000" + "026e6f", await ReadHexAsync(request));
         Assert.Equal(0, await ReadAsync(request));
@@ -326,6 +326,72 @@ public class SubscriptionTests
 
         await Assert.ThrowsAsync<QuicException>(async () => await subgroup.ReadAsync());
         Assert.Equal(0, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel));
+    }
+
+    // Drafts 18 and 22, section "Resource Exhaustion": "The publisher and subscriber MUST cancel a stream [...] after reaching a resource limit."
+    // Over QUIC, the other side can't have 1000 streams open at once, but those that it has reset can still wait here.
+    [Theory]
+    [InlineData("30" + "07" + "03" + "00" + "01aa")] // For the application to read them.
+    [InlineData("30" + "08" + "03" + "00" + "01aa")] // For an answer that names their alias.
+    public async Task Only_so_many_streams_can_wait(string subgroup)
+    {
+        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync();
+        ITransportStream first = await OpenAsync(subgroup);
+        for (int i = 1; i < 1000; i++)
+        {
+            await OpenAsync(subgroup);
+        }
+
+        await Task.Delay(200, Cancel); // Streams can overtake each other.
+        ITransportStream last = await OpenAsync(subgroup);
+
+        await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(last).WaitAsync(TimeSpan.FromSeconds(3), Cancel));
+        await SendAsync(first, "00" + "01bb");
+        Assert.False(session.Closed.IsCompleted);
+        Assert.False(subscription.Done.IsCompleted);
+    }
+
+    // The section "Subscription Amplification" has EXCESSIVE_LOAD for this, which is 0x9.
+    [Fact]
+    public async Task Only_so_many_offers_can_wait()
+    {
+        MoqtSession session = await StartAsync();
+        session.ReorderingLimit = TimeSpan.Zero;
+        for (ulong i = 0; i < 1000; i++)
+        {
+            await OfferNextAsync(i);
+        }
+
+        await Task.Delay(200, Cancel); // Streams can overtake each other.
+        ITransportStream request = await OfferNextAsync(1000);
+
+        Assert.StartsWith("09" + "83e9", (await ReadHexAsync(request))[6..]);
+        await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).RejectAsync(new(RequestError.Uninterested, ""));
+        await Task.Delay(200, Cancel); // Now one is over, so there is room for another.
+        await OfferNextAsync(1001);
+        Assert.Equal(1000, await session.ReadOffersAsync(Cancel).Take(1000).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+
+        async Task<ITransportStream> OfferNextAsync(ulong i)
+        {
+            ITransportStream stream = await _server.OpenStreamAsync(bidirectional: true, priority: 0, Cancel);
+            var writer = new MessageWriter();
+            new PublishMessage(RequestId: 1 + (2 * i), s_track, TrackAlias: i, new(), Properties: []).Write(writer, MoqtDraft.Draft22);
+            await writer.SendAsync(stream, endStream: true);
+            return stream;
+        }
+    }
+
+    // Section "PUBLISH_DONE": "The subscriber MAY dispense with a timer if it unsubscribed".
+    [Fact]
+    public async Task A_cancelled_subscription_is_soon_forgotten()
+    {
+        var request = new RequestStream(await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel));
+        byte[] tenSeconds = [0x02, 0xa7, 0x10];
+        var subscription = new Subscription(request, s_track, new(TrackAlias: 7, new(), tenSeconds), MoqtDraft.Draft22, () => 0, new());
+
+        subscription.Cancel();
+
+        await subscription.RunAsync(TimeSpan.Zero, checkRequestId: null).WaitAsync(TimeSpan.FromSeconds(2), Cancel);
     }
 
     // A live track can have a stream for each group, for as long as the subscription lasts.

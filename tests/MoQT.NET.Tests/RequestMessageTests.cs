@@ -59,11 +59,33 @@ public class RequestMessageTests
     [Fact]
     public void Request_error()
     {
-        var message = new RequestErrorMessage(RequestError.DoesNotExist, RetryInterval: 0, Reason: "no");
+        var message = new RequestErrorMessage(RequestError.DoesNotExist, Reason: "no");
 
         Assert.Equal("050005" + "1000" + "026e6f", Write((writer, _) => message.Write(writer)));
         Assert.Equal(message, RequestErrorMessage.Read(Bytes("1000" + "026e6f"), isServer: true));
     }
+
+    // Section "REQUEST_ERROR": the interval is in milliseconds, "plus one. If the value is 0, the request SHOULD NOT be retried."
+    [Theory]
+    [InlineData("00", null)]
+    [InlineData("01", 0L)]
+    [InlineData("83e9", 1000L)]
+    public void Request_error_says_when_to_try_again(string interval, long? milliseconds)
+    {
+        var message = new RequestErrorMessage(RequestError.ExcessiveLoad, "", milliseconds is { } time ? TimeSpan.FromMilliseconds(time) : null);
+        string body = "09" + interval + "00";
+
+        Assert.Equal($"05{body.Length / 2:x4}{body}", Write((writer, _) => message.Write(writer)));
+        Assert.Equal(message, RequestErrorMessage.Read(Bytes(body), isServer: true));
+    }
+
+    // More than 29,000 years, which is all that a TimeSpan can hold, is a valid interval too.
+    [Fact]
+    public void Request_error_can_have_any_interval() =>
+        Assert.InRange(
+            RequestErrorMessage.Read(Bytes("09" + "ffffffffffffffffff" + "00"), isServer: true).RetryInterval!.Value,
+            TimeSpan.FromDays(10_000_000),
+            TimeSpan.MaxValue);
 
     // Section "GOAWAY": "The maximum length of the New Session URI is 8,192 bytes."
     [Theory]
@@ -84,7 +106,7 @@ public class RequestMessageTests
     [Fact]
     public void Request_error_with_a_redirect()
     {
-        var message = new RequestErrorMessage(RequestError.Redirect, RetryInterval: 1, Reason: "", new Redirect("moqt://a", s_track));
+        var message = new RequestErrorMessage(RequestError.Redirect, Reason: "", RetryInterval: TimeSpan.Zero, new Redirect("moqt://a", s_track));
         const string Body = "3401" + "00" + "086d6f71743a2f2f61" + Track;
 
         Assert.Equal("050013" + Body, Write((writer, _) => message.Write(writer)));
@@ -163,7 +185,7 @@ public class RequestMessageTests
 
         RequestException error = Assert.Throws<RequestException>(message.Parameters.ThrowIfUnsupported);
 
-        Assert.Equal((RequestError.InvalidFilter, 0ul), (error.Error.ErrorCode, error.Error.RetryInterval));
+        Assert.Equal((RequestError.InvalidFilter, null), (error.Error.ErrorCode, error.Error.RetryInterval));
     }
 
     private static byte[] Bytes(string hex) => Convert.FromHexString(hex);
