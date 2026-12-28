@@ -33,6 +33,9 @@ internal abstract class MoqtDraft
 
     public abstract LocationFilter ReadFilter(ref MessageReader reader);
 
+    /// <summary>The types of the parameters that a message can have.</summary>
+    public abstract ReadOnlySpan<byte> ParametersOf(ParameterScope scope);
+
     public override string ToString() => $"Draft{Number}";
 
     protected static MoqtException UnknownFilter(ulong type) => new(SessionError.ProtocolViolation, $"A filter has the unknown type {type}.");

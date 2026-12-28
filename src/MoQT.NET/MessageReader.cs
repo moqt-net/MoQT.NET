@@ -19,6 +19,19 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         return value;
     }
 
+    /// <summary>Reads a single byte, which has to be in this range.</summary>
+    public byte ReadByte(byte min, byte max)
+    {
+        if (_rest.IsEmpty || _rest[0] < min || _rest[0] > max)
+        {
+            throw new MoqtException(SessionError.ProtocolViolation, $"A field isn't from {min} to {max}.");
+        }
+
+        byte value = _rest[0];
+        _rest = _rest[1..];
+        return value;
+    }
+
     /// <summary>Reads a length and that many bytes, without copying them.</summary>
     public ReadOnlySpan<byte> ReadBytes()
     {

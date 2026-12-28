@@ -31,4 +31,14 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
         };
         return value.IsAtEnd ? filter : throw new MoqtException(SessionError.ProtocolViolation, "A filter is longer than its fields.");
     }
+
+    // Section "Message Parameters": each parameter names the messages it can be in.
+    public override ReadOnlySpan<byte> ParametersOf(ParameterScope scope) => scope switch
+    {
+        ParameterScope.Subscribe => [0x02, 0x03, 0x04, 0x06, 0x10, 0x20, 0x21, 0x22, 0x32],
+        ParameterScope.SubscribeOk => [0x08, 0x09],
+        ParameterScope.Publish => [0x03, 0x08, 0x09, 0x10],
+        ParameterScope.PublishOk => [0x02, 0x06, 0x08, 0x10, 0x20, 0x21, 0x22, 0x32],
+        _ => throw new ArgumentOutOfRangeException(nameof(scope)),
+    };
 }
