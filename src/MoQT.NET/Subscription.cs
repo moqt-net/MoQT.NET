@@ -216,7 +216,7 @@ internal sealed class Subscription(
         }
         catch (RequestException e)
         {
-            await request.SendAsync(e.Error.Write).ConfigureAwait(false);
+            await request.SendAsync(e.Answer.Write).ConfigureAwait(false);
         }
     }
 

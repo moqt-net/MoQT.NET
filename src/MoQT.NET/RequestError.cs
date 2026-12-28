@@ -1,16 +1,41 @@
 namespace MoQT.NET;
 
-/// <summary>Draft 18, section "REQUEST_ERROR", and draft 22, section "Request Error Codes": the ones that this library uses.</summary>
-internal enum RequestError : ulong
+/// <summary>Why a request failed. Drafts 18 and 22 name more of them in the section "Request Error Codes".</summary>
+public enum RequestError : ulong
 {
+    /// <summary>Something went wrong that has no code of its own.</summary>
     InternalError = 0x0,
+
+    /// <summary>Whoever asked isn't allowed to have the track.</summary>
+    Unauthorized = 0x1,
+
+    /// <summary>It took too long to get the track from somewhere else.</summary>
+    Timeout = 0x2,
+
+    /// <summary>The other side doesn't know this kind of request.</summary>
     NotSupported = 0x3,
+
+    /// <summary>The session is about to end, so ask in a new one.</summary>
     GoingAway = 0x6,
+
+    /// <summary>The other side has too much to do.</summary>
     ExcessiveLoad = 0x9,
+
+    /// <summary>There is no such track.</summary>
     DoesNotExist = 0x10,
+
+    /// <summary>The track has a subscription already. Only draft 18 has this code.</summary>
     DuplicateSubscription = 0x19,
+
+    /// <summary>The other side doesn't want the track that it was offered.</summary>
     Uninterested = 0x20,
+
+    /// <summary>The track has a property that the other side would have to know, but doesn't.</summary>
     UnsupportedExtension = 0x33,
+
+    /// <summary>The track is somewhere else.</summary>
     Redirect = 0x34,
+
+    /// <summary>The request asks for a part of the track in a way that the other side can't use. Only draft 22 has this code.</summary>
     InvalidFilter = 0x36,
 }

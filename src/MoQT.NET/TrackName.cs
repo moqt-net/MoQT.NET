@@ -6,7 +6,7 @@ namespace MoQT.NET;
 /// Drafts 18 and 22, section "Track Naming": a namespace of up to 32 fields, and the track's name in it. All of them can hold any bytes.
 /// They're kept as the text that the drafts recommend for logs, like "live-room1--audio". Each name has only one such text.
 /// </summary>
-internal readonly record struct TrackName
+public sealed record TrackName
 {
     private const int MaxFields = 32;
     private const int MaxLength = 4096;
@@ -30,13 +30,28 @@ internal readonly record struct TrackName
         _text = $"{string.Join('-', fields.Select(ToText))}--{ToText(name)}";
     }
 
+    /// <summary>The fields of the namespace. Bytes that aren't UTF-8 come out as the character for unknown ones.</summary>
+    public IReadOnlyList<string> Namespace => Array.ConvertAll(Fields, FromText);
+
+    /// <summary>The track's name in the namespace.</summary>
+    public string Name => FromText(LastPart);
+
+    private int End => _text.LastIndexOf("--", StringComparison.Ordinal);
+
+    private string[] Fields => _text[..End].Split('-', StringSplitOptions.RemoveEmptyEntries);
+
+    private string LastPart => _text[(End + 2)..];
+
+    /// <summary>The name as text, in which a byte that isn't a letter, a digit or _ is a dot and two hex digits.</summary>
+    public override string ToString() => _text;
+
     /// <summary>
     /// Section "Session-Level Tracks and Namespaces": the first field is ".session", which applications can't use.
     /// What comes next in the message has to be a track or a namespace.
     /// </summary>
-    public static bool IsSessionLevel(MessageReader reader) => reader.ReadNumber() > 0 && reader.ReadBytes().SequenceEqual(".session"u8);
+    internal static bool IsSessionLevel(MessageReader reader) => reader.ReadNumber() > 0 && reader.ReadBytes().SequenceEqual(".session"u8);
 
-    public static TrackName Read(ref MessageReader reader)
+    internal static TrackName Read(ref MessageReader reader)
     {
         try
         {
@@ -55,22 +70,21 @@ internal readonly record struct TrackName
         }
     }
 
-    public void Write(MessageWriter writer)
+    internal void Write(MessageWriter writer)
     {
-        int end = _text.LastIndexOf("--", StringComparison.Ordinal);
-        string[] fields = _text[..end].Split('-', StringSplitOptions.RemoveEmptyEntries);
+        string[] fields = Fields;
         writer.WriteNumber((ulong)fields.Length);
-        foreach (string field in fields.Append(_text[(end + 2)..]))
+        foreach (string field in fields.Append(LastPart))
         {
             writer.WriteBytes(ToBytes(field));
         }
     }
 
-    public override string ToString() => _text;
-
     /// <summary>Section "Representing Namespace and Track Names": letters, digits and _ stay, and other bytes become a dot and two hex digits.</summary>
     private static string ToText(byte[] bytes) =>
         string.Concat(bytes.Select(b => char.IsAsciiLetterOrDigit((char)b) || b == '_' ? $"{(char)b}" : $".{b:x2}"));
+
+    private static string FromText(string text) => Encoding.UTF8.GetString(ToBytes(text));
 
     private static byte[] ToBytes(string text)
     {
