@@ -24,6 +24,7 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
 {
     public const ulong Cancelled = 0x1; // Section "Stream Reset Error Codes"
     public const ulong InternalError = 0x0;
+    public const ulong DeliveryTimeout = 0x2;
     public const ushort Priority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
 
     private readonly MessageWriter _writer = new();
