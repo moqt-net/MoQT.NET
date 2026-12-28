@@ -277,6 +277,17 @@ public class PublicationTests
         await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1));
     }
 
+    [Fact]
+    public async Task Both_sides_of_this_library_agree_on_a_change()
+    {
+        (Publication publication, Subscription subscription) = await SubscribeAsync(new());
+
+        await subscription.UpdateAsync(new() { Forward = false });
+        Assert.False(publication.Includes(new(5, 1)));
+        Assert.Equal(new Location(5, 1), (await subscription.UpdateAsync(new() { Forward = true })).LargestObject);
+        Assert.True(publication.Includes(new(5, 2)));
+    }
+
     // Section "LARGEST OBJECT Parameter": the largest that was published, whether or not this subscriber took it.
     [Fact]
     public async Task Objects_of_a_stopped_stream_still_count_as_the_largest()

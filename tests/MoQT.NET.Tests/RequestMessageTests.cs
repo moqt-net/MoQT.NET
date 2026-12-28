@@ -62,7 +62,7 @@ public class RequestMessageTests
         var message = new RequestErrorMessage(RequestError.DoesNotExist, RetryInterval: 0, Reason: "no");
 
         Assert.Equal("050005" + "1000" + "026e6f", Write((writer, _) => message.Write(writer)));
-        Assert.Equal(message, RequestErrorMessage.Read(Bytes("1000" + "026e6f")));
+        Assert.Equal(message, RequestErrorMessage.Read(Bytes("1000" + "026e6f"), isServer: true));
     }
 
     // Section "GOAWAY": "The maximum length of the New Session URI is 8,192 bytes."
@@ -88,7 +88,9 @@ public class RequestMessageTests
         const string Body = "3401" + "00" + "086d6f71743a2f2f61" + Track;
 
         Assert.Equal("050013" + Body, Write((writer, _) => message.Write(writer)));
-        Assert.Equal(message, RequestErrorMessage.Read(Bytes(Body)));
+        Assert.Equal(message, RequestErrorMessage.Read(Bytes(Body), isServer: false));
+        MoqtException violation = Assert.Throws<MoqtException>(() => RequestErrorMessage.Read(Bytes(Body), isServer: true));
+        Assert.Equal(SessionError.ProtocolViolation, violation.Error); // Only a client can be sent to another URI.
     }
 
     [Fact]
@@ -121,7 +123,7 @@ public class RequestMessageTests
             "subscribe ok" => SubscribeOkMessage.Read(Bytes(body), MoqtDraft.Draft22),
             "publish" => PublishMessage.Read(Bytes(body), MoqtDraft.Draft22),
             "publish ok" => RequestOkMessage.Read(Bytes(body), MoqtDraft.Draft22, ParameterScope.PublishOk),
-            "error" => RequestErrorMessage.Read(Bytes(body)),
+            "error" => RequestErrorMessage.Read(Bytes(body), isServer: false),
             _ => PublishDoneMessage.Read(Bytes(body)),
         };
     }

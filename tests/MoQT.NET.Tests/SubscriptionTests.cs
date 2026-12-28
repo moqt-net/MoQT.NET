@@ -302,6 +302,79 @@ public class SubscriptionTests
         Assert.Equal(2ul, (await subscription.Done.WaitAsync(Cancel))?.StatusCode);
     }
 
+    // Section "Pausing Subscriptions": with FORWARD, which is 0x10. Each REQUEST_UPDATE has a request ID of its own.
+    [Fact]
+    public async Task A_subscription_can_be_paused_and_resumed()
+    {
+        (_, Subscription subscription, ITransportStream request) = await SubscribeAsync();
+
+        Task<MessageParameters> pausing = subscription.UpdateAsync(new() { Forward = false });
+        Assert.Equal("020004" + "02" + "01" + "1000", await ReadHexAsync(request));
+        Task<MessageParameters> resuming = subscription.UpdateAsync(new() { Forward = true });
+        await Task.Delay(20, Cancel);
+        Assert.False(pausing.IsCompleted);
+
+        // Section "MAX_REQUEST_UPDATES": a publisher can allow as few as one at a time.
+        await SendAsync(request, "070004" + "01" + "09" + "0402");
+        Assert.Equal(new Location(4, 2), (await pausing).LargestObject);
+        Assert.Equal("020004" + "04" + "01" + "1001", await ReadHexAsync(request));
+        await SendAsync(request, "070001" + "00");
+        Assert.Null((await resuming).LargestObject);
+        Assert.False(subscription.Done.IsCompleted);
+    }
+
+    // Section "REQUEST_UPDATE": "The sender of a request (SUBSCRIBE, PUBLISH, ...)" can change it, and gets exactly one answer.
+    // That can cross with a change from the subscriber.
+    [Theory]
+    [InlineData(22)]
+    [InlineData(18)]
+    public async Task A_publisher_can_change_its_offer(int draft)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        MoqtSession session = await StartAsync();
+        ITransportStream request = await OfferAsync("01" + Track + "07" + "00");
+        Subscription subscription = await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new());
+        await ReadHexAsync(request);
+
+        Task<MessageParameters> pausing = subscription.UpdateAsync(new() { Forward = false });
+        Assert.Equal("020004" + "00" + "01" + "1000", await ReadHexAsync(request));
+        await SendAsync(request, "020007" + "03" + "01" + "0303" + "0301aa"); // With a new AUTHORIZATION_TOKEN.
+        Assert.Equal("070001" + "00", await ReadHexAsync(request));
+        Assert.False(pausing.IsCompleted);
+        await SendAsync(request, "070001" + "00" + "020002" + "05" + "00");
+        await pausing;
+        Assert.Equal("070001" + "00", await ReadHexAsync(request));
+
+        if (draft == 22)
+        {
+            await SendAsync(request, "020007" + "07" + "01" + "2503000005"); // Section "Range Filters": "from the subscriber only". INVALID_FILTER is 0x36.
+            Assert.Equal("36", (await ReadHexAsync(request))[6..8]);
+        }
+
+        await SendAsync(request, "020002" + "05" + "00"); // Section "Request ID": INVALID_REQUEST_ID is 0x4.
+        Assert.Equal(0x4ul, (ulong)Assert.IsType<MoqtException>(await session.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).Error);
+    }
+
+    // Section "Updating Subscriptions": if it fails, "the publisher MUST also terminate the subscription", with UPDATE_FAILED, which is 0x8.
+    [Theory]
+    [InlineData("050005" + "3600" + "026e6f" + "0b0003" + "080000", RequestError.InvalidFilter)]
+    [InlineData("0b0003" + "020000", RequestError.InternalError)]
+    [InlineData("", RequestError.InternalError)]
+    public async Task A_change_can_fail(string answer, object error)
+    {
+        (MoqtSession session, Subscription subscription, ITransportStream request) = await SubscribeAsync();
+        Task<MessageParameters>[] changes = [subscription.UpdateAsync(new()), subscription.UpdateAsync(new())];
+        await ReadHexAsync(request);
+
+        await SendAsync(request, answer, endStream: true);
+
+        Assert.Equal(error, (await Assert.ThrowsAsync<RequestException>(() => changes[0])).Error.ErrorCode);
+        await Assert.ThrowsAsync<RequestException>(() => changes[1].WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        await subscription.Done;
+        await Assert.ThrowsAsync<RequestException>(() => subscription.UpdateAsync(new()));
+        Assert.False(session.Closed.IsCompleted);
+    }
+
     // Section "Redirect Structure": "If a server receives a Redirect with a non-zero Connect URI Length it MUST close the session".
     [Theory]
     [InlineData(false, "05000a" + "340000" + "0161" + "0101610162", false)]
@@ -322,6 +395,9 @@ public class SubscriptionTests
     [InlineData("", "040001" + "07")] // An answer that stops too early.
     [InlineData(SubscribeOk, SubscribeOk)] // A second answer.
     [InlineData(SubscribeOk, "0b0001" + "02")]
+    [InlineData(SubscribeOk, "020002" + "01" + "00")] // Only the subscriber can change what it asked for.
+    [InlineData(SubscribeOk, "070001" + "00")] // An answer to nothing.
+    [InlineData(SubscribeOk, "050003" + "000000")]
     [InlineData(SubscribeOk, "100002" + "0000" + "100002" + "0000")] // Section "GOAWAY": more than one.
     public async Task Breaking_a_rule_closes_the_session(string before, string bytes)
     {
@@ -400,7 +476,7 @@ public class SubscriptionTests
     public async Task One_stream_giving_up_leaves_the_others_waiting()
     {
         var subscriptions = new SubscriptionTable();
-        var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []));
+        var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []), MoqtDraft.Draft22, () => 0);
         Task<Subscription?> first = subscriptions.FindAsync(7, TimeSpan.FromSeconds(0.05));
         Task<Subscription?> second = subscriptions.FindAsync(7, TimeSpan.FromSeconds(5));
 
