@@ -185,6 +185,8 @@ internal sealed class MoqtSession
         // Section "Scheduling Algorithm": control streams go before all others.
         ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: false, priority: ushort.MaxValue, CancellationToken.None).ConfigureAwait(false);
         await setup.SendAsync(stream).ConfigureAwait(false);
+        await stream.WritingEnded.ConfigureAwait(false);
+        throw new MoqtException(SessionError.ProtocolViolation, "The other side stopped reading the control stream.");
     }
 
     private async Task AcceptStreamsAsync()
@@ -238,7 +240,7 @@ internal sealed class MoqtSession
     {
         SubgroupHeader header = await SubgroupHeader.ReadAsync(reader, type).ConfigureAwait(false);
         Subscription? subscription = await _subscriptions.FindAsync(header.TrackAlias, ReorderingLimit).ConfigureAwait(false);
-        if (subscription?.TryAdd(new SubgroupReader(reader, header, error => StopAsync(subscription, error))) != true)
+        if (subscription?.TryAdd(new SubgroupReader(reader, header, error => StopAsync(subscription, error), subscription.Dropped)) != true)
         {
             reader.Cancel();
         }
