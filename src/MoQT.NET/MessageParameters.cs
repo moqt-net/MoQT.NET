@@ -105,11 +105,17 @@ internal sealed class MessageParameters
     }
 
     /// <summary>Writes how many parameters there are, then each of them.</summary>
-    public void Write(MessageWriter writer, MoqtDraft draft)
+    public void Write(MessageWriter writer, MoqtDraft draft, ParameterScope scope)
     {
+        ReadOnlySpan<byte> allowed = draft.ParametersOf(scope);
         writer.WriteNumber((ulong)_values.Count);
         foreach ((ParameterType type, object value) in _values)
         {
+            if (!allowed.Contains((byte)type))
+            {
+                throw new NotSupportedException($"{draft} has no {type} in {scope}.");
+            }
+
             writer.WriteKey((ulong)type);
             switch (value)
             {

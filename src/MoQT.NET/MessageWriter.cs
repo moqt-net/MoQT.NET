@@ -56,6 +56,11 @@ internal sealed class MessageWriter
     public void WriteBytes(ReadOnlySpan<byte> bytes)
     {
         WriteNumber((ulong)bytes.Length);
+        WriteRaw(bytes);
+    }
+
+    public void WriteRaw(ReadOnlySpan<byte> bytes)
+    {
         bytes.CopyTo(Reserve(bytes.Length));
         _length += bytes.Length;
     }

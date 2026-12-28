@@ -31,7 +31,7 @@ public class MessageParametersTests
     {
         var parameters = new MessageParameters { LargestObject = new(300, 4), Expires = 5 };
 
-        Assert.Equal("02" + "0805" + "01812c04", Write(parameters, MoqtDraft.Draft22));
+        Assert.Equal("02" + "0805" + "01812c04", Write(parameters, MoqtDraft.Draft22, ParameterScope.SubscribeOk));
         MessageParameters read = Read("02" + "0805" + "01812c04", scope: ParameterScope.SubscribeOk);
         Assert.Equal(new Location(300, 4), read.LargestObject);
         Assert.Equal(5ul, read.Expires);
@@ -70,11 +70,12 @@ public class MessageParametersTests
         Assert.Equal(in22, Record.Exception(() => Read(bytes, MoqtDraft.Draft22, Enum.Parse<ParameterScope>(scope))) is null);
     }
 
-    private static string Write(MessageParameters parameters, MoqtDraft draft)
+    private static string Write(
+        MessageParameters parameters, MoqtDraft draft, ParameterScope scope = ParameterScope.Subscribe)
     {
         var writer = new MessageWriter();
         writer.Begin(0);
-        parameters.Write(writer, draft);
+        parameters.Write(writer, draft, scope);
         return Convert.ToHexStringLower(writer.Written[3..]);
     }
 
