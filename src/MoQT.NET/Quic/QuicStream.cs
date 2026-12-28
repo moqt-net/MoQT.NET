@@ -9,6 +9,7 @@ internal sealed class QuicStream : ITransportStream
     public const ushort DefaultPriority = 0x7FFF;
 
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _writingEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Lock _lock = new();
     private readonly GCHandle _self;
     private readonly QuicOperation _read = new();
@@ -55,6 +56,8 @@ internal sealed class QuicStream : ITransportStream
     }
 
     public bool IsBidirectional { get; }
+
+    public Task WritingEnded => _writingEnded.Task;
 
     /// <summary>Completes when the other side has room for the stream.</summary>
     public Task Started => _started.Task;
@@ -145,7 +148,7 @@ internal sealed class QuicStream : ITransportStream
                     self.EndReading(new QuicException($"The other side reset the stream with code 0x{e->PeerErrorCode:x}.", e->PeerErrorCode));
                     break;
                 case MsQuic.StreamEvent.PeerReceiveAborted:
-                    self._writeError ??= new QuicException($"The other side stopped reading with code 0x{e->PeerErrorCode:x}.", e->PeerErrorCode);
+                    self.EndWriting(new QuicException($"The other side stopped reading with code 0x{e->PeerErrorCode:x}.", e->PeerErrorCode));
                     break;
                 case MsQuic.StreamEvent.ShutdownComplete:
                     self.OnShutdownComplete((e->ShutdownFlags & MsQuic.StreamEvent.ClosedByPeerFlags) == MsQuic.StreamEvent.ClosedByPeerFlags ? e->ConnectionErrorCode : null);
@@ -202,8 +205,8 @@ internal sealed class QuicStream : ITransportStream
         _started.TrySetException(ended);
         _ = _started.Task.Exception; // Seen, even if nobody is waiting for the stream to start.
         EndReading(ended);
-        _writeError ??= ended;
-        _write.Fail(_writeError);
+        EndWriting(ended);
+        _write.Fail(_writeError!);
     }
 
     private void EndReading(QuicException reason)
@@ -212,13 +215,20 @@ internal sealed class QuicStream : ITransportStream
         _read.Fail(_readError);
     }
 
+    /// <summary>Fails later writes. One that's waiting goes on until MsQuic is done with its bytes.</summary>
+    private void EndWriting(QuicException reason)
+    {
+        _writeError ??= reason;
+        _writingEnded.TrySetResult();
+    }
+
     private unsafe void Shutdown(uint directions, ulong errorCode)
     {
         lock (_lock)
         {
             if ((directions & MsQuic.AbortSending) != 0)
             {
-                _writeError ??= Ended();
+                EndWriting(Ended());
             }
 
             if ((directions & MsQuic.AbortReceiving) != 0)
