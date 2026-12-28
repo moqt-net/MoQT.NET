@@ -35,7 +35,7 @@ internal sealed class InMemoryConnection : ITransportConnection
     {
         var there = new Pipe();
         Pipe? back = bidirectional ? new Pipe() : null;
-        TaskCompletionSource thereEnded = new(TaskCreationOptions.RunContinuationsAsynchronously), backEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<QuicException?> thereEnded = new(TaskCreationOptions.RunContinuationsAsynchronously), backEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
         LastOpened = new InMemoryStream(back?.Reader, there.Writer, backEnded, thereEnded, _ended.Token);
         return _peer._accepted.Writer.TryWrite(new InMemoryStream(there.Reader, back?.Writer, thereEnded, backEnded, _ended.Token))
             ? Task.FromResult<ITransportStream>(LastOpened)
@@ -71,8 +71,17 @@ internal sealed class InMemoryConnection : ITransportConnection
     }
 }
 
+/// <param name="reader">What the other side writes.</param>
+/// <param name="writer">What the other side reads.</param>
+/// <param name="readingEnded">The other side's <paramref name="writingEnded"/>.</param>
+/// <param name="writingEnded">Completes when nothing more can be written, with the reason if it's a reset.</param>
+/// <param name="ended">Cancelled when the connection ends.</param>
 internal sealed class InMemoryStream(
-    PipeReader? reader, PipeWriter? writer, TaskCompletionSource readingEnded, TaskCompletionSource writingEnded, CancellationToken ended) : ITransportStream
+    PipeReader? reader,
+    PipeWriter? writer,
+    TaskCompletionSource<QuicException?> readingEnded,
+    TaskCompletionSource<QuicException?> writingEnded,
+    CancellationToken ended) : ITransportStream
 {
     private volatile bool _hasStopped;
 
@@ -93,10 +102,20 @@ internal sealed class InMemoryStream(
                 throw Stopped;
             }
 
+            if (readingEnded.Task is { IsCompleted: true, Result: { } reset })
+            {
+                throw reset; // Even if the end was written before.
+            }
+
             int count = (int)Math.Min(result.Buffer.Length, buffer.Length);
             ReadOnlySequence<byte> bytes = result.Buffer.Slice(0, count);
             bytes.CopyTo(buffer.Span);
             reader.AdvanceTo(bytes.End); // From here on, the pipe can use them again.
+            if (count == 0)
+            {
+                readingEnded.TrySetResult(null);
+            }
+
             return count;
         }
         catch (OperationCanceledException)
@@ -132,8 +151,9 @@ internal sealed class InMemoryStream(
     public void Reset(ulong errorCode)
     {
         writer!.CancelPendingFlush();
-        writer.Complete(new QuicException("Reset there.", errorCode));
-        writingEnded.TrySetResult();
+        var reset = new QuicException("Reset there.", errorCode);
+        writer.Complete(reset);
+        writingEnded.TrySetResult(reset);
     }
 
     public void StopReading(ulong errorCode)
@@ -141,6 +161,6 @@ internal sealed class InMemoryStream(
         _hasStopped = true;
         reader!.CancelPendingRead();
         reader.Complete(); // The other side can't write any more.
-        readingEnded.TrySetResult();
+        readingEnded.TrySetResult(null);
     }
 }

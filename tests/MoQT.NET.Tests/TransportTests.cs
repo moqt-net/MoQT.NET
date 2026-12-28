@@ -33,6 +33,25 @@ public abstract class TransportTests
         Assert.Equal(0, await receiver.ReadAsync(buffer));
     }
 
+    // Section "Delivery Timeouts and Data Reliability": the end of a stream counts once all of it has arrived, and not when it's written.
+    [Fact]
+    public async Task A_stream_is_over_when_all_of_it_has_arrived()
+    {
+        ITransportStream sender = await Client.OpenStreamAsync(bidirectional: false, priority: 1, Cancel);
+        Task writing = sender.WriteAsync(new byte[1_000_000], endStream: true).AsTask();
+        ITransportStream receiver = await Server.AcceptStreamAsync(Cancel);
+        await Task.Delay(200, Cancel);
+        Assert.False(sender.WritingEnded.IsCompleted);
+
+        while (await receiver.ReadAsync(new byte[100_000]) > 0)
+        {
+            // Which makes room for the rest.
+        }
+
+        await sender.WritingEnded.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await writing;
+    }
+
     [Fact]
     public async Task Both_sides_can_send_on_a_two_way_stream()
     {

@@ -471,12 +471,34 @@ public class SubscriptionTests
         Assert.False(session.Closed.IsCompleted);
     }
 
+    // Section "PUBLISH_DONE": the subscriber waits "at least the larger of SUBGROUP_DELIVERY_TIMEOUT or OBJECT_DELIVERY_TIMEOUT", which are 0x6 and 0x2.
+    [Theory]
+    [InlineData(null, "", true)]
+    [InlineData(null, "0283e8" + "0483e8", false)]
+    [InlineData(1000ul, "", false)]
+    [InlineData(1000ul, "0201" + "0401", true)]
+    public async Task Streams_of_a_live_track_have_longer_to_arrive(ulong? timeout, string properties, bool isOver)
+    {
+        MoqtSession session = await StartAsync();
+        session.ReorderingLimit = TimeSpan.FromMilliseconds(50);
+        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new() { SubgroupDeliveryTimeout = timeout, ObjectDeliveryTimeout = timeout }, Cancel);
+        ITransportStream request = await _server.AcceptStreamAsync(Cancel);
+        await SendAsync(request, $"0400{2 + (properties.Length / 2):x2}0700{properties}" + "0b0003" + "020900", endStream: true);
+        Subscription subscription = await subscribing;
+        await subscription.Done;
+
+        await Task.Delay(400, Cancel);
+        await OpenAsync(Subgroup, endStream: true);
+
+        Assert.Equal(isOver ? 0 : 1, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+    }
+
     // Section "Track Alias": "Objects can be sent before the Subscriber knows the Track Alias".
     [Fact]
     public async Task One_stream_giving_up_leaves_the_others_waiting()
     {
         var subscriptions = new SubscriptionTable();
-        var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []), MoqtDraft.Draft22, () => 0);
+        var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []), MoqtDraft.Draft22, () => 0, new());
         Task<Subscription?> first = subscriptions.FindAsync(7, TimeSpan.FromSeconds(0.05));
         Task<Subscription?> second = subscriptions.FindAsync(7, TimeSpan.FromSeconds(5));
 
