@@ -101,13 +101,21 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         }
     }
 
-    /// <summary>Drafts 18 and 22, section "Track and Object Properties": keys and values up to the end.</summary>
-    public void SkipProperties()
+    /// <summary>
+    /// Drafts 18 and 22, section "Track and Object Properties": keys and values up to the end.
+    /// Returns whether one of them is a mandatory track property. This library knows none of those.
+    /// </summary>
+    public bool SkipProperties()
     {
+        bool hasMandatory = false;
         _lastKey = 0;
         while (!IsAtEnd)
         {
-            SkipValue(ReadKey());
+            ulong key = ReadKey();
+            SkipValue(key);
+            hasMandatory |= key is >= 0x4000 and <= 0x7FFF;
         }
+
+        return hasMandatory;
     }
 }

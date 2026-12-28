@@ -5,13 +5,21 @@ namespace MoQT.NET;
 /// <summary>Drafts 18 and 22, section "Session initialization": each side opens a control stream, which starts with its setup message.</summary>
 internal sealed class MoqtSession
 {
+    private const ushort RequestPriority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
+
     private readonly ITransportConnection _connection;
     private readonly bool _isServer;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<Exception> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Exception? _error;
+    private ulong _nextRequestId;
 
-    private MoqtSession(ITransportConnection connection, bool isServer) => (_connection, _isServer) = (connection, isServer);
+    private MoqtSession(ITransportConnection connection, bool isServer)
+    {
+        _connection = connection;
+        _isServer = isServer;
+        _nextRequestId = isServer ? 1ul : 0; // Section "Request ID"
+    }
 
     /// <summary>The setup message from the other side.</summary>
     public SetupMessage PeerSetup => _peerSetup.Task.Result;
@@ -46,6 +54,55 @@ internal sealed class MoqtSession
     }
 
     public Task CloseAsync() => EndAsync(new QuicException("The session was closed.") { IsLocal = true });
+
+    /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
+    public async Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
+    {
+        ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: true, RequestPriority, cancellationToken).ConfigureAwait(false);
+        var request = new RequestStream(stream);
+        using CancellationTokenRegistration giveUp = cancellationToken.UnsafeRegister(static request => ((RequestStream)request!).Cancel(), request);
+        try
+        {
+            new SubscribeMessage(Interlocked.Add(ref _nextRequestId, 2) - 2, track, parameters).Write(request.Writer, _connection.Draft);
+            await request.SendAsync().ConfigureAwait(false);
+            (ulong? type, ReadOnlyMemory<byte> body) = await request.ReadAsync().ConfigureAwait(false);
+            if (type is null or RequestErrorMessage.Type)
+            {
+                RequestErrorMessage error = type is null
+                    ? new(RequestError.InternalError, RetryInterval: 0, "There was no answer.")
+                    : RequestErrorMessage.Read(body.Span);
+                if (_isServer && error.Redirect is { Uri: not "" })
+                {
+                    throw new MoqtException(SessionError.ProtocolViolation, "A client can't send a server to another URI.");
+                }
+
+                await request.SendAsync(endStream: true).ConfigureAwait(false);
+                throw new RequestException(error);
+            }
+
+            var subscription = new Subscription(
+                request, type == SubscribeOkMessage.Type ? SubscribeOkMessage.Read(body.Span, _connection.Draft) : throw RequestStream.Unexpected(type));
+            if (new MessageReader(subscription.Answer.Properties).SkipProperties())
+            {
+                // Section "Mandatory Track Properties"
+                throw new NotSupportedException("The track has a mandatory property that this library doesn't know.");
+            }
+
+            _ = RunAsync(subscription.ReadAsync(_connection.Draft));
+            return subscription;
+        }
+        catch (Exception e) when (e is not RequestException)
+        {
+            request.Cancel();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (e is MoqtException)
+            {
+                await EndAsync(e).ConfigureAwait(false);
+            }
+
+            throw;
+        }
+    }
 
     /// <summary>Waits for a part of the session's work. If it fails, so does the whole session.</summary>
     private async Task RunAsync(Task work)
