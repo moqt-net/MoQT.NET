@@ -9,6 +9,10 @@ internal sealed class TestStream(byte[] bytes, int atATime) : ITransportStream
 
     public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream) => ValueTask.CompletedTask;
 
+    public void Reset(ulong errorCode) => throw new NotSupportedException();
+
+    public void StopReading(ulong errorCode) => throw new NotSupportedException();
+
     public ValueTask<int> ReadAsync(Memory<byte> buffer)
     {
         int count = Math.Min(Math.Min(atATime, buffer.Length), bytes.Length - _position);

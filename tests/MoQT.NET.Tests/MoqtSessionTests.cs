@@ -146,6 +146,8 @@ public class MoqtSessionTests
 
     private sealed class FaultyConnection(ITransportConnection inner, Exception fault) : ITransportConnection
     {
+        public MoqtDraft Draft => inner.Draft;
+
         public Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken) =>
             Task.FromException<ITransportStream>(fault);
 
