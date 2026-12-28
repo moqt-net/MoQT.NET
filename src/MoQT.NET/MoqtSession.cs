@@ -6,8 +6,10 @@ namespace MoQT.NET;
 internal sealed class MoqtSession
 {
     private const ushort RequestPriority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
+    private const ulong PaddingType = 0x132B3E28;
 
     private readonly ITransportConnection _connection;
+    private readonly SubscriptionTable _subscriptions = new();
     private readonly bool _isServer;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<Exception> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -26,6 +28,9 @@ internal sealed class MoqtSession
 
     /// <summary>Completes when the session has ended, with the reason. It never fails.</summary>
     public Task<Exception> Closed => _closed.Task;
+
+    /// <summary>How long to wait for a message that streams of objects have overtaken.</summary>
+    public TimeSpan ReorderingLimit { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Exchanges setup messages. If that fails, the connection is closed.</summary>
     /// <param name="connection">The connection, which the session takes over.</param>
@@ -81,14 +86,15 @@ internal sealed class MoqtSession
             }
 
             var subscription = new Subscription(
-                request, type == SubscribeOkMessage.Type ? SubscribeOkMessage.Read(body.Span, _connection.Draft) : throw RequestStream.Unexpected(type));
+                request, track, type == SubscribeOkMessage.Type ? SubscribeOkMessage.Read(body.Span, _connection.Draft) : throw RequestStream.Unexpected(type));
             if (new MessageReader(subscription.Answer.Properties).SkipProperties())
             {
                 // Section "Mandatory Track Properties"
                 throw new NotSupportedException("The track has a mandatory property that this library doesn't know.");
             }
 
-            _ = RunAsync(subscription.ReadAsync(_connection.Draft));
+            _subscriptions.Add(subscription);
+            _ = RunAsync(RunSubscriptionAsync(subscription));
             return subscription;
         }
         catch (Exception e) when (e is not RequestException)
@@ -115,6 +121,12 @@ internal sealed class MoqtSession
         {
             await EndAsync(e).ConfigureAwait(false);
         }
+    }
+
+    private async Task RunSubscriptionAsync(Subscription subscription)
+    {
+        await subscription.RunAsync(_connection.Draft).ConfigureAwait(false);
+        _subscriptions.Remove(subscription);
     }
 
     private async Task EndAsync(Exception error)
@@ -158,12 +170,40 @@ internal sealed class MoqtSession
             return; // Reset before it said what it's for.
         }
 
-        if (type != SetupMessage.Type || stream.IsBidirectional)
+        if (type == SetupMessage.Type && !stream.IsBidirectional)
+        {
+            await ReadControlStreamAsync(reader).ConfigureAwait(false);
+        }
+        else if (type is { } known && SubgroupHeader.IsType(known) && !stream.IsBidirectional)
+        {
+            await _peerSetup.Task.ConfigureAwait(false); // Objects can arrive before the control stream.
+            await ReadSubgroupAsync(reader, known).ConfigureAwait(false);
+        }
+        else if (type == PaddingType && !stream.IsBidirectional)
+        {
+            reader.Cancel(); // Section "Padding Streams": either side "MAY cancel a padding stream at any time".
+        }
+        else
         {
             throw new MoqtException(SessionError.ProtocolViolation, $"A stream starts with the unknown type 0x{type:x}.");
         }
+    }
 
-        await ReadControlStreamAsync(reader).ConfigureAwait(false);
+    private async Task ReadSubgroupAsync(TransportReader reader, ulong type)
+    {
+        try
+        {
+            SubgroupHeader header = await SubgroupHeader.ReadAsync(reader, type).ConfigureAwait(false);
+            Subscription? subscription = await _subscriptions.FindAsync(header.TrackAlias, ReorderingLimit).ConfigureAwait(false);
+            if (subscription?.TryAdd(new SubgroupReader(reader, header, EndAsync)) != true)
+            {
+                reader.Cancel();
+            }
+        }
+        catch (QuicException)
+        {
+            // Reset before the end of its header.
+        }
     }
 
     private async Task ReadControlStreamAsync(TransportReader reader)

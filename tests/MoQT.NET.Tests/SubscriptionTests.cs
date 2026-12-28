@@ -8,6 +8,7 @@ public class SubscriptionTests
     private const string Setup = "af000000";
     private const string Subscribe = "030007" + "00" + "010161" + "0162" + "00"; // The track a--b.
     private const string SubscribeOk = "040002" + "07" + "00";
+    private const string Subgroup = "30" + "07" + "03" + "00" + "01aa"; // The first object of group 3.
 
     private static readonly TrackName s_track = new(["a"], "b");
 
@@ -30,10 +31,10 @@ public class SubscriptionTests
         {
             Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
             ITransportStream request = await AcceptRequestAsync("030007" + id + Subscribe[8..]);
-            await SendAsync(request, "040006" + "07" + "010809" + "0e05");
+            await SendAsync(request, "040006" + id + "010809" + "0e05");
 
             SubscribeOkMessage answer = (await subscribing).Answer;
-            Assert.Equal((7ul, (ulong?)9), (answer.TrackAlias, answer.Parameters.Expires));
+            Assert.Equal((Convert.ToUInt64(id, 16), (ulong?)9), (answer.TrackAlias, answer.Parameters.Expires));
         }
     }
 
@@ -169,6 +170,116 @@ public class SubscriptionTests
 
         Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(await session.Closed.WaitAsync(Cancel)).Error);
         Assert.Equal(before == "", await Record.ExceptionAsync(() => subscribing) is MoqtException);
+        if (before != "")
+        {
+            Assert.Equal(0, await (await subscribing).ReadSubgroupsAsync(Cancel).CountAsync(Cancel));
+        }
+    }
+
+    // Section "Track Alias": "Objects can be sent before the Subscriber knows the Track Alias".
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Objects_reach_their_subscription(bool isEarly)
+    {
+        MoqtSession session = await StartAsync();
+        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        ITransportStream request = await AcceptRequestAsync(Subscribe);
+        if (!isEarly)
+        {
+            await SendAsync(request, SubscribeOk);
+            await subscribing;
+        }
+
+        await OpenAsync(Subgroup, endStream: true);
+        if (isEarly)
+        {
+            await SendAsync(request, SubscribeOk);
+        }
+
+        SubgroupReader subgroup = await (await subscribing).ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        byte[] payload = new byte[2];
+        Assert.Equal(3ul, subgroup.Header.GroupId);
+        Assert.True(await subgroup.ReadAsync());
+        Assert.Equal(1, await subgroup.ReadPayloadAsync(payload));
+        Assert.Equal(0xaa, payload[0]);
+        Assert.False(await subgroup.ReadAsync());
+    }
+
+    // Section "Session initialization": "the data SHOULD be buffered until both control streams arrive".
+    [Fact]
+    public async Task Objects_can_arrive_before_the_control_stream()
+    {
+        await OpenAsync(Subgroup, endStream: true);
+        (_, Subscription subscription, _) = await SubscribeAsync();
+
+        Assert.True(await (await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel)).ReadAsync());
+    }
+
+    [Theory]
+    [InlineData("30" + "08" + "03", false)] // Nobody asked for the alias 8.
+    [InlineData("30" + "07" + "03", true)] // Section "Track Alias": "Objects can arrive after a subscription has been cancelled."
+    [InlineData("f0132b3e28" + "0000", false)] // Section "Padding Streams"
+    public async Task Streams_that_nobody_wants_are_stopped(string bytes, bool isCancelled)
+    {
+        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync(TimeSpan.FromSeconds(0.05));
+        if (isCancelled)
+        {
+            subscription.Cancel();
+        }
+
+        ITransportStream stream = await OpenAsync(bytes);
+
+        await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(stream).WaitAsync(Cancel));
+        Assert.False(session.Closed.IsCompleted);
+    }
+
+    // Section "Track Alias": DUPLICATE_TRACK_ALIAS is 0x5.
+    [Theory]
+    [InlineData("c", false, 0x5ul)]
+    [InlineData("b", false, null)]
+    [InlineData("c", true, null)]
+    public async Task Two_tracks_cant_have_the_same_alias_at_once(string name, bool isOver, ulong? code)
+    {
+        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync();
+        if (isOver)
+        {
+            subscription.Cancel();
+            await subscription.Done;
+        }
+
+        Task<Subscription> subscribing = session.SubscribeAsync(new(["a"], name), new(), Cancel);
+        await SendAsync(await _server.AcceptStreamAsync(Cancel), SubscribeOk);
+
+        Exception? error = await Record.ExceptionAsync(() => subscribing);
+        Assert.Equal(code, (ulong?)(error as MoqtException)?.Error);
+        Assert.Equal(name == "b", error is NotSupportedException);
+        Assert.Equal(code is not null, session.Closed.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData("30" + "07")] // Ends inside its header.
+    [InlineData("30" + "07" + "03" + "00" + "02aa")] // Ends inside an object, which shows when it's read.
+    public async Task A_broken_stream_of_objects_closes_the_session(string bytes)
+    {
+        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync();
+        await OpenAsync(bytes, endStream: true);
+
+        if (await subscription.ReadSubgroupsAsync(Cancel).FirstOrDefaultAsync(Cancel) is { } subgroup)
+        {
+            Assert.True(await subgroup.ReadAsync());
+            await Assert.ThrowsAsync<MoqtException>(async () => await subgroup.ReadAsync());
+        }
+
+        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(await session.Closed.WaitAsync(Cancel)).Error);
+    }
+
+    private static async Task WriteForeverAsync(ITransportStream stream)
+    {
+        while (true)
+        {
+            await stream.WriteAsync(new byte[10_000], endStream: false);
+        }
     }
 
     private static async Task SendAsync(ITransportStream stream, string bytes, bool endStream = false) =>
@@ -190,13 +301,22 @@ public class SubscriptionTests
         return await starting;
     }
 
-    private async Task<(MoqtSession Session, Subscription Subscription, ITransportStream Request)> SubscribeAsync()
+    private async Task<(MoqtSession Session, Subscription Subscription, ITransportStream Request)> SubscribeAsync(
+        TimeSpan? limit = null)
     {
         MoqtSession session = await StartAsync();
+        session.ReorderingLimit = limit ?? session.ReorderingLimit;
         Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
         await SendAsync(request, SubscribeOk);
         return (session, await subscribing, request);
+    }
+
+    private async Task<ITransportStream> OpenAsync(string bytes, bool endStream = false)
+    {
+        ITransportStream stream = await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
+        await SendAsync(stream, bytes, endStream);
+        return stream;
     }
 
     private async Task<ITransportStream> AcceptRequestAsync(string expected)
