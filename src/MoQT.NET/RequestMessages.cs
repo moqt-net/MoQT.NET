@@ -143,6 +143,7 @@ internal sealed record RequestErrorMessage(RequestError ErrorCode, ulong RetryIn
 /// <summary>Section "Request Error Codes": the ones that this library uses.</summary>
 internal enum RequestError : ulong
 {
+    InternalError = 0x0,
     DoesNotExist = 0x10,
     Redirect = 0x34,
     InvalidFilter = 0x36,
