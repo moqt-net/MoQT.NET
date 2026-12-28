@@ -10,5 +10,10 @@ internal enum MoqtDraft
 internal static class MoqtDraftExtensions
 {
     /// <summary>The name that both sides use to agree on a draft while connecting.</summary>
-    public static string ToAlpn(this MoqtDraft draft) => $"moqt-{(int)draft}";
+    public static ReadOnlySpan<byte> ToAlpn(this MoqtDraft draft) => draft switch
+    {
+        MoqtDraft.Draft18 => "moqt-18"u8,
+        MoqtDraft.Draft22 => "moqt-22"u8,
+        _ => throw new ArgumentOutOfRangeException(nameof(draft)),
+    };
 }

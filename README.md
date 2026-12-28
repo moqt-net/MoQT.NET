@@ -10,7 +10,7 @@ MoQT.NET targets [draft 22](https://datatracker.ietf.org/doc/html/draft-ietf-moq
 
 ## Build it
 
-You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
+You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and Microsoft's QUIC library, [MsQuic](https://github.com/microsoft/msquic). On Linux, that's `libmsquic` from Microsoft's package repository.
 
 ```sh
 dotnet build
