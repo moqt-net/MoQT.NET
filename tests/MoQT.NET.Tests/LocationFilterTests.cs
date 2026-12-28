@@ -1,0 +1,61 @@
+namespace MoQT.NET.Tests;
+
+public class LocationFilterTests
+{
+    // Draft 22, section "LOCATION FILTER Parameter". Draft 18, section "Subscription Filters", which has other types and a length first.
+    [Theory]
+    [InlineData(nameof(LocationFilterType.None), 0, 0, 0, 0, "00", null)]
+    [InlineData(nameof(LocationFilterType.RelativeStart), 0, 0, 0, 0, "0100", "0101")]
+    [InlineData(nameof(LocationFilterType.RelativeStart), 2, 0, 0, 0, "0102", null)]
+    [InlineData(nameof(LocationFilterType.Start), 300, 4, 0, 0, "02812c04", "0403812c04")]
+    [InlineData(nameof(LocationFilterType.GroupRange), 5, 6, 7, 0, "03050602", "0404050602")]
+    [InlineData(nameof(LocationFilterType.Range), 5, 6, 7, 8, "0405060208", null)]
+    [InlineData(nameof(LocationFilterType.NextObject), 0, 0, 0, 0, "05", "0102")]
+    public void Filters_are_written_as_each_draft_says(
+        string type, ulong group, ulong item, ulong endGroup, ulong endObject, string draft22, string? draft18)
+    {
+        var filter = new LocationFilter(Enum.Parse<LocationFilterType>(type), new(group, item), new(endGroup, endObject));
+
+        Check(MoqtDraft.Draft22, draft22);
+        if (draft18 is null)
+        {
+            Assert.Throws<NotSupportedException>(() => filter.Write(new MessageWriter(), MoqtDraft.Draft18));
+        }
+        else
+        {
+            Check(MoqtDraft.Draft18, draft18);
+        }
+
+        void Check(MoqtDraft draft, string expected)
+        {
+            var writer = new MessageWriter();
+            filter.Write(writer, draft);
+            Assert.Equal(expected, Convert.ToHexStringLower(writer.Written));
+            Assert.Equal(filter, Read(expected, draft));
+        }
+    }
+
+    [Theory]
+    [InlineData(22, "06")] // No such type.
+    [InlineData(18, "0100")]
+    [InlineData(18, "0105")]
+    [InlineData(22, "0301" + "00" + "ffffffffffffffffff")] // The last group is over 2^64 - 1.
+    [InlineData(18, "0c0401" + "00" + "ffffffffffffffffff")]
+    [InlineData(22, "0201")] // Too short.
+    [InlineData(18, "0203" + "01")]
+    [InlineData(18, "020200")] // Longer than its fields.
+    [InlineData(18, "00")]
+    public void Breaking_a_rule_is_a_protocol_violation(int draft, string bytes) =>
+        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<MoqtException>(() => Read(bytes, (MoqtDraft)draft)).Error);
+
+    [Fact]
+    public void A_filter_that_ends_before_it_starts_is_not_sent() =>
+        Assert.Throws<OverflowException>(
+            () => new LocationFilter(LocationFilterType.GroupRange, new(5, 0), new(0, 0)).Write(new MessageWriter(), MoqtDraft.Draft22));
+
+    private static LocationFilter Read(string bytes, MoqtDraft draft)
+    {
+        var reader = new MessageReader(Convert.FromHexString(bytes));
+        return LocationFilter.Read(ref reader, draft);
+    }
+}
