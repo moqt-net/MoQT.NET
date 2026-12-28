@@ -12,7 +12,7 @@ internal sealed class MoqtSession
     private const int MaxEarlyRequests = 1000;
 
     private readonly ITransportConnection _connection;
-    private readonly SubscriptionTable _subscriptions = new();
+    private readonly SubscriptionTable _subscriptions;
     private readonly Channel<SubscribeRequest> _requests = Channel.CreateUnbounded<SubscribeRequest>(); // The other side can only open so many streams.
     private readonly Channel<PublishRequest> _offers = Channel.CreateUnbounded<PublishRequest>();
     private readonly HashSet<ulong> _earlyRequestIds = [];
@@ -32,6 +32,7 @@ internal sealed class MoqtSession
     {
         _connection = connection;
         _isServer = isServer;
+        _subscriptions = new(connection.Draft.HasOneSubscriptionPerTrack);
         (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
         _afterPeerRequests = _nextPeerRequestId;
     }
@@ -103,9 +104,24 @@ internal sealed class MoqtSession
     public IAsyncEnumerable<PublishRequest> ReadOffersAsync(CancellationToken cancellationToken) => _offers.Reader.ReadAllAsync(cancellationToken);
 
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
-    public Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
+    public async Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
     {
-        return RequestAsync(id => new SubscribeMessage(id, track, parameters).Write, SubscribeOkMessage.Type, Start, cancellationToken);
+        using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _subscriptions.StartRequest(track, giveUp);
+        try
+        {
+            return await RequestAsync(
+                id => new SubscribeMessage(id, track, parameters).Write, SubscribeOkMessage.Type, Start, giveUp.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new RequestException(new(RequestError.DuplicateSubscription, RetryInterval: 0, "The other side offered the track, and that was accepted."));
+        }
+        finally
+        {
+            _subscriptions.EndRequest(giveUp);
+        }
 
         Subscription Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
@@ -370,13 +386,19 @@ internal sealed class MoqtSession
         }
         catch (NotSupportedException e)
         {
-            throw new RequestException(new(RequestError.InternalError, RetryInterval: 0, e.Message));
+            RequestError error = _connection.Draft.HasOneSubscriptionPerTrack ? RequestError.DuplicateSubscription : RequestError.InternalError;
+            throw new RequestException(new(error, RetryInterval: 0, e.Message));
         }
 
         _offers.Writer.TryWrite(new(message, _connection.Draft, AnswerAsync));
 
         async Task<Subscription> AnswerAsync(Action<MessageWriter> write, bool isAccepted)
         {
+            if (isAccepted)
+            {
+                await _subscriptions.CancelRequestsAsync(message.Track).ConfigureAwait(false);
+            }
+
             await request.SendAsync(write, endStream: !isAccepted).ConfigureAwait(false);
             if (!isAccepted)
             {
