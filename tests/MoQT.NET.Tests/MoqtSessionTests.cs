@@ -91,6 +91,20 @@ public class MoqtSessionTests
         Assert.Equal(0x3ul, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
     }
 
+    // Section "Session initialization": "A control stream MUST NOT be closed", which either side could do.
+    [Fact]
+    public async Task Not_reading_the_control_stream_closes_the_session()
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+        await SendAsync(Setup);
+        MoqtSession session = await connecting;
+
+        (await _server.AcceptStreamAsync(Cancel)).StopReading(0);
+
+        Assert.Equal(0x3ul, (await _server.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).ErrorCode);
+        Assert.IsType<MoqtException>(await session.Closed);
+    }
+
     [Fact]
     public async Task A_second_control_stream_closes_the_session()
     {
