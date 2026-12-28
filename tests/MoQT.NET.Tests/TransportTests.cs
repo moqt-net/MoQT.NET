@@ -184,7 +184,7 @@ public abstract class TransportTests
         SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
         await sender.WriteAsync(0, "hello"u8.ToArray());
         await sender.EndAsync();
-        await publication.EndAsync(statusCode: 0x2, "");
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
 
         SubgroupReader reader = Assert.Single(await (await subscribing).ReadSubgroupsAsync(Cancel).ToArrayAsync(Cancel));
         Assert.True(await reader.ReadAsync());

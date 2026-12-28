@@ -1,6 +1,6 @@
 namespace MoQT.NET;
 
-/// <summary>Section "Request Error Codes": the ones that this library uses.</summary>
+/// <summary>Draft 18, section "REQUEST_ERROR", and draft 22, section "Request Error Codes": the ones that this library uses.</summary>
 internal enum RequestError : ulong
 {
     InternalError = 0x0,

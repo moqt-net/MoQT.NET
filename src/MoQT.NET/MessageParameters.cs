@@ -59,13 +59,13 @@ internal sealed class MessageParameters
     public static MessageParameters Read(ref MessageReader reader, MoqtDraft draft, ParameterScope scope)
     {
         var parameters = new MessageParameters();
-        ReadOnlySpan<byte> allowed = draft.ParametersOf(scope);
+        ReadOnlySpan<ParameterType> allowed = draft.ParametersOf(scope);
         ulong last = 0;
         for (ulong count = reader.ReadNumber(); count > 0; count--)
         {
             ulong key = reader.ReadKey();
             var type = (ParameterType)key;
-            if (key > byte.MaxValue || !allowed.Contains((byte)key) || (key == last && !CanRepeat(type)))
+            if (key > byte.MaxValue || !allowed.Contains(type) || (key == last && !CanRepeat(type)))
             {
                 throw new MoqtException(SessionError.ProtocolViolation, $"A message has the parameter 0x{key:x}, which can't be there.");
             }
@@ -80,11 +80,11 @@ internal sealed class MessageParameters
     /// <summary>Writes how many parameters there are, then each of them.</summary>
     public void Write(MessageWriter writer, MoqtDraft draft, ParameterScope scope)
     {
-        ReadOnlySpan<byte> allowed = draft.ParametersOf(scope);
+        ReadOnlySpan<ParameterType> allowed = draft.ParametersOf(scope);
         writer.WriteNumber((ulong)_values.Count);
         foreach ((ParameterType type, object value) in _values)
         {
-            if (!allowed.Contains((byte)type))
+            if (!allowed.Contains(type))
             {
                 throw new NotSupportedException($"{draft} has no {type} in {scope}.");
             }

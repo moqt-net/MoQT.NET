@@ -2,7 +2,7 @@ using System.Text;
 
 namespace MoQT.NET;
 
-/// <summary>Section "GOAWAY": asks the other side to move the session, or a single request, to a new one.</summary>
+/// <summary>Drafts 18 and 22, section "GOAWAY": asks the other side to move the session, or a single request, to a new one.</summary>
 /// <param name="Uri">Where the new session is. If it's empty, that's where this one is.</param>
 /// <param name="Timeout">After how many milliseconds the sender gives up on the old one, or 0 if it doesn't say.</param>
 internal sealed record GoawayMessage(string Uri, ulong Timeout)

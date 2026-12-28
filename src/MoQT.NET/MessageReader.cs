@@ -5,6 +5,10 @@ namespace MoQT.NET;
 /// <summary>Reads the body of a message. Anything that doesn't fit in it is a protocol violation.</summary>
 internal ref struct MessageReader(ReadOnlySpan<byte> body)
 {
+    // Section "Mandatory Track Properties"
+    private const ulong FirstMandatoryProperty = 0x4000;
+    private const ulong LastMandatoryProperty = 0x7FFF;
+
     private ReadOnlySpan<byte> _rest = body;
     private ulong _lastKey;
 
@@ -101,13 +105,13 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         }
     }
 
-    /// <summary>Finds the number of a key in properties. Returns null if it isn't there.</summary>
-    public ulong? FindNumber(ulong wanted)
+    /// <summary>Finds the value of a property that is a number. Returns null if it isn't there.</summary>
+    public ulong? FindNumber(PropertyType wanted)
     {
         while (!IsAtEnd)
         {
             ulong key = ReadKey();
-            if (key == wanted)
+            if (key == (ulong)wanted)
             {
                 return ReadNumber();
             }
@@ -130,7 +134,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         {
             ulong key = ReadKey();
             SkipValue(key);
-            hasMandatory |= key is >= 0x4000 and <= 0x7FFF;
+            hasMandatory |= key is >= FirstMandatoryProperty and <= LastMandatoryProperty;
         }
 
         return hasMandatory;

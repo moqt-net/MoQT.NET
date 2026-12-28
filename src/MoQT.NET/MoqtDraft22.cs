@@ -30,13 +30,31 @@ internal sealed class MoqtDraft22() : MoqtDraft(22)
     }
 
     // Sections "SUBSCRIBE", "SUBSCRIBE_OK", "PUBLISH" and "REQUEST_OK".
-    public override ReadOnlySpan<byte> ParametersOf(ParameterScope scope) => scope switch
+    public override ReadOnlySpan<ParameterType> ParametersOf(ParameterScope scope) => scope switch
     {
-        ParameterScope.Subscribe => [0x02, 0x03, 0x04, 0x06, 0x10, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27, 0x28, 0x32, 0x35],
-        ParameterScope.SubscribeOk or ParameterScope.SubscriptionUpdateOk => [0x08, 0x09],
-        ParameterScope.SubscriptionUpdate => [0x02, 0x03, 0x06, 0x10, 0x20, 0x21, 0x23, 0x25, 0x26, 0x27, 0x28, 0x32],
-        ParameterScope.Publish => [0x02, 0x03, 0x06, 0x08, 0x09, 0x10, 0x20, 0x21, 0x22],
-        ParameterScope.PublishOk => [0x08],
+        ParameterScope.Subscribe =>
+        [
+            ParameterType.ObjectDeliveryTimeout, ParameterType.AuthorizationToken, ParameterType.RendezvousTimeout,
+            ParameterType.SubgroupDeliveryTimeout, ParameterType.Forward, ParameterType.SubscriberPriority, ParameterType.LocationFilter,
+            ParameterType.GroupOrder, ParameterType.FillParameters, ParameterType.SubgroupFilter, ParameterType.ObjectIdFilter,
+            ParameterType.PriorityFilter, ParameterType.ObjectPropertyFilter, ParameterType.NewGroupRequest,
+            ParameterType.IncludeProperties,
+        ],
+        ParameterScope.SubscribeOk or ParameterScope.SubscriptionUpdateOk => [ParameterType.Expires, ParameterType.LargestObject],
+        ParameterScope.SubscriptionUpdate =>
+        [
+            ParameterType.ObjectDeliveryTimeout, ParameterType.AuthorizationToken, ParameterType.SubgroupDeliveryTimeout,
+            ParameterType.Forward, ParameterType.SubscriberPriority, ParameterType.LocationFilter, ParameterType.FillParameters,
+            ParameterType.SubgroupFilter, ParameterType.ObjectIdFilter, ParameterType.PriorityFilter, ParameterType.ObjectPropertyFilter,
+            ParameterType.NewGroupRequest,
+        ],
+        ParameterScope.Publish =>
+        [
+            ParameterType.ObjectDeliveryTimeout, ParameterType.AuthorizationToken, ParameterType.SubgroupDeliveryTimeout,
+            ParameterType.Expires, ParameterType.LargestObject, ParameterType.Forward, ParameterType.SubscriberPriority,
+            ParameterType.LocationFilter, ParameterType.GroupOrder,
+        ],
+        ParameterScope.PublishOk => [ParameterType.Expires],
         _ => throw new ArgumentOutOfRangeException(nameof(scope)),
     };
 

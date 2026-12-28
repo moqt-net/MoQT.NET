@@ -10,9 +10,6 @@ internal readonly partial record struct SetupMessage(string? Authority = null, s
 {
     public const ulong Type = 0x2F00;
 
-    private const ulong PathOption = 0x1;
-    private const ulong AuthorityOption = 0x5;
-    private const ulong ImplementationOption = 0x7;
     private const string UriName = "[A-Za-z0-9_.~!$&'()*+,;=-]|%[0-9A-Fa-f]{2}";
 
     [GeneratedRegex($@"^(({UriName}|:)*@)?(\[[0-9A-Fa-f:.]+\]|({UriName})+)(:[0-9]*)?\z", RegexOptions.ExplicitCapture)]
@@ -24,9 +21,9 @@ internal readonly partial record struct SetupMessage(string? Authority = null, s
     public void Write(MessageWriter writer)
     {
         writer.Begin(Type);
-        WriteOption(writer, PathOption, Path);
-        WriteOption(writer, AuthorityOption, Authority);
-        WriteOption(writer, ImplementationOption, "MoQT.NET");
+        WriteOption(writer, SetupOption.Path, Path);
+        WriteOption(writer, SetupOption.Authority, Authority);
+        WriteOption(writer, SetupOption.Implementation, "MoQT.NET");
         writer.End();
     }
 
@@ -38,16 +35,16 @@ internal readonly partial record struct SetupMessage(string? Authority = null, s
         string? authority = null;
         while (!reader.IsAtEnd)
         {
-            switch (reader.ReadKey())
+            switch ((SetupOption)reader.ReadKey())
             {
-                case PathOption:
+                case SetupOption.Path:
                     path = Encoding.UTF8.GetString(reader.ReadBytes());
                     break;
-                case AuthorityOption:
+                case SetupOption.Authority:
                     authority = Encoding.UTF8.GetString(reader.ReadBytes());
                     break;
                 case var unknown:
-                    reader.SkipValue(unknown);
+                    reader.SkipValue((ulong)unknown);
                     break;
             }
         }
@@ -69,11 +66,11 @@ internal readonly partial record struct SetupMessage(string? Authority = null, s
         }
     }
 
-    private static void WriteOption(MessageWriter writer, ulong key, string? value)
+    private static void WriteOption(MessageWriter writer, SetupOption option, string? value)
     {
         if (value is not null)
         {
-            writer.WriteKey(key);
+            writer.WriteKey((ulong)option);
             writer.WriteString(value);
         }
     }

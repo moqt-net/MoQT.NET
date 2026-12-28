@@ -80,7 +80,7 @@ public class MessageTests
     [InlineData("01ffffffffffffffffff")] // A value of 2^64 - 1 bytes.
     public void Broken_pairs_are_a_protocol_violation(string body)
     {
-        var error = Assert.Throws<MoqtException>(() =>
+        MoqtException error = Assert.Throws<MoqtException>(() =>
         {
             var reader = new MessageReader(Convert.FromHexString(body));
             while (!reader.IsAtEnd)

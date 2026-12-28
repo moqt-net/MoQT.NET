@@ -15,7 +15,6 @@ internal sealed class Publication(
     ITransportConnection connection, RequestStream request, ulong trackAlias, MessageParameters wishes, Location? largest, byte[] properties)
 {
     private const byte DefaultPriority = 128; // Sections "SUBSCRIBER PRIORITY Parameter" and "DEFAULT PUBLISHER PRIORITY"
-    private const ulong UpdateFailed = 0x8; // Section "Publish Done Codes"
     private const ulong FetchHeaderType = 0x5; // Section "Fetch Header"
 
     private readonly CancellationTokenSource _over = new();
@@ -48,13 +47,13 @@ internal sealed class Publication(
         new(this, new(trackAlias, groupId, subgroupId, priority, hasProperties, EndsGroup: false, StartsSubgroup: true));
 
     /// <summary>Tells the subscriber that there won't be anything new. Subgroups that haven't ended are cut off.</summary>
-    public Task EndAsync(ulong statusCode, string reason)
+    public Task EndAsync(PublishDoneStatus status, string reason)
     {
         PublishDoneMessage message;
         lock (_lock)
         {
             _hasEnded = true;
-            message = new(statusCode, _streamCount, reason);
+            message = new(status, _streamCount, reason);
         }
 
         _over.Cancel();
@@ -140,7 +139,7 @@ internal sealed class Publication(
         catch (RequestException e)
         {
             await request.SendAsync(e.Error.Write).ConfigureAwait(false);
-            await EndAsync(UpdateFailed, e.Error.Reason).ConfigureAwait(false);
+            await EndAsync(PublishDoneStatus.UpdateFailed, e.Error.Reason).ConfigureAwait(false);
             return;
         }
 

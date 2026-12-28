@@ -83,10 +83,10 @@ internal sealed class InMemoryStream(
 
     public void Reset(ulong errorCode)
     {
-        writer!.CancelPendingFlush();
         var reset = new QuicException("Reset there.", errorCode);
+        writingEnded.TrySetResult(reset); // Before a write that waits can go on, so that the other side can't read any more by then.
+        writer!.CancelPendingFlush();
         writer.Complete(reset);
-        writingEnded.TrySetResult(reset);
     }
 
     public void StopReading(ulong errorCode)
