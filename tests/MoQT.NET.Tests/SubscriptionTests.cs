@@ -186,6 +186,76 @@ public class SubscriptionTests
         Assert.Equal("020002" + "02" + "00", await ReadHexAsync(request));
     }
 
+    // Draft 18, section "Subscriptions": an endpoint has "at most one acting as a subscriber". DUPLICATE_SUBSCRIPTION is 0x19.
+    [Theory]
+    [InlineData(18, true)]
+    [InlineData(18, false)]
+    [InlineData(22, true)]
+    public async Task A_track_that_there_is_a_subscription_to_cant_be_offered_in_draft_18(int draft, bool isOffered)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        MoqtSession session;
+        if (isOffered)
+        {
+            session = await StartAsync();
+            await OfferAsync("01" + Track + "07" + "00");
+            await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+        }
+        else
+        {
+            (session, _, _) = await SubscribeAsync();
+        }
+
+        ITransportStream request = await OfferAsync("03" + Track + "08" + "00");
+
+        if (draft == 18)
+        {
+            Assert.StartsWith("19", (await ReadHexAsync(request))[6..]);
+        }
+        else
+        {
+            Assert.Equal(8ul, (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).Message.TrackAlias);
+        }
+
+        Assert.False(session.Closed.IsCompleted);
+    }
+
+    // The same section: if there is an offer while a SUBSCRIBE waits for its answer, that has to be over "before sending PUBLISH_OK".
+    [Theory]
+    [InlineData(18, false)]
+    [InlineData(18, true)]
+    [InlineData(22, false)]
+    public async Task Accepting_an_offer_ends_a_request_for_the_same_track_in_draft_18(int draft, bool isAnswered)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        MoqtSession session = await StartAsync();
+        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        ITransportStream asked = await AcceptRequestAsync(Subscribe);
+        ITransportStream offered = await OfferAsync("01" + Track + "08" + "00");
+        PublishRequest offer = await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+        if (isAnswered)
+        {
+            await SendAsync(asked, SubscribeOk); // Which it shouldn't have been by now.
+            await Assert.ThrowsAsync<NotSupportedException>(() => subscribing);
+        }
+
+        await offer.AcceptAsync(new());
+
+        Assert.StartsWith("07", await ReadHexAsync(offered));
+        if (draft == 18)
+        {
+            Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(asked))).ErrorCode);
+            Assert.Equal(isAnswered, await Record.ExceptionAsync(() => subscribing) is not RequestException { Error.ErrorCode: RequestError.DuplicateSubscription });
+        }
+        else
+        {
+            await SendAsync(asked, SubscribeOk);
+            await subscribing;
+        }
+
+        Assert.False(session.Closed.IsCompleted);
+    }
+
     // Section "Request Cancellation and Rejection". CANCELLED is 0x1.
     [Fact]
     public async Task Giving_up_on_an_answer_cancels_the_request()
@@ -197,7 +267,7 @@ public class SubscriptionTests
 
         await giveUp.CancelAsync();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => subscribing);
+        Assert.Equal(giveUp.Token, (await Assert.ThrowsAnyAsync<OperationCanceledException>(() => subscribing)).CancellationToken);
         Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(request))).ErrorCode);
         Assert.False(session.Closed.IsCompleted);
     }
@@ -465,6 +535,41 @@ public class SubscriptionTests
         Assert.False(await subgroup.ReadAsync());
     }
 
+    // Draft 22, section "Track Alias": "The Subscriber can assume the Track Alias is reused until told otherwise, in order to avoid missing Objects."
+    [Theory]
+    [InlineData(true, SubscribeOk, true)]
+    [InlineData(false, SubscribeOk, true)]
+    [InlineData(true, "040002" + "08" + "00", false)]
+    [InlineData(true, "050003" + "100000", false)]
+    public async Task Early_objects_can_have_the_alias_of_an_older_subscription(bool isCancelled, string answer, bool isNew)
+    {
+        (MoqtSession session, Subscription old, ITransportStream request) = await SubscribeAsync();
+        if (isCancelled)
+        {
+            old.Cancel();
+        }
+        else
+        {
+            await SendAsync(request, "0b0003" + "020000", endStream: true);
+            Assert.Equal(0, await old.ReadSubgroupsAsync(Cancel).CountAsync(Cancel));
+        }
+
+        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        request = await _server.AcceptStreamAsync(Cancel);
+        ITransportStream stream = await OpenAsync(Subgroup);
+        await Task.Delay(50, Cancel);
+        await SendAsync(request, answer);
+
+        if (isNew)
+        {
+            await (await subscribing).ReadSubgroupsAsync(Cancel).FirstAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(2), Cancel);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(stream).WaitAsync(TimeSpan.FromSeconds(2), Cancel));
+        }
+    }
+
     // Section "Session initialization": "the data SHOULD be buffered until both control streams arrive".
     [Fact]
     public async Task Objects_can_arrive_before_the_control_stream()
@@ -529,6 +634,21 @@ public class SubscriptionTests
         Assert.Same(subscription, await second);
     }
 
+    // What goes on when a request is cancelled can run at once, and use the table from another thread.
+    [Fact]
+    public async Task Cancelling_requests_doesnt_block_the_table()
+    {
+        var subscriptions = new SubscriptionTable(hasOnePerTrack: true);
+        using var giveUp = new CancellationTokenSource();
+        subscriptions.StartRequest(s_track, giveUp);
+        bool isFree = false;
+        giveUp.Token.Register(() => isFree = Task.Run(() => subscriptions.EndRequest(giveUp)).Wait(TimeSpan.FromSeconds(4)));
+
+        await subscriptions.CancelRequestsAsync(s_track);
+
+        Assert.True(isFree);
+    }
+
     [Theory]
     [InlineData("30" + "08" + "03", false)] // Nobody asked for the alias 8.
     [InlineData("30" + "07" + "03", true)] // Section "Track Alias": subscribers "retain sufficient state to quickly discard these unwanted Objects".
@@ -547,7 +667,8 @@ public class SubscriptionTests
         Assert.False(session.Closed.IsCompleted);
     }
 
-    // Section "Track Alias": DUPLICATE_TRACK_ALIAS is 0x5.
+    // Section "Track Alias": DUPLICATE_TRACK_ALIAS is 0x5. In draft 22, two subscriptions to one track can share an alias, which this library
+    // doesn't support yet. Then only the second one fails.
     [Theory]
     [InlineData("c", false, 0x5ul)]
     [InlineData("b", false, null)]
@@ -568,6 +689,11 @@ public class SubscriptionTests
         Assert.Equal(code, (ulong?)(error as MoqtException)?.Error);
         Assert.Equal(name == "b", error is NotSupportedException);
         Assert.Equal(code is not null, session.Closed.IsCompleted);
+        if (name == "b")
+        {
+            await OpenAsync(Subgroup);
+            await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        }
     }
 
     [Theory]

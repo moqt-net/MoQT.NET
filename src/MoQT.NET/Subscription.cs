@@ -38,6 +38,9 @@ internal sealed class Subscription(
     /// <summary>Cancelled when the rest of the track isn't wanted or won't come, which stops all its streams.</summary>
     public CancellationToken Dropped => _dropped.Token;
 
+    /// <summary>Whether it takes no more streams of objects.</summary>
+    public bool IsComplete { get; private set; }
+
     /// <summary>Waits for each part of the track that the other side sends, until there is no more.</summary>
     public IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync(CancellationToken cancellationToken) => _subgroups.Reader.ReadAllAsync(cancellationToken);
 
@@ -145,14 +148,14 @@ internal sealed class Subscription(
         }
 
         await Task.Delay(limit).ConfigureAwait(false);
-        _subgroups.Writer.TryComplete();
+        Complete();
     }
 
     /// <summary>Forgets the track. Section "PUBLISH_DONE": the subscriber "SHOULD send STOP_SENDING on all streams related to the subscription".</summary>
     public void Drop()
     {
         _done.TrySetResult(null);
-        _subgroups.Writer.TryComplete();
+        Complete();
         while (_subgroups.Reader.TryRead(out _))
         {
             // The application doesn't have to see these.
@@ -188,11 +191,17 @@ internal sealed class Subscription(
         }
     }
 
+    private void Complete()
+    {
+        IsComplete = true;
+        _subgroups.Writer.TryComplete();
+    }
+
     private void EndIfComplete()
     {
         if (_received >= _expected)
         {
-            _subgroups.Writer.TryComplete();
+            Complete();
         }
     }
 }
