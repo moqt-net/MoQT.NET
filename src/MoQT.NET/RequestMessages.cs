@@ -206,6 +206,8 @@ internal enum RequestError : ulong
     NotSupported = 0x3,
     GoingAway = 0x6,
     DoesNotExist = 0x10,
+    Uninterested = 0x20,
+    UnsupportedExtension = 0x33,
     Redirect = 0x34,
     InvalidFilter = 0x36,
 }
