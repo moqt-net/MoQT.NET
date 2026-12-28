@@ -124,10 +124,33 @@ public class MoqtSessionTests
         Assert.Equal(0ul, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
     }
 
+    // Section "Session Termination Error Codes": INTERNAL_ERROR is 0x1.
+    [Fact]
+    public async Task A_fault_of_our_own_closes_the_session_and_is_the_reason()
+    {
+        var fault = new InvalidOperationException();
+
+        Exception reason = await Assert.ThrowsAnyAsync<Exception>(
+            () => MoqtSession.StartAsync(new FaultyConnection(_client, fault), isServer: false, new(), Cancel));
+
+        Assert.Same(fault, reason);
+        Assert.Equal(0x1ul, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
+    }
+
     private async Task<InMemoryStream> SendAsync(string bytes, bool endStream = false)
     {
         var stream = (InMemoryStream)await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
         await stream.WriteAsync(Convert.FromHexString(bytes), endStream);
         return stream;
+    }
+
+    private sealed class FaultyConnection(ITransportConnection inner, Exception fault) : ITransportConnection
+    {
+        public Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken) =>
+            Task.FromException<ITransportStream>(fault);
+
+        public Task<ITransportStream> AcceptStreamAsync(CancellationToken cancellationToken) => inner.AcceptStreamAsync(cancellationToken);
+
+        public Task<QuicException> CloseAsync(ulong errorCode) => inner.CloseAsync(errorCode);
     }
 }
