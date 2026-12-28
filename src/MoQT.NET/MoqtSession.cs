@@ -6,7 +6,6 @@ namespace MoQT.NET;
 /// <summary>Drafts 18 and 22, section "Session initialization": each side opens a control stream, which starts with its setup message.</summary>
 internal sealed class MoqtSession
 {
-    private const ushort RequestPriority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
     private const ulong PaddingType = 0x132B3E28;
     private const int MaxEarlyRequests = 1000;
 
@@ -72,7 +71,7 @@ internal sealed class MoqtSession
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
     public async Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
     {
-        ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: true, RequestPriority, cancellationToken).ConfigureAwait(false);
+        ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: true, RequestStream.Priority, cancellationToken).ConfigureAwait(false);
         var request = new RequestStream(stream);
         using CancellationTokenRegistration giveUp = cancellationToken.UnsafeRegister(static request => ((RequestStream)request!).Cancel(), request);
         try
@@ -233,12 +232,22 @@ internal sealed class MoqtSession
                 throw new RequestException(new(RequestError.DoesNotExist, RetryInterval: 0, "There is no such track in this session."));
             }
 
-            _requests.Writer.TryWrite(new(request, message, _connection.Draft, () => Interlocked.Increment(ref _lastAlias)));
+            _requests.Writer.TryWrite(new(message, request, (parameters, properties) => AcceptAsync(message, request, parameters, properties)));
         }
         catch (RequestException e)
         {
             await request.RejectAsync(e.Error).ConfigureAwait(false);
         }
+    }
+
+    private async Task<Publication> AcceptAsync(SubscribeMessage message, RequestStream request, MessageParameters parameters, byte[] properties)
+    {
+        ulong alias = Interlocked.Increment(ref _lastAlias);
+        new SubscribeOkMessage(alias, parameters, properties).Write(request.Writer, _connection.Draft);
+        await request.SendAsync().ConfigureAwait(false);
+        var publication = new Publication(_connection, request, alias, message.Parameters, parameters.LargestObject);
+        _ = RunAsync(publication.RunAsync());
+        return publication;
     }
 
     /// <summary>Section "Request ID": the other side counts up in twos, but its streams can overtake each other.</summary>
