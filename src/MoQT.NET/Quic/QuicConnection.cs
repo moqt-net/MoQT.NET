@@ -8,11 +8,13 @@ namespace MoQT.NET.Quic;
 internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
 {
     private const int MaxWaitingDatagrams = 256;
+    private const int SmallestPath = 1150; // What a datagram can hold in a packet of 1200 bytes, which every path has room for.
 
     private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<QuicException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Channel<QuicStream> _streams = Channel.CreateUnbounded<QuicStream>(); // MsQuic limits how many there can be.
-    private readonly Channel<byte[]> _datagrams = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(MaxWaitingDatagrams) { FullMode = BoundedChannelFullMode.DropOldest });
+    private readonly Channel<ReadOnlyMemory<byte>> _datagrams;
+    private readonly DatagramBacklog _backlog = new();
     private readonly Func<QuicConnection, bool>? _onConnected;
     private readonly Lock _handleLock = new();
     private readonly GCHandle _self;
@@ -22,6 +24,8 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     private unsafe QuicConnection(nint accepted, Func<QuicConnection, bool>? onConnected)
     {
         _onConnected = onConnected;
+        _datagrams = Channel.CreateBounded<ReadOnlyMemory<byte>>(
+            new BoundedChannelOptions(MaxWaitingDatagrams) { FullMode = BoundedChannelFullMode.DropOldest }, itemDropped: Pool.Return);
         _self = GCHandle.Alloc(this);
         delegate* unmanaged<nint, nint, MsQuic.ConnectionEvent*, int> handler = &OnEvent;
         nint context = GCHandle.ToIntPtr(_self);
@@ -46,8 +50,14 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     /// <summary>The draft both sides agreed on.</summary>
     public MoqtDraft Draft { get; private set; } = null!; // Set before anyone gets the connection.
 
-    /// <summary>How many bytes a datagram can hold now, or 0 if the other side takes none. It changes with the network path.</summary>
+    /// <summary>How many bytes a datagram can hold now. It changes with the network path.</summary>
     public int MaxDatagramSize { get; private set; }
+
+    /// <summary>The datagrams that have arrived. If too many wait, the oldest are dropped.</summary>
+    public ChannelReader<ReadOnlyMemory<byte>> Datagrams => _datagrams.Reader;
+
+    /// <summary>Where the memory of those datagrams comes from.</summary>
+    public DatagramPool Pool { get; } = new();
 
     /// <summary>Completes when the connection has ended, with the reason. It never fails.</summary>
     public Task<QuicException> Closed => _closed.Task;
@@ -124,26 +134,31 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     async Task<ITransportStream> ITransportConnection.AcceptStreamAsync(CancellationToken cancellationToken) =>
         await AcceptStreamAsync(cancellationToken).ConfigureAwait(false);
 
-    /// <summary>Sends a copy of the bytes, at most <see cref="MaxDatagramSize"/>. They can get lost on the way.</summary>
-    public unsafe void SendDatagram(ReadOnlySpan<byte> bytes)
+    /// <summary>Sends a copy of the bytes, which can get lost on the way. Returns false if it's clear by now that they won't arrive.</summary>
+    /// <param name="bytes">At most <see cref="MaxDatagramSize"/> of them. Longer ones are dropped.</param>
+    /// <param name="maxWait">If others have waited longer than this to be sent, these are dropped.</param>
+    public unsafe bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait)
     {
-        // MsQuic uses both the buffer and its bytes until it reports the datagram as sent or cancelled.
-        var buffer = (MsQuic.Buffer*)NativeMemory.Alloc((nuint)(sizeof(MsQuic.Buffer) + bytes.Length));
-        *buffer = new() { Length = (uint)bytes.Length, Data = (byte*)(buffer + 1) };
-        bytes.CopyTo(new Span<byte>(buffer->Data, bytes.Length));
         lock (_handleLock)
         {
-            int status = MsQuic.Api->DatagramSend(_handle, buffer, 1, 0, buffer);
-            if (MsQuic.Failed(status))
+            if (bytes.Length > MaxDatagramSize || !_backlog.TryAdd(Environment.TickCount64, maxWait))
             {
-                NativeMemory.Free(buffer);
-                throw _closeReason ?? new QuicException($"Sending {bytes.Length} bytes in a datagram failed with MsQuic status 0x{status:x}.");
+                return false;
             }
+
+            // MsQuic uses both the buffer and its bytes until it reports the datagram as sent or cancelled.
+            var buffer = (MsQuic.Buffer*)NativeMemory.Alloc((nuint)(sizeof(MsQuic.Buffer) + bytes.Length));
+            *buffer = new() { Length = (uint)bytes.Length, Data = (byte*)(buffer + 1) };
+            bytes.CopyTo(new Span<byte>(buffer->Data, bytes.Length));
+            bool isSending = !MsQuic.Failed(MsQuic.Api->DatagramSend(_handle, buffer, 1, 0, buffer));
+            if (!isSending)
+            {
+                OnDatagramSent(buffer);
+            }
+
+            return isSending;
         }
     }
-
-    /// <summary>Waits for a datagram. If too many are waiting, the oldest are dropped.</summary>
-    public Task<byte[]> ReceiveDatagramAsync(CancellationToken cancellationToken) => TakeAsync(_datagrams, cancellationToken);
 
     /// <summary>Ends the connection and tells the other side why.</summary>
     public Task<QuicException> CloseAsync(ulong errorCode)
@@ -176,10 +191,10 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
                 self.MaxDatagramSize = e->MaxDatagramSize;
                 break;
             case MsQuic.ConnectionEvent.DatagramReceived:
-                self._datagrams.Writer.TryWrite(new ReadOnlySpan<byte>(e->Datagram->Data, (int)e->Datagram->Length).ToArray());
+                self._datagrams.Writer.TryWrite(self.Pool.Copy(new(e->Datagram->Data, (int)e->Datagram->Length)));
                 break;
-            case MsQuic.ConnectionEvent.DatagramSendStateChanged:
-                NativeMemory.Free(e->DatagramSendContext);
+            case MsQuic.ConnectionEvent.DatagramSendStateChanged when e->DatagramSendContext is not null:
+                self.OnDatagramSent(e->DatagramSendContext);
                 e->DatagramSendContext = null; // Later events for this datagram get this value.
                 break;
             case MsQuic.ConnectionEvent.ShutdownComplete:
@@ -216,11 +231,37 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     private void OnConnected(ReadOnlySpan<byte> alpn)
     {
         Draft = MoqtDraft.FromAlpn(alpn);
+        if (MaxDatagramSize == 0 && TakesDatagrams())
+        {
+            MaxDatagramSize = SmallestPath; // MsQuic only tells a server once it has found out more about the path.
+        }
+
+        if (MaxDatagramSize == 0)
+        {
+            // Drafts 18 and 22, section "Session establishment": both sides have to support the QUIC DATAGRAM extension.
+            _closeReason = new QuicException("The other side doesn't take datagrams.");
+            Shutdown(errorCode: 0);
+            return;
+        }
+
         _connected.TrySetResult();
         if (_onConnected?.Invoke(this) == false)
         {
             Shutdown(errorCode: 0);
         }
+    }
+
+    private unsafe bool TakesDatagrams()
+    {
+        byte isEnabled = 0;
+        uint length = sizeof(byte);
+        return !MsQuic.Failed(MsQuic.Api->GetParam(_handle, MsQuic.ConnectionTakesDatagrams, &length, &isEnabled)) && isEnabled != 0;
+    }
+
+    private unsafe void OnDatagramSent(void* buffer)
+    {
+        NativeMemory.Free(buffer);
+        _backlog.Remove();
     }
 
     private unsafe void Shutdown(ulong errorCode)
