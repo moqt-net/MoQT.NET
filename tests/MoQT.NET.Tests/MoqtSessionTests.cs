@@ -152,6 +152,47 @@ public class MoqtSessionTests
         Assert.Equal(code, (await _server.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).ErrorCode);
     }
 
+    // Section "Session Migration": "The sender closes the session with a GOAWAY_TIMEOUT if the peer doesn't close the session". That's 0x10.
+    [Theory]
+    [InlineData(20, false, 0x10)]
+    [InlineData(5000, true, 0x0)]
+    [InlineData(0, true, 0x0)] // "A value of 0 indicates the sender has no specific timeout".
+    public async Task A_session_ends_some_time_after_a_goaway(int milliseconds, bool closes, ulong code)
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+        await SendAsync(Setup);
+        MoqtSession session = await connecting;
+
+        Task leaving = session.GoAwayAsync("", TimeSpan.FromMilliseconds(milliseconds));
+        if (closes)
+        {
+            await Task.Delay(50, Cancel);
+            Assert.False(leaving.IsCompleted);
+            await _server.CloseAsync(0);
+        }
+
+        await leaving.WaitAsync(TimeSpan.FromSeconds(4), Cancel);
+        Exception reason = await session.Closed;
+        Assert.Equal(code, closes ? ((QuicException)reason).ErrorCode : (ulong)((MoqtException)reason).Error);
+    }
+
+    // Section "GOAWAY": a client's has no URI, nobody's is longer than 8,192 bytes, and there is only one.
+    [Fact]
+    public async Task A_goaway_that_breaks_a_rule_isnt_sent()
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+        Task<MoqtSession> accepting = MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
+        (MoqtSession client, MoqtSession server) = (await connecting, await accepting);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.GoAwayAsync("moqt://b", TimeSpan.Zero));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => server.GoAwayAsync(new string('a', 8193), TimeSpan.Zero));
+        _ = server.GoAwayAsync(new string('a', 8192), TimeSpan.Zero);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => server.GoAwayAsync("", TimeSpan.Zero));
+
+        Assert.Equal(8192, (await client.Goaway.WaitAsync(Cancel)).Uri.Length);
+        Assert.False(server.Goaway.IsCompleted);
+    }
+
     [Fact]
     public async Task Starting_fails_with_the_code_that_the_other_side_closed_with()
     {
