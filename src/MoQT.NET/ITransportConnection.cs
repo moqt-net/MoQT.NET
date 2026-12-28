@@ -5,6 +5,9 @@ namespace MoQT.NET;
 /// <summary>What a session needs of a connection, whichever transport carries it.</summary>
 internal interface ITransportConnection
 {
+    /// <summary>The draft both sides agreed on.</summary>
+    MoqtDraft Draft { get; }
+
     /// <summary>Opens a stream, waiting for as long as the other side has too many open already.</summary>
     /// <param name="bidirectional">Whether the other side can send on it too.</param>
     /// <param name="priority">Streams with a higher priority send first.</param>
