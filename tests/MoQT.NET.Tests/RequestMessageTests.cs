@@ -99,7 +99,7 @@ public class RequestMessageTests
 
         Exception? error = Record.Exception(() => GoawayMessage.Read(body.Written, isServer: false));
 
-        Assert.Equal(isValid ? null : SessionError.ProtocolViolation, (error as MoqtException)?.Error);
+        Assert.Equal(isValid ? null : SessionError.ProtocolViolation, (error as SessionException)?.Error);
     }
 
     // Section "Redirect Structure": "Present only when Error Code is REDIRECT."
@@ -111,7 +111,7 @@ public class RequestMessageTests
 
         Assert.Equal("050013" + Body, Write((writer, _) => message.Write(writer)));
         Assert.Equal(message, RequestErrorMessage.Read(Bytes(Body), isServer: false));
-        MoqtException violation = Assert.Throws<MoqtException>(() => RequestErrorMessage.Read(Bytes(Body), isServer: true));
+        SessionException violation = Assert.Throws<SessionException>(() => RequestErrorMessage.Read(Bytes(Body), isServer: true));
         Assert.Equal(SessionError.ProtocolViolation, violation.Error); // Only a client can be sent to another URI.
     }
 
@@ -136,8 +136,8 @@ public class RequestMessageTests
     {
         Read(fields);
 
-        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<MoqtException>(() => Read(fields + extra)).Error);
-        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<MoqtException>(() => Read(fields[..^2])).Error);
+        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<SessionException>(() => Read(fields + extra)).Error);
+        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<SessionException>(() => Read(fields[..^2])).Error);
 
         object Read(string body) => message switch
         {
@@ -163,7 +163,7 @@ public class RequestMessageTests
 
         Exception? error = Record.Exception(() => PublishDoneMessage.Read(writer.Written));
 
-        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (error as MoqtException)?.Error);
+        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (error as SessionException)?.Error);
         Assert.Equal(1024 + 7, Write((other, _) => new PublishDoneMessage(PublishDoneStatus.TrackEnded, 0, new string('a', length)).Write(other)).Length / 2);
     }
 

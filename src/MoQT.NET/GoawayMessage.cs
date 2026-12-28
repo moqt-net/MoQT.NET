@@ -20,13 +20,13 @@ internal sealed record GoawayMessage(string Uri, ulong Timeout)
         ReadOnlySpan<byte> uri = reader.ReadBytes();
         if (uri.Length > (isServer ? 0 : MaxUriLength))
         {
-            throw new MoqtException(SessionError.ProtocolViolation, "A GOAWAY has a URI that is too long, or that only a client can get.");
+            throw new SessionException(SessionError.ProtocolViolation, "A GOAWAY has a URI that is too long, or that only a client can get.");
         }
 
         var message = new GoawayMessage(Encoding.UTF8.GetString(uri), reader.ReadNumber());
         if (hasRequestId && reader.ReadNumber() % 2 != (isServer ? 1ul : 0))
         {
-            throw new MoqtException(SessionError.InvalidRequestId, "A GOAWAY has a request ID of the side that sent it.");
+            throw new SessionException(SessionError.InvalidRequestId, "A GOAWAY has a request ID of the side that sent it.");
         }
 
         reader.End();

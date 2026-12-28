@@ -67,7 +67,7 @@ internal sealed class MessageParameters
             var type = (ParameterType)key;
             if (key > byte.MaxValue || !allowed.Contains(type) || (key == last && !CanRepeat(type)))
             {
-                throw new MoqtException(SessionError.ProtocolViolation, $"A message has the parameter 0x{key:x}, which can't be there.");
+                throw new SessionException(SessionError.ProtocolViolation, $"A message has the parameter 0x{key:x}, which can't be there.");
             }
 
             parameters._values.Add((type, ReadValue(ref reader, type, draft)));

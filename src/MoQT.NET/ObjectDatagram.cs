@@ -39,7 +39,7 @@ internal readonly record struct ObjectDatagram(
 
         if ((type & ~KnownBits) != 0 || (type & (StatusBit | EndOfGroupBit)) == (StatusBit | EndOfGroupBit))
         {
-            throw new MoqtException(SessionError.ProtocolViolation, $"A datagram has the unknown type 0x{type:x}.");
+            throw new SessionException(SessionError.ProtocolViolation, $"A datagram has the unknown type 0x{type:x}.");
         }
 
         ulong alias = reader.ReadNumber();
@@ -58,7 +58,7 @@ internal readonly record struct ObjectDatagram(
         };
         return isValid && ((type & StatusBit) == 0 || payload.IsEmpty)
             ? new(alias, group, id, priority, payload, status, properties, (type & EndOfGroupBit) != 0)
-            : throw new MoqtException(SessionError.ProtocolViolation, "A datagram has a status, properties or a payload that it can't have.");
+            : throw new SessionException(SessionError.ProtocolViolation, "A datagram has a status, properties or a payload that it can't have.");
     }
 
     public void Write(MessageWriter writer)

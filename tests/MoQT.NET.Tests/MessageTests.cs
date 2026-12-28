@@ -49,7 +49,7 @@ public class MessageTests
 
         Exception? error = Record.Exception(() => new MessageReader(writer.Written).SkipProperties());
 
-        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (error as MoqtException)?.Error);
+        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (error as SessionException)?.Error);
     }
 
     // Drafts 18 and 22, section "Key-Value-Pair Structure": each type is the difference from the one before.
@@ -80,7 +80,7 @@ public class MessageTests
     [InlineData("01ffffffffffffffffff")] // A value of 2^64 - 1 bytes.
     public void Broken_pairs_are_a_protocol_violation(string body)
     {
-        MoqtException error = Assert.Throws<MoqtException>(() =>
+        SessionException error = Assert.Throws<SessionException>(() =>
         {
             var reader = new MessageReader(Convert.FromHexString(body));
             while (!reader.IsAtEnd)

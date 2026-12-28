@@ -69,7 +69,7 @@ public class SetupMessageTests
 
             if (Record.Exception(() => _ = SetupMessage.Read(body)) is { } error)
             {
-                Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(error).Error);
+                Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(error).Error);
             }
         }
     }

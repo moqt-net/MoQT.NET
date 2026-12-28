@@ -1,7 +1,7 @@
 namespace MoQT.NET;
 
 /// <summary>The other side broke the rules of MoQT, or didn't leave when it was asked to, so its session has to be closed.</summary>
-internal sealed class MoqtException(SessionError error, string message) : Exception(message)
+internal sealed class SessionException(SessionError error, string message) : Exception(message)
 {
     public SessionError Error { get; } = error;
 }

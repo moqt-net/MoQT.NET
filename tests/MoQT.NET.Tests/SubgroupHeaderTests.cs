@@ -46,7 +46,7 @@ public class SubgroupHeaderTests
     public async Task A_header_that_ends_early_is_a_protocol_violation(string bytes) =>
         Assert.Equal(
             SessionError.ProtocolViolation,
-            (await Assert.ThrowsAsync<MoqtException>(async () => await ReadAsync(Convert.FromHexString(bytes)))).Error);
+            (await Assert.ThrowsAsync<SessionException>(async () => await ReadAsync(Convert.FromHexString(bytes)))).Error);
 
     private static async Task<SubgroupHeader> ReadAsync(byte[] bytes)
     {

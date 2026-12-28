@@ -81,7 +81,7 @@ public class SubgroupTests
         await stream.WriteAsync(Convert.FromHexString(bytes), endStream: true);
         SubgroupReader reader = await AcceptAsync();
 
-        MoqtException error = await Assert.ThrowsAsync<MoqtException>(async () =>
+        SessionException error = await Assert.ThrowsAsync<SessionException>(async () =>
         {
             while (await reader.ReadAsync())
             {
@@ -96,7 +96,7 @@ public class SubgroupTests
     {
         var reader = new TransportReader(new TestStream(Convert.FromHexString("00ffffffffffffffffff"), atATime: 100));
 
-        MoqtException error = await Assert.ThrowsAsync<MoqtException>(async () => await new SubgroupReader(reader, Header(hasProperties: true)).ReadAsync());
+        SessionException error = await Assert.ThrowsAsync<SessionException>(async () => await new SubgroupReader(reader, Header(hasProperties: true)).ReadAsync());
 
         Assert.Equal(SessionError.InternalError, error.Error);
     }
@@ -116,7 +116,7 @@ public class SubgroupTests
         Assert.Empty(reported);
 
         Assert.Equal(1, await reader.ReadPayloadAsync(new byte[2]));
-        MoqtException error = await Assert.ThrowsAsync<MoqtException>(async () => await reader.ReadPayloadAsync(new byte[2])); // Ends too early.
+        SessionException error = await Assert.ThrowsAsync<SessionException>(async () => await reader.ReadPayloadAsync(new byte[2])); // Ends too early.
         Assert.Same(error, Assert.Single(reported));
     }
 

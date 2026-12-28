@@ -51,7 +51,7 @@ internal readonly record struct TrackName
         }
         catch (ArgumentException e)
         {
-            throw new MoqtException(SessionError.ProtocolViolation, e.Message);
+            throw new SessionException(SessionError.ProtocolViolation, e.Message);
         }
     }
 

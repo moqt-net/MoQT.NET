@@ -105,7 +105,7 @@ internal sealed class MoqtSession
         }
         catch (TimeoutException)
         {
-            await EndAsync(new MoqtException(SessionError.GoawayTimeout, "The other side didn't close the session in time.")).ConfigureAwait(false);
+            await EndAsync(new SessionException(SessionError.GoawayTimeout, "The other side didn't close the session in time.")).ConfigureAwait(false);
         }
     }
 
@@ -214,7 +214,7 @@ internal sealed class MoqtSession
         {
             request.Cancel();
             cancellationToken.ThrowIfCancellationRequested();
-            if (e is MoqtException)
+            if (e is SessionException)
             {
                 await EndAsync(e).ConfigureAwait(false);
             }
@@ -251,7 +251,7 @@ internal sealed class MoqtSession
         Interlocked.CompareExchange(ref _error, error, null); // The first error is the cause of any others.
         SessionError code = error switch
         {
-            MoqtException broken => broken.Error,
+            SessionException broken => broken.Error,
             QuicException => SessionError.NoError,
             _ => SessionError.InternalError, // A fault of our own.
         };
@@ -273,7 +273,7 @@ internal sealed class MoqtSession
         }
 
         await stream.WritingEnded.ConfigureAwait(false);
-        throw new MoqtException(SessionError.ProtocolViolation, "The other side stopped reading the control stream.");
+        throw new SessionException(SessionError.ProtocolViolation, "The other side stopped reading the control stream.");
     }
 
     private void WriteGoaway(MessageWriter writer)
@@ -341,7 +341,7 @@ internal sealed class MoqtSession
         }
         else
         {
-            throw new MoqtException(SessionError.ProtocolViolation, $"A stream starts with the unknown type 0x{type:x}.");
+            throw new SessionException(SessionError.ProtocolViolation, $"A stream starts with the unknown type 0x{type:x}.");
         }
     }
 
@@ -518,7 +518,7 @@ internal sealed class MoqtSession
         {
             if (id % 2 != _nextPeerRequestId % 2 || id < _nextPeerRequestId || !_earlyRequestIds.Add(id))
             {
-                throw new MoqtException(SessionError.InvalidRequestId, $"The request ID {id} is wrong or was used before.");
+                throw new SessionException(SessionError.InvalidRequestId, $"The request ID {id} is wrong or was used before.");
             }
 
             _afterPeerRequests = Math.Max(_afterPeerRequests, id + 2);
@@ -537,7 +537,7 @@ internal sealed class MoqtSession
     private Task StopAsync(Subscription subscription, Exception error)
     {
         subscription.Cancel();
-        return error is MoqtException ? EndAsync(error) : Task.CompletedTask;
+        return error is SessionException ? EndAsync(error) : Task.CompletedTask;
     }
 
     private async Task ReadControlStreamAsync(TransportReader reader)
@@ -550,7 +550,7 @@ internal sealed class MoqtSession
                 if (type != GoawayMessage.Type || !_goaway.TrySetResult(GoawayMessage.Read(
                     (await reader.ReadBodyAsync().ConfigureAwait(false)).Span, _isServer, _connection.Draft.HasRequestIdInGoaway)))
                 {
-                    throw new MoqtException(SessionError.ProtocolViolation, $"The control stream has a message of the type 0x{type:x}, which can't be there.");
+                    throw new SessionException(SessionError.ProtocolViolation, $"The control stream has a message of the type 0x{type:x}, which can't be there.");
                 }
             }
         }
@@ -559,19 +559,19 @@ internal sealed class MoqtSession
             // Reset, which is as bad as ending it.
         }
 
-        throw new MoqtException(SessionError.ProtocolViolation, "The other side closed its control stream.");
+        throw new SessionException(SessionError.ProtocolViolation, "The other side closed its control stream.");
     }
 
     private void OnSetup(SetupMessage setup)
     {
         if (!_isServer && setup.Authority is not null)
         {
-            throw new MoqtException(SessionError.InvalidAuthority, "The server sent an authority.");
+            throw new SessionException(SessionError.InvalidAuthority, "The server sent an authority.");
         }
 
         if (!_isServer && setup.Path is not null)
         {
-            throw new MoqtException(SessionError.InvalidPath, "The server sent a path.");
+            throw new SessionException(SessionError.InvalidPath, "The server sent a path.");
         }
 
         if (_isServer)
@@ -581,7 +581,7 @@ internal sealed class MoqtSession
 
         if (!_peerSetup.TrySetResult(setup))
         {
-            throw new MoqtException(SessionError.ProtocolViolation, "The other side opened a second control stream.");
+            throw new SessionException(SessionError.ProtocolViolation, "The other side opened a second control stream.");
         }
     }
 }

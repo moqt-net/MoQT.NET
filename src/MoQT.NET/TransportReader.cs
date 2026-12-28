@@ -96,7 +96,7 @@ internal sealed class TransportReader(ITransportStream stream)
         }
     }
 
-    private static MoqtException EndedEarly() => new(SessionError.ProtocolViolation, "A stream ends in the middle of a message.");
+    private static SessionException EndedEarly() => new(SessionError.ProtocolViolation, "A stream ends in the middle of a message.");
 
     /// <summary>Waits for more bytes. Returns false if the stream has ended.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]

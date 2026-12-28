@@ -140,7 +140,7 @@ public class DatagramTests
 
         Send(bytes);
 
-        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(await _session.Closed.WaitAsync(Cancel)).Error);
+        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(await _session.Closed.WaitAsync(Cancel)).Error);
     }
 
     // Section "Malformed Tracks": the subscriber "MUST cancel any corresponding subscription". A mandatory track property can't be on an object.

@@ -56,7 +56,7 @@ public class MessageParametersTests
     [InlineData("01" + "20")] // No value.
     [InlineData("02" + "0201" + "ffffffffffffffffff" + "00")] // A type over 2^64 - 1.
     public void Breaking_a_rule_is_a_protocol_violation(string bytes) =>
-        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<MoqtException>(() => Read(bytes)).Error);
+        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<SessionException>(() => Read(bytes)).Error);
 
     // Draft 18 has fewer parameters, and puts others in the answer to a PUBLISH.
     [Theory]

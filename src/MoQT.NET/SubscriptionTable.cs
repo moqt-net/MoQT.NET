@@ -56,7 +56,7 @@ internal sealed class SubscriptionTable(bool hasOnePerTrack = false)
             {
                 throw other.Track == subscription.Track
                     ? new NotSupportedException("The publisher uses one alias for two subscriptions to this track, so their objects can't be told apart.")
-                    : new MoqtException(SessionError.DuplicateTrackAlias, $"Two tracks have the alias {alias}.");
+                    : new SessionException(SessionError.DuplicateTrackAlias, $"Two tracks have the alias {alias}.");
             }
 
             _subscriptions[alias] = subscription;

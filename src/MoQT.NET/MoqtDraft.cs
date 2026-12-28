@@ -53,5 +53,5 @@ internal abstract class MoqtDraft
 
     public override string ToString() => $"Draft{Number}";
 
-    protected static MoqtException UnknownFilter(ulong type) => new(SessionError.ProtocolViolation, $"A filter has the unknown type {type}.");
+    protected static SessionException UnknownFilter(ulong type) => new(SessionError.ProtocolViolation, $"A filter has the unknown type {type}.");
 }

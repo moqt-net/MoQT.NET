@@ -27,7 +27,7 @@ internal sealed record RequestErrorMessage(RequestError ErrorCode, string Reason
             message = message with { Redirect = new(Encoding.UTF8.GetString(reader.ReadBytes()), TrackName.Read(ref reader)) };
             if (isServer && message.Redirect.Uri != "")
             {
-                throw new MoqtException(SessionError.ProtocolViolation, "A client can't send a server to another URI.");
+                throw new SessionException(SessionError.ProtocolViolation, "A client can't send a server to another URI.");
             }
         }
 

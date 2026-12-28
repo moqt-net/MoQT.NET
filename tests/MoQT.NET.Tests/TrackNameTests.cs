@@ -59,7 +59,7 @@ public class TrackNameTests
         Exception? read = Record.Exception(() => _ = Read(writer.Written.ToArray()));
 
         Assert.Equal(isAllowed ? null : typeof(ArgumentException), created?.GetType());
-        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (read as MoqtException)?.Error);
+        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (read as SessionException)?.Error);
     }
 
     [Fact]
@@ -73,7 +73,7 @@ public class TrackNameTests
 
             if (Record.Exception(() => _ = Read(bytes)) is { } error)
             {
-                Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(error).Error);
+                Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(error).Error);
             }
         }
     }
