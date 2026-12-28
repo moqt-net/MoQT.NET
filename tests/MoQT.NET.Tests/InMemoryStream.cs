@@ -43,8 +43,9 @@ internal sealed class InMemoryStream(
             int count = (int)Math.Min(result.Buffer.Length, buffer.Length);
             ReadOnlySequence<byte> bytes = result.Buffer.Slice(0, count);
             bytes.CopyTo(buffer.Span);
+            bool isLast = result.IsCompleted && count == result.Buffer.Length;
             reader.AdvanceTo(bytes.End); // From here on, the pipe can use them again.
-            if (count == 0)
+            if (isLast)
             {
                 readingEnded.TrySetResult(null);
             }
@@ -62,20 +63,22 @@ internal sealed class InMemoryStream(
         LastWrite = bytes.ToArray();
         try
         {
+            if (endStream && !writingEnded.Task.IsCompleted)
+            {
+                writer!.Write(bytes.Span);
+                writer!.Complete(); // At once, so that whoever reads the last bytes sees that they are.
+                return;
+            }
+
             FlushResult result = await writer!.WriteAsync(bytes, ended);
             if (result.IsCompleted || result.IsCanceled)
             {
                 throw new QuicException("The other side stopped reading, or this side reset the stream.");
             }
         }
-        catch (OperationCanceledException)
+        catch (Exception e) when (e is OperationCanceledException or InvalidOperationException)
         {
-            throw new QuicException("The connection ended.");
-        }
-
-        if (endStream)
-        {
-            writer.Complete();
+            throw new QuicException("The connection ended, or this side reset the stream.");
         }
     }
 

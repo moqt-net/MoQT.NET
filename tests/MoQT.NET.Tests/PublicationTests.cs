@@ -482,6 +482,65 @@ public class PublicationTests
         }
     }
 
+    // Section "Delivery Timeouts and Data Reliability": the time starts when the publisher has the object, wherever it waits then. DELIVERY_TIMEOUT is 0x2.
+    [Theory]
+    [InlineData(500, false)]
+    [InlineData(1000, true)]
+    public async Task An_object_can_have_waited_before_it_is_sent(int waited, bool isTooLate)
+    {
+        (Publication publication, _) = await AcceptByHandAsync("030007" + "00" + Track + "00", "0283e8");
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+        await sender.WriteAsync(0, new byte[] { 1 });
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+        await ReadAsync(stream, count: 100);
+
+        await sender.WriteAsync(1, new byte[] { 2 }, waited: TimeSpan.FromMilliseconds(waited));
+
+        if (isTooLate)
+        {
+            Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1))).ErrorCode);
+        }
+        else
+        {
+            Assert.Equal("000102", await ReadAsync(stream, count: 100));
+        }
+    }
+
+    // The same section: the subgroup's time starts when the publisher is "notified of this fact by the application", and not when the end is sent.
+    [Theory]
+    [InlineData(0, 1_000_000)]
+    [InlineData(500, 1)]
+    public async Task A_subgroup_can_end_while_some_of_it_still_waits(int waited, int length)
+    {
+        (Publication publication, _) = await AcceptByHandAsync("03000a" + "00" + Track + "01" + "0681f4");
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+        Task writing = sender.WriteAsync(0, new byte[length]).AsTask();
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+
+        sender.StartEnding(TimeSpan.FromMilliseconds(waited));
+
+        await writing.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await sender.EndAsync();
+        await sender.Arrived.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1))).ErrorCode);
+    }
+
+    // Section "Subgroup Header": without the bit 0x40, the first object isn't the subgroup's first. With 0x08, the end of the stream is the end of the group.
+    [Fact]
+    public async Task A_subgroup_can_start_later_and_says_when_all_of_it_has_arrived()
+    {
+        (Publication publication, _) = await AcceptByHandAsync("030007" + "00" + Track + "00");
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 5, priority: 3, startsSubgroup: false, endsGroup: true);
+        await sender.WriteAsync(2, new byte[] { 1 });
+        await sender.EndAsync();
+        await Task.Delay(50, Cancel);
+        Assert.False(sender.Arrived.IsCompleted);
+
+        Assert.Equal("18" + "01" + "05" + "03" + "020101", await ReadAsync(await _client.AcceptStreamAsync(Cancel), count: 100));
+
+        await sender.Arrived.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+    }
+
     // An application that writes an object now and then doesn't lose the stream in between.
     [Fact]
     public async Task Only_waiting_counts_and_not_the_time_between_objects()
