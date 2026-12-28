@@ -13,17 +13,18 @@ internal sealed class InMemoryConnection : ITransportConnection
     private readonly CancellationTokenSource _ended;
     private InMemoryConnection _peer = null!;
 
-    private InMemoryConnection(CancellationTokenSource ended) => _ended = ended;
+    private InMemoryConnection(CancellationTokenSource ended, MoqtDraft draft) => (_ended, Draft) = (ended, draft);
 
-    public MoqtDraft Draft => MoqtDraft.Draft22;
+    public MoqtDraft Draft { get; }
 
     public Task<QuicException> Closed => _closed.Task;
 
-    public static (InMemoryConnection Client, InMemoryConnection Server) CreatePair()
+    public static (InMemoryConnection Client, InMemoryConnection Server) CreatePair(MoqtDraft? draft = null)
     {
+        draft ??= MoqtDraft.Draft22;
         var ended = new CancellationTokenSource();
-        var client = new InMemoryConnection(ended);
-        var server = new InMemoryConnection(ended) { _peer = client };
+        var client = new InMemoryConnection(ended, draft);
+        var server = new InMemoryConnection(ended, draft) { _peer = client };
         client._peer = server;
         return (client, server);
     }
