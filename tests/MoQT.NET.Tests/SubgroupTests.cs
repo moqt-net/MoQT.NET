@@ -1,3 +1,5 @@
+using MoQT.NET.Quic;
+
 namespace MoQT.NET.Tests;
 
 // Drafts 18 and 22, sections "Subgroup Header" and "Closing Subgroup Streams", unless a test names another one.
@@ -97,6 +99,39 @@ public class SubgroupTests
         var error = await Assert.ThrowsAsync<MoqtException>(async () => await new SubgroupReader(reader, Header(hasProperties: true)).ReadAsync());
 
         Assert.Equal(SessionError.InternalError, error.Error);
+    }
+
+    [Fact]
+    public async Task Only_a_broken_rule_is_reported_to_the_session()
+    {
+        var reported = new List<Exception>();
+        var reader = new SubgroupReader(new TransportReader(new TestStream([0, 2, 0xaa], atATime: 100)), Header(hasProperties: false), error =>
+        {
+            reported.Add(error);
+            return Task.CompletedTask;
+        });
+        await reader.ReadAsync();
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await reader.ReadPayloadAsync(Memory<byte>.Empty));
+        Assert.Empty(reported);
+
+        Assert.Equal(1, await reader.ReadPayloadAsync(new byte[2]));
+        var error = await Assert.ThrowsAsync<MoqtException>(async () => await reader.ReadPayloadAsync(new byte[2])); // Ends too early.
+        Assert.Same(error, Assert.Single(reported));
+    }
+
+    [Fact]
+    public async Task Cancelling_stops_the_sender()
+    {
+        ITransportStream sender = await OpenAsync();
+        await sender.WriteAsync(new byte[] { 0x30, 7, 5 }, endStream: false);
+        SubgroupReader reader = await AcceptAsync();
+        ValueTask<bool> reading = reader.ReadAsync();
+
+        reader.Cancel();
+
+        await Assert.ThrowsAsync<QuicException>(async () => await reading);
+        await Assert.ThrowsAsync<QuicException>(async () => await sender.WriteAsync(new byte[1], endStream: false));
     }
 
     [Fact]

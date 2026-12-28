@@ -1,7 +1,10 @@
 namespace MoQT.NET;
 
 /// <summary>Reads the objects of a subgroup. Drafts 18 and 22, section "Subgroup Header".</summary>
-internal sealed class SubgroupReader(TransportReader reader, SubgroupHeader header)
+/// <param name="reader">The stream, after its header.</param>
+/// <param name="header">What the stream said about all its objects.</param>
+/// <param name="onViolation">Closes the session if the stream breaks a rule.</param>
+internal sealed class SubgroupReader(TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null)
 {
     private const int MaxPropertiesLength = 65_536; // A limit of this library. The drafts have none.
 
@@ -23,7 +26,28 @@ internal sealed class SubgroupReader(TransportReader reader, SubgroupHeader head
     public ulong PayloadLength { get; private set; }
 
     /// <summary>Goes on to the next object, passing over what's left of the last payload. Returns false at the end of the subgroup.</summary>
-    public async ValueTask<bool> ReadAsync()
+    public ValueTask<bool> ReadAsync() => CheckAsync(ReadObjectAsync());
+
+    /// <summary>Waits for a part of the payload and copies it into <paramref name="buffer"/>. Returns 0 at the end of the payload.</summary>
+    public ValueTask<int> ReadPayloadAsync(Memory<byte> buffer) => CheckAsync(ReadPartAsync(buffer));
+
+    /// <summary>Tells the other side that the rest isn't wanted.</summary>
+    public void Cancel() => reader.Cancel();
+
+    private async ValueTask<T> CheckAsync<T>(ValueTask<T> reading)
+    {
+        try
+        {
+            return await reading.ConfigureAwait(false);
+        }
+        catch (MoqtException e) when (onViolation is not null)
+        {
+            await onViolation(e).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async ValueTask<bool> ReadObjectAsync()
     {
         await reader.SkipAsync(_payloadLeft).ConfigureAwait(false);
         _payloadLeft = 0;
@@ -55,14 +79,14 @@ internal sealed class SubgroupReader(TransportReader reader, SubgroupHeader head
         return true;
     }
 
-    /// <summary>Waits for a part of the payload and copies it into <paramref name="buffer"/>. Returns 0 at the end of the payload.</summary>
-    public async ValueTask<int> ReadPayloadAsync(Memory<byte> buffer)
+    private async ValueTask<int> ReadPartAsync(Memory<byte> buffer)
     {
         if (_payloadLeft == 0)
         {
             return 0;
         }
 
+        ArgumentOutOfRangeException.ThrowIfZero(buffer.Length);
         int count = await reader.ReadSomeAsync(buffer[..(int)Math.Min((ulong)buffer.Length, _payloadLeft)]).ConfigureAwait(false);
         _payloadLeft -= (ulong)count;
         return count;

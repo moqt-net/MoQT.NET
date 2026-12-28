@@ -68,17 +68,18 @@ internal sealed class InMemoryConnection : ITransportConnection
 
 internal sealed class InMemoryStream(PipeReader? reader, PipeWriter? writer, CancellationToken ended) : ITransportStream
 {
+    private volatile bool _hasStopped;
+
     public bool IsBidirectional => reader is not null && writer is not null;
 
     public async ValueTask<int> ReadAsync(Memory<byte> buffer)
     {
         try
         {
-            ReadResult result = await reader!.ReadAsync(ended);
+            ReadResult result = _hasStopped ? throw Stopped : await reader!.ReadAsync(ended);
             if (result.IsCanceled)
             {
-                reader.Complete();
-                throw new QuicException("This side stopped reading.");
+                throw Stopped;
             }
 
             int count = (int)Math.Min(result.Buffer.Length, buffer.Length);
@@ -113,7 +114,14 @@ internal sealed class InMemoryStream(PipeReader? reader, PipeWriter? writer, Can
         }
     }
 
+    private static QuicException Stopped => new("This side stopped reading.");
+
     public void Reset(ulong errorCode) => writer!.Complete(new QuicException("Reset there.", errorCode));
 
-    public void StopReading(ulong errorCode) => reader!.CancelPendingRead();
+    public void StopReading(ulong errorCode)
+    {
+        _hasStopped = true;
+        reader!.CancelPendingRead();
+        reader.Complete(); // The other side can't write any more.
+    }
 }
