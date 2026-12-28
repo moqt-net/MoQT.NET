@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
@@ -134,27 +135,33 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     [Fact]
     public async Task A_stream_with_a_higher_priority_overtakes_the_others()
     {
-        const byte Important = 1;
-        List<QuicStream> streams = [];
-        for (int i = 0; i < 50; i++)
+        ushort[] priorities = [0, 0, ushort.MaxValue];
+        var arrived = new ConcurrentQueue<ushort>();
+        List<QuicStream> senders = [];
+        List<Task> reading = [];
+        foreach (ushort priority in priorities)
         {
-            streams.Add(await _client.OpenStreamAsync(bidirectional: false, Cancel, priority: 0));
+            (QuicStream sender, QuicStream receiver) = await OpenAsync(_client, _server, priority);
+            senders.Add(sender);
+            reading.Add(receiver.ReadAsync(new WatchedMemory(() => arrived.Enqueue(priority)).Memory).AsTask());
         }
 
-        streams.Add(await _client.OpenStreamAsync(bidirectional: false, Cancel, priority: ushort.MaxValue));
-        byte[] bytes = new byte[60_000];
-        byte[] important = [.. Enumerable.Repeat(Important, bytes.Length)];
-        Task[] writing = [.. streams.Select(stream => stream.WriteAsync(stream == streams[^1] ? important : bytes, endStream: true).AsTask())];
-
-        var arrived = new ConcurrentQueue<byte>();
-        await Task.WhenAll(writing.Select(async _ =>
+        // MsQuic sends on the thread that also brings events. Holding it here lets every write wait in line first.
+        using var held = new SemaphoreSlim(0);
+        using var letGo = new ManualResetEventSlim();
+        (QuicStream waker, QuicStream woken) = await OpenAsync(_server, _client);
+        ValueTask<int> holding = woken.ReadAsync(new WatchedMemory(() =>
         {
-            QuicStream stream = await _server.AcceptStreamAsync(Cancel);
-            arrived.Enqueue((await ReadToEndAsync(stream, bufferSize: 60_000))[0]);
-        }));
-        await Task.WhenAll(writing);
+            held.Release();
+            letGo.Wait();
+        }).Memory);
+        await waker.WriteAsync(new byte[1], endStream: false);
+        await held.WaitAsync(Cancel);
+        Task[] writing = [.. senders.Select(sender => sender.WriteAsync(new byte[60_000], endStream: false).AsTask())];
+        letGo.Set();
 
-        Assert.Contains(Important, arrived.Take(40));
+        await Task.WhenAll([.. reading, .. writing, holding.AsTask()]);
+        Assert.Equal(ushort.MaxValue, arrived.First());
     }
 
     // Drafts 18 and 22, section "Stream Reset Error Codes": 0x1 is CANCELLED.
@@ -227,6 +234,17 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
         Assert.Equal(0x3ul, (await Assert.ThrowsAsync<QuicException>(async () => await stream.WriteAsync(new byte[1], endStream: false))).ErrorCode);
     }
 
+    /// <summary>Opens a stream and sends a byte on it, so that the other side has it too.</summary>
+    private static async Task<(QuicStream Sender, QuicStream Receiver)> OpenAsync(
+        QuicConnection from, QuicConnection to, ushort priority = QuicStream.DefaultPriority)
+    {
+        QuicStream sender = await from.OpenStreamAsync(bidirectional: false, Cancel, priority);
+        await sender.WriteAsync(new byte[1], endStream: false);
+        QuicStream receiver = await to.AcceptStreamAsync(Cancel);
+        Assert.Equal(1, await receiver.ReadAsync(new byte[1]));
+        return (sender, receiver);
+    }
+
     private static async Task<byte[]> ReadToEndAsync(QuicStream stream, int bufferSize)
     {
         var received = new MemoryStream();
@@ -237,5 +255,29 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
         }
 
         return received.ToArray();
+    }
+
+    /// <summary>Room for one byte, which runs some code on MsQuic's thread when the byte arrives.</summary>
+    private sealed class WatchedMemory(Action onArrival) : MemoryManager<byte>
+    {
+        private readonly byte[] _byte = new byte[1];
+
+        public override Memory<byte> Memory => CreateMemory(_byte.Length);
+
+        public override Span<byte> GetSpan()
+        {
+            onArrival();
+            return _byte;
+        }
+
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+
+        public override void Unpin()
+        {
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+        }
     }
 }
