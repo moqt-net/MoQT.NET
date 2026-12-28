@@ -161,8 +161,8 @@ internal sealed class Publication(
         }
         catch (RequestException e)
         {
-            await request.SendAsync(e.Error.Write).ConfigureAwait(false);
-            await EndAsync(PublishDoneStatus.UpdateFailed, e.Error.Reason).ConfigureAwait(false);
+            await request.SendAsync(e.Answer.Write).ConfigureAwait(false);
+            await EndAsync(PublishDoneStatus.UpdateFailed, e.Answer.Reason).ConfigureAwait(false);
             return;
         }
 

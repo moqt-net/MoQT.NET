@@ -185,7 +185,7 @@ public class RequestMessageTests
 
         RequestException error = Assert.Throws<RequestException>(message.Parameters.ThrowIfUnsupported);
 
-        Assert.Equal((RequestError.InvalidFilter, null), (error.Error.ErrorCode, error.Error.RetryInterval));
+        Assert.Equal((RequestError.InvalidFilter, null), (error.Error, error.RetryInterval));
     }
 
     private static byte[] Bytes(string hex) => Convert.FromHexString(hex);

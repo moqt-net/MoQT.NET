@@ -131,7 +131,7 @@ public class MoqtSessionTests
         MoqtSession session = await connecting;
         Assert.Equal(new GoawayMessage("moqt://b", Timeout: 5), await session.Goaway.WaitAsync(Cancel));
         RequestException refusal = await Assert.ThrowsAsync<RequestException>(() => session.SubscribeAsync(new(["a"], "b"), new(), Cancel));
-        Assert.Equal(0x6ul, (ulong)refusal.Error.ErrorCode);
+        Assert.Equal(0x6ul, (ulong)refusal.Error);
         Assert.False(session.Closed.IsCompleted);
     }
 

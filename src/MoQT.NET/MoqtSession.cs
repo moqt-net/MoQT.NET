@@ -430,7 +430,7 @@ internal sealed class MoqtSession
         }
         catch (RequestException e)
         {
-            await request.SendAsync(e.Error.Write, endStream: true).ConfigureAwait(false);
+            await request.SendAsync(e.Answer.Write, endStream: true).ConfigureAwait(false);
         }
     }
 
