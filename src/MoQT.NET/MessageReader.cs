@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace MoQT.NET;
 
 /// <summary>Reads the body of a message. Anything that doesn't fit in it is a protocol violation.</summary>
@@ -44,6 +46,15 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         ReadOnlySpan<byte> bytes = _rest[..(int)length];
         _rest = _rest[(int)length..];
         return bytes;
+    }
+
+    /// <summary>Drafts 18 and 22, section "Reason Phrase Structure".</summary>
+    public string ReadReason()
+    {
+        ReadOnlySpan<byte> reason = ReadBytes();
+        return reason.Length <= MessageWriter.MaxReasonLength
+            ? Encoding.UTF8.GetString(reason)
+            : throw new MoqtException(SessionError.ProtocolViolation, "A reason is too long.");
     }
 
     /// <summary>A track's own properties take up the rest of the message.</summary>

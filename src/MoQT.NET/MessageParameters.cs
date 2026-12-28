@@ -139,9 +139,20 @@ internal sealed class MessageParameters
         }
     }
 
+    /// <summary>Draft 22, section "Range Filters": they're only for a side that says how many it takes, and we never do.</summary>
+    public void ThrowIfUnsupported()
+    {
+        if (_values.Exists(value => IsRangeFilter(value.Type)))
+        {
+            throw new RequestException(new(RequestError.InvalidFilter, RetryInterval: 0, "Range filters aren't supported."));
+        }
+    }
+
     // Sections "Authorization Token Compression" and "Range Filters"
-    private static bool CanRepeat(ParameterType type) => type is ParameterType.AuthorizationToken
-        or ParameterType.SubgroupFilter or ParameterType.ObjectIdFilter or ParameterType.PriorityFilter or ParameterType.ObjectPropertyFilter;
+    private static bool CanRepeat(ParameterType type) => type == ParameterType.AuthorizationToken || IsRangeFilter(type);
+
+    private static bool IsRangeFilter(ParameterType type) => type is ParameterType.SubgroupFilter
+        or ParameterType.ObjectIdFilter or ParameterType.PriorityFilter or ParameterType.ObjectPropertyFilter;
 
     private static object ReadValue(ref MessageReader reader, ParameterType type, MoqtDraft draft) => type switch
     {
