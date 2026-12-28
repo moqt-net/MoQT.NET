@@ -25,4 +25,14 @@ internal sealed class MoqtDraft22() : MoqtDraft(22)
             _ => throw UnknownFilter(number),
         };
     }
+
+    // Sections "SUBSCRIBE", "SUBSCRIBE_OK", "PUBLISH" and "REQUEST_OK".
+    public override ReadOnlySpan<byte> ParametersOf(ParameterScope scope) => scope switch
+    {
+        ParameterScope.Subscribe => [0x02, 0x03, 0x04, 0x06, 0x10, 0x20, 0x21, 0x22, 0x23, 0x25, 0x26, 0x27, 0x28, 0x32, 0x35],
+        ParameterScope.SubscribeOk => [0x08, 0x09],
+        ParameterScope.Publish => [0x02, 0x03, 0x06, 0x08, 0x09, 0x10, 0x20, 0x21, 0x22],
+        ParameterScope.PublishOk => [0x08],
+        _ => throw new ArgumentOutOfRangeException(nameof(scope)),
+    };
 }
