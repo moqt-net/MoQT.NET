@@ -7,9 +7,12 @@ namespace MoQT.NET.Quic;
 /// <summary>A QUIC connection. MsQuic reports everything through <see cref="OnEvent"/>, one event at a time.</summary>
 internal sealed class QuicConnection : IAsyncDisposable
 {
+    private const int MaxWaitingDatagrams = 256;
+
     private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<QuicException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Channel<QuicStream> _streams = Channel.CreateUnbounded<QuicStream>(); // MsQuic limits how many there can be.
+    private readonly Channel<byte[]> _datagrams = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(MaxWaitingDatagrams) { FullMode = BoundedChannelFullMode.DropOldest });
     private readonly Func<QuicConnection, bool>? _onConnected;
     private readonly Lock _handleLock = new();
     private readonly GCHandle _self;
@@ -42,6 +45,9 @@ internal sealed class QuicConnection : IAsyncDisposable
 
     /// <summary>The draft both sides agreed on.</summary>
     public MoqtDraft Draft { get; private set; }
+
+    /// <summary>How many bytes a datagram can hold now, or 0 if the other side takes none. It changes with the network path.</summary>
+    public int MaxDatagramSize { get; private set; }
 
     /// <summary>Completes when the connection has ended, with the reason. It never fails.</summary>
     public Task<QuicException> Closed => _closed.Task;
@@ -106,17 +112,28 @@ internal sealed class QuicConnection : IAsyncDisposable
     }
 
     /// <summary>Waits for the other side to open a stream.</summary>
-    public async Task<QuicStream> AcceptStreamAsync(CancellationToken cancellationToken)
+    public Task<QuicStream> AcceptStreamAsync(CancellationToken cancellationToken) => TakeAsync(_streams, cancellationToken);
+
+    /// <summary>Sends a copy of the bytes, at most <see cref="MaxDatagramSize"/>. They can get lost on the way.</summary>
+    public unsafe void SendDatagram(ReadOnlySpan<byte> bytes)
     {
-        try
+        // MsQuic uses both the buffer and its bytes until it reports the datagram as sent or cancelled.
+        var buffer = (MsQuic.Buffer*)NativeMemory.Alloc((nuint)(sizeof(MsQuic.Buffer) + bytes.Length));
+        *buffer = new() { Length = (uint)bytes.Length, Data = (byte*)(buffer + 1) };
+        bytes.CopyTo(new Span<byte>(buffer->Data, bytes.Length));
+        lock (_handleLock)
         {
-            return await _streams.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (ChannelClosedException)
-        {
-            throw await Closed.ConfigureAwait(false);
+            int status = MsQuic.Api->DatagramSend(_handle, buffer, 1, 0, buffer);
+            if (MsQuic.Failed(status))
+            {
+                NativeMemory.Free(buffer);
+                throw _closeReason ?? new QuicException($"Sending {bytes.Length} bytes in a datagram failed with MsQuic status 0x{status:x}.");
+            }
         }
     }
+
+    /// <summary>Waits for a datagram. If too many are waiting, the oldest are dropped.</summary>
+    public Task<byte[]> ReceiveDatagramAsync(CancellationToken cancellationToken) => TakeAsync(_datagrams, cancellationToken);
 
     /// <summary>Ends the connection and tells the other side why.</summary>
     public Task<QuicException> CloseAsync(ulong errorCode)
@@ -145,12 +162,34 @@ internal sealed class QuicConnection : IAsyncDisposable
             case MsQuic.ConnectionEvent.PeerStreamStarted:
                 self._streams.Writer.TryWrite(QuicStream.Accept(e->PeerStream, bidirectional: (e->PeerStreamFlags & MsQuic.UnidirectionalStream) == 0));
                 break;
+            case MsQuic.ConnectionEvent.DatagramStateChanged:
+                self.MaxDatagramSize = e->MaxDatagramSize;
+                break;
+            case MsQuic.ConnectionEvent.DatagramReceived:
+                self._datagrams.Writer.TryWrite(new ReadOnlySpan<byte>(e->Datagram->Data, (int)e->Datagram->Length).ToArray());
+                break;
+            case MsQuic.ConnectionEvent.DatagramSendStateChanged:
+                NativeMemory.Free(e->DatagramSendContext);
+                e->DatagramSendContext = null; // Later events for this datagram get this value.
+                break;
             case MsQuic.ConnectionEvent.ShutdownComplete:
                 self.OnShutdownComplete();
                 break;
         }
 
         return 0;
+    }
+
+    private async Task<T> TakeAsync<T>(Channel<T> waiting, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await waiting.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ChannelClosedException)
+        {
+            throw await Closed.ConfigureAwait(false);
+        }
     }
 
     private unsafe void Start(string host, ushort port, QuicConfiguration configuration)
@@ -200,5 +239,6 @@ internal sealed class QuicConnection : IAsyncDisposable
         _ = _connected.Task.Exception; // Seen, even if nobody is waiting to connect.
         _closed.TrySetResult(reason);
         _streams.Writer.Complete();
+        _datagrams.Writer.Complete();
     }
 }
