@@ -15,7 +15,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     public async ValueTask WriteAsync(
         ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default)
     {
-        if (_isRefused || !publication.Includes(new(header.GroupId, objectId)))
+        if (!publication.Includes(new(header.GroupId, objectId)) || _isRefused)
         {
             _hasGap = true;
             return;

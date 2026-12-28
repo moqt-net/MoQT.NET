@@ -14,9 +14,14 @@ internal sealed class Publication(
     ITransportConnection connection, RequestStream request, ulong trackAlias, MessageParameters wishes, Location? largest)
 {
     private const byte DefaultPriority = 128; // Sections "SUBSCRIBER PRIORITY Parameter" and "DEFAULT PUBLISHER PRIORITY"
+    private const ulong UpdateFailed = 0x8; // Section "Publish Done Codes"
 
     private readonly CancellationTokenSource _over = new();
-    private readonly LocationRange _range = (wishes.Filter ?? default).Resolve(largest);
+    private readonly Lock _lock = new();
+    private LocationRange _range = (wishes.Filter ?? default).Resolve(largest);
+    private Location? _largest = largest;
+    private byte _priority = wishes.SubscriberPriority ?? DefaultPriority;
+    private bool _isPaused = wishes.Forward == false;
     private ulong _streamCount;
 
     /// <summary>Cancelled when either side ends the subscription.</summary>
@@ -31,26 +36,36 @@ internal sealed class Publication(
         new(this, new(trackAlias, groupId, subgroupId, priority, hasProperties, EndsGroup: false, StartsSubgroup: true));
 
     /// <summary>Tells the subscriber that there won't be anything new. Subgroups that haven't ended are cut off.</summary>
-    public ValueTask EndAsync(ulong statusCode, string reason)
+    public Task EndAsync(ulong statusCode, string reason)
     {
         _over.Cancel();
-        new PublishDoneMessage(statusCode, _streamCount, reason).Write(request.Writer);
-        return request.SendAsync(endStream: true);
+        return request.SendAsync(new PublishDoneMessage(statusCode, _streamCount, reason).Write, endStream: true);
     }
 
-    /// <summary>Whether the subscriber wants an object now. Section "Pausing Subscriptions": it can also want nothing for a while.</summary>
-    public bool Includes(Location location) =>
-        wishes.Forward != false && !Over.IsCancellationRequested && !_range.StartsAfter(location) && !_range.EndsBefore(location);
+    /// <summary>
+    /// Whether the subscriber wants an object now. Section "Pausing Subscriptions": it can also want nothing for a while.
+    /// Ask this for every object, because each counts for the largest one that the publisher tells about.
+    /// </summary>
+    public bool Includes(Location location)
+    {
+        lock (_lock)
+        {
+            _largest = _largest is { } last && last.IsAtLeast(location) ? last : location;
+            return !_isPaused && !Over.IsCancellationRequested && !_range.StartsAfter(location) && !_range.EndsBefore(location);
+        }
+    }
 
-    /// <summary>Waits for the subscriber to cancel. If it only stops talking, the subscription goes on.</summary>
-    public async Task RunAsync()
+    /// <summary>Follows what the subscriber changes until it cancels. If it only stops talking, the subscription goes on.</summary>
+    public async Task RunAsync(Action<ulong> checkRequestId)
     {
         Task ending = WaitForEndAsync();
         try
         {
-            if ((await request.ReadAsync().ConfigureAwait(false)).Type is { } type)
+            while (await request.ReadAsync().ConfigureAwait(false) is ({ } type, var body))
             {
-                throw RequestStream.Unexpected(type);
+                var update = RequestUpdateMessage.Read(type == RequestUpdateMessage.Type ? body.Span : throw RequestStream.Unexpected(type), connection.Draft);
+                checkRequestId(update.RequestId);
+                await UpdateAsync(update.Parameters).ConfigureAwait(false);
             }
         }
         catch (QuicException)
@@ -67,10 +82,35 @@ internal sealed class Publication(
         _over.Cancel();
     }
 
+    private async Task UpdateAsync(MessageParameters changes)
+    {
+        try
+        {
+            changes.ThrowIfUnsupported();
+        }
+        catch (RequestException e)
+        {
+            await request.SendAsync(e.Error.Write).ConfigureAwait(false);
+            await EndAsync(UpdateFailed, e.Error.Reason).ConfigureAwait(false);
+            return;
+        }
+
+        var answer = new MessageParameters();
+        lock (_lock)
+        {
+            _isPaused = !(changes.Forward ?? !_isPaused);
+            _priority = changes.SubscriberPriority ?? _priority;
+            _range = changes.Filter?.Resolve(_largest) ?? _range;
+            answer.LargestObject = _largest;
+        }
+
+        await request.SendAsync(writer => new RequestOkMessage(answer).Write(writer, connection.Draft, ParameterScope.SubscriptionUpdateOk)).ConfigureAwait(false);
+    }
+
     /// <summary>Opens a stream for a subgroup. Section "Scheduling Algorithm": the subscriber's priority counts before the publisher's.</summary>
     public async Task<ITransportStream> OpenStreamAsync(byte priority)
     {
-        int rank = ((wishes.SubscriberPriority ?? DefaultPriority) << 8) | priority;
+        int rank = (_priority << 8) | priority;
         ITransportStream stream = await connection.OpenStreamAsync(
             bidirectional: false, (ushort)Math.Min(ushort.MaxValue - rank, RequestStream.Priority - 1), Over).ConfigureAwait(false);
         Interlocked.Increment(ref _streamCount);

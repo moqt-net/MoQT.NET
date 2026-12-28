@@ -97,11 +97,11 @@ internal sealed class MoqtSession
     public Task<Publication> PublishAsync(TrackName track, MessageParameters parameters, byte[] properties, CancellationToken cancellationToken)
     {
         var message = new PublishMessage(NextRequestId(), track, Interlocked.Increment(ref _lastAlias), parameters, properties);
-        return RequestAsync(message.Write, PublishOkMessage.Type, Start, cancellationToken);
+        return RequestAsync(message.Write, RequestOkMessage.Type, Start, cancellationToken);
 
         Publication Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
-            MessageParameters answer = PublishOkMessage.Read(body.Span, _connection.Draft).Parameters;
+            MessageParameters answer = RequestOkMessage.Read(body.Span, _connection.Draft, ParameterScope.PublishOk).Parameters;
             return StartPublication(request, message.TrackAlias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject);
         }
     }
@@ -116,8 +116,7 @@ internal sealed class MoqtSession
         using CancellationTokenRegistration giveUp = cancellationToken.UnsafeRegister(static request => ((RequestStream)request!).Cancel(), request);
         try
         {
-            write(request.Writer, _connection.Draft);
-            await request.SendAsync().ConfigureAwait(false);
+            await request.SendAsync(writer => write(writer, _connection.Draft)).ConfigureAwait(false);
             (ulong? type, ReadOnlyMemory<byte> body) = await request.ReadAsync().ConfigureAwait(false);
             if (type is null or RequestErrorMessage.Type)
             {
@@ -266,22 +265,22 @@ internal sealed class MoqtSession
         }
         catch (RequestException e)
         {
-            await request.RejectAsync(e.Error).ConfigureAwait(false);
+            await request.SendAsync(e.Error.Write, endStream: true).ConfigureAwait(false);
         }
     }
 
     private async Task<Publication> AcceptAsync(SubscribeMessage message, RequestStream request, MessageParameters parameters, byte[] properties)
     {
         ulong alias = Interlocked.Increment(ref _lastAlias);
-        new SubscribeOkMessage(alias, parameters, properties).Write(request.Writer, _connection.Draft);
-        await request.SendAsync().ConfigureAwait(false);
+        var answer = new SubscribeOkMessage(alias, parameters, properties);
+        await request.SendAsync(writer => answer.Write(writer, _connection.Draft)).ConfigureAwait(false);
         return StartPublication(request, alias, message.Parameters, parameters.LargestObject);
     }
 
     private Publication StartPublication(RequestStream request, ulong alias, MessageParameters wishes, Location? largest)
     {
         var publication = new Publication(_connection, request, alias, wishes, largest);
-        _ = RunAsync(publication.RunAsync());
+        _ = RunAsync(publication.RunAsync(CheckRequestId));
         return publication;
     }
 

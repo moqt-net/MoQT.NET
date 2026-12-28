@@ -1,20 +1,22 @@
+using System.Diagnostics.CodeAnalysis;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET;
 
 /// <summary>Drafts 18 and 22, section "Session initialization": each request has a two-way stream of its own.</summary>
+[SuppressMessage("Design", "CA1001", Justification = "A semaphore without a wait handle has nothing to dispose of.")]
 internal sealed class RequestStream(ITransportStream stream, TransportReader? reader = null)
 {
     public const ulong Cancelled = 0x1; // Section "Stream Reset Error Codes"
     public const ushort Priority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
 
+    private readonly MessageWriter _writer = new();
+    private readonly SemaphoreSlim _sending = new(1);
     private readonly TransportReader _reader = reader ?? new(stream);
+    private bool _hasEnded;
 
     /// <summary>Completes when the other side cancels the request by no longer reading, or when the request is over.</summary>
     public Task Ended => stream.WritingEnded;
-
-    /// <summary>Takes the messages that <see cref="SendAsync"/> sends.</summary>
-    public MessageWriter Writer { get; } = new();
 
     public static MoqtException Unexpected(ulong? type) =>
         new(SessionError.ProtocolViolation, $"A request has a message of the type 0x{type:x}, which can't be there.");
@@ -25,24 +27,28 @@ internal sealed class RequestStream(ITransportStream stream, TransportReader? re
     /// </summary>
     public static bool IsType(ulong type) => type is 0x3 or 0x6 or 0xD or 0x16 or 0x1D or 0x50 or 0x51;
 
-    /// <summary>Sends what's written. It doesn't fail if the other side stopped reading, because that side can still say why.</summary>
-    public async ValueTask SendAsync(bool endStream = false)
+    /// <summary>Sends a message, the end of the stream, or both. It doesn't fail if the other side stopped reading, because that side can still say why.</summary>
+    public async Task SendAsync(Action<MessageWriter>? write = null, bool endStream = false)
     {
+        await _sending.WaitAsync().ConfigureAwait(false); // An answer and the end of a subscription can come from two threads.
         try
         {
-            await Writer.SendAsync(stream, endStream).ConfigureAwait(false);
+            if (!_hasEnded)
+            {
+                _writer.Clear(); // A message that couldn't be written can have left a part.
+                write?.Invoke(_writer);
+                _hasEnded = endStream;
+                await _writer.SendAsync(stream, endStream).ConfigureAwait(false);
+            }
         }
         catch (QuicException)
         {
             // Reading brings the answer, or fails too.
         }
-    }
-
-    /// <summary>Turns the request down, which leaves nothing more to say.</summary>
-    public ValueTask RejectAsync(RequestErrorMessage error)
-    {
-        error.Write(Writer);
-        return SendAsync(endStream: true);
+        finally
+        {
+            _sending.Release();
+        }
     }
 
     /// <summary>Waits for a message. Its type is null if the other side has nothing more to send.</summary>

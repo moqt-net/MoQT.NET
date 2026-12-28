@@ -28,6 +28,8 @@ internal enum ParameterScope
     SubscribeOk,
     Publish,
     PublishOk,
+    SubscriptionUpdate,
+    SubscriptionUpdateOk,
 }
 
 internal enum GroupOrder : byte

@@ -11,5 +11,5 @@ internal sealed class SubscribeRequest(
     /// <param name="properties">The track's own properties, as keys and values.</param>
     public Task<Publication> AcceptAsync(MessageParameters parameters, byte[] properties) => accept(parameters, properties);
 
-    public ValueTask RejectAsync(RequestErrorMessage error) => request.RejectAsync(error);
+    public Task RejectAsync(RequestErrorMessage error) => request.SendAsync(error.Write, endStream: true);
 }
