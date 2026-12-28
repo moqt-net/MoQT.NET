@@ -387,7 +387,7 @@ public class SubscriptionTests
     {
         var request = new RequestStream(await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel));
         byte[] tenSeconds = [0x02, 0xa7, 0x10];
-        var subscription = new Subscription(request, s_track, new(TrackAlias: 7, new(), tenSeconds), MoqtDraft.Draft22, () => 0, new());
+        var subscription = new Subscription(request, s_track, new(TrackAlias: 7, new(), tenSeconds), MoqtDraft.Draft22, () => 0, new(), new());
 
         subscription.Cancel();
 
@@ -690,9 +690,9 @@ public class SubscriptionTests
     public async Task One_stream_giving_up_leaves_the_others_waiting()
     {
         var subscriptions = new SubscriptionTable();
-        var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []), MoqtDraft.Draft22, () => 0, new());
-        Task<Subscription?> first = subscriptions.FindAsync(7, TimeSpan.FromSeconds(0.05));
-        Task<Subscription?> second = subscriptions.FindAsync(7, TimeSpan.FromSeconds(5));
+        var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []), MoqtDraft.Draft22, () => 0, new(), new());
+        ValueTask<Subscription?> first = subscriptions.FindAsync(7, TimeSpan.FromSeconds(0.05));
+        ValueTask<Subscription?> second = subscriptions.FindAsync(7, TimeSpan.FromSeconds(5));
 
         Assert.Null(await first);
         subscriptions.Add(subscription);

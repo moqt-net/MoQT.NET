@@ -68,7 +68,7 @@ internal sealed class SubscriptionTable(bool hasOnePerTrack = false)
     /// Objects can arrive before the answer that names their alias, so this waits for it. Returns null if it doesn't come.
     /// An alias that a subscription had can be the next one's for the same track, so this also waits if there is such a request.
     /// </summary>
-    public async Task<Subscription?> FindAsync(ulong alias, TimeSpan limit)
+    public async ValueTask<Subscription?> FindAsync(ulong alias, TimeSpan limit)
     {
         Task? timeout = null;
         while (true)

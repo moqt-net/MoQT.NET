@@ -524,6 +524,23 @@ public class PublicationTests
         Assert.Equal(0, (GC.GetAllocatedBytesForCurrentThread() - before) / 999);
     }
 
+    [Fact]
+    public void Sending_objects_in_datagrams_allocates_nothing()
+    {
+        var publication = new Publication(
+            new FakeConnection(() => throw new NotSupportedException()), new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: [0x02, 0x7f]);
+        byte[] payload = new byte[1000];
+        Assert.True(publication.TrySend(new(0, GroupId: 1, ObjectId: 1000, Priority: null, payload))); // The longest one makes room for the others.
+        long before = GC.GetAllocatedBytesForCurrentThread();
+
+        for (ulong id = 1; id < 1000; id++)
+        {
+            publication.TrySend(new(0, GroupId: 0, id, Priority: null, payload));
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
     // Section "REQUEST_UPDATE". REQUEST_OK is 0x7, with the largest object as parameter 0x9.
     [Fact]
     public async Task A_subscriber_can_pause_and_resume()
@@ -795,7 +812,7 @@ public class PublicationTests
     {
         public MoqtDraft Draft => MoqtDraft.Draft22;
 
-        public int MaxDatagramSize => 0;
+        public int MaxDatagramSize => 1200;
 
         public ChannelReader<ReadOnlyMemory<byte>> Datagrams => throw new NotSupportedException();
 
@@ -805,7 +822,7 @@ public class PublicationTests
 
         public Task<ITransportStream> AcceptStreamAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
-        public bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait) => throw new NotSupportedException();
+        public bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait) => true;
 
         public Task<QuicException> CloseAsync(ulong errorCode) => throw new NotSupportedException();
     }
