@@ -67,6 +67,33 @@ public abstract class TransportTests
         await Client.OpenStreamAsync(bidirectional: true, priority: 1, Cancel);
     }
 
+    // Section "Request Cancellation and Rejection": a side that has ended its half can still cancel, by no longer reading.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_side_that_only_waits_hears_that_nobody_reads(bool isConnectionOpen)
+    {
+        ITransportStream client = await Client.OpenStreamAsync(bidirectional: true, priority: 1, Cancel);
+        await client.WriteAsync(new byte[] { 1 }, endStream: true);
+        ITransportStream server = await Server.AcceptStreamAsync(Cancel);
+        Assert.Equal(1, await server.ReadAsync(new byte[2]));
+        Assert.Equal(0, await server.ReadAsync(new byte[2]));
+        await server.WriteAsync(new byte[] { 2 }, endStream: false);
+        Assert.False(server.WritingEnded.IsCompleted);
+
+        if (isConnectionOpen)
+        {
+            client.StopReading(5);
+        }
+        else
+        {
+            await Client.CloseAsync(0);
+        }
+
+        await server.WritingEnded.WaitAsync(Cancel);
+        await Assert.ThrowsAsync<QuicException>(async () => await server.WriteAsync(new byte[] { 2 }, endStream: false));
+    }
+
     [Fact]
     public async Task Closing_ends_everything_and_tells_each_side_who_did_it()
     {

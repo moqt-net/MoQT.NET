@@ -65,15 +65,15 @@ public class TransportReaderTests
         byte[] messages = [.. Enumerable.Repeat(Convert.FromHexString("af0000020102"), 1000).SelectMany(message => message)];
         var reader = new TransportReader(new TestStream(messages, atATime: 100));
         await reader.ReadNumberAsync();
+        await reader.ReadBodyAsync(); // The runtime allocates once for the first call.
         long before = GC.GetAllocatedBytesForCurrentThread();
 
-        int read = 0;
-        do
+        int read = 1;
+        while (await reader.ReadNumberAsync() is not null)
         {
             await reader.ReadBodyAsync();
             read++;
         }
-        while (await reader.ReadNumberAsync() is not null);
 
         Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
         Assert.Equal(1000, read);
