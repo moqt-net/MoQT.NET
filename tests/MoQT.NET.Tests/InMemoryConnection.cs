@@ -19,6 +19,8 @@ internal sealed class InMemoryConnection : ITransportConnection
 
     public Task<QuicException> Closed => _closed.Task;
 
+    public InMemoryStream? LastOpened { get; private set; }
+
     public static (InMemoryConnection Client, InMemoryConnection Server) CreatePair(MoqtDraft? draft = null)
     {
         draft ??= MoqtDraft.Draft22;
@@ -34,8 +36,9 @@ internal sealed class InMemoryConnection : ITransportConnection
         var there = new Pipe();
         Pipe? back = bidirectional ? new Pipe() : null;
         TaskCompletionSource thereEnded = new(TaskCreationOptions.RunContinuationsAsynchronously), backEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        LastOpened = new InMemoryStream(back?.Reader, there.Writer, backEnded, thereEnded, _ended.Token);
         return _peer._accepted.Writer.TryWrite(new InMemoryStream(there.Reader, back?.Writer, thereEnded, backEnded, _ended.Token))
-            ? Task.FromResult<ITransportStream>(new InMemoryStream(back?.Reader, there.Writer, backEnded, thereEnded, _ended.Token))
+            ? Task.FromResult<ITransportStream>(LastOpened)
             : Task.FromException<ITransportStream>(Closed.Result);
     }
 
@@ -73,6 +76,9 @@ internal sealed class InMemoryStream(
 {
     private volatile bool _hasStopped;
 
+    /// <summary>What was written last, which the other side can't read after a reset.</summary>
+    public byte[] LastWrite { get; private set; } = [];
+
     public bool IsBidirectional => reader is not null && writer is not null;
 
     public Task WritingEnded => Task.WhenAny(writingEnded.Task, Task.Delay(Timeout.Infinite, ended));
@@ -101,6 +107,7 @@ internal sealed class InMemoryStream(
 
     public async ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
     {
+        LastWrite = bytes.ToArray();
         try
         {
             if ((await writer!.WriteAsync(bytes, ended)).IsCompleted)

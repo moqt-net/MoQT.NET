@@ -59,7 +59,6 @@ public class PublicationTests
     [Theory]
     [InlineData("03000c" + "00" + Track + "01" + "2503000005", "36")] // Section "Range Filters": INVALID_FILTER.
     [InlineData("03000e" + "00" + "01082e73657373696f6e" + "0162" + "00", "10")] // Section "Session-Level Tracks and Namespaces": DOES_NOT_EXIST.
-    [InlineData("060005" + "00" + "010161" + "00", "03")] // PUBLISH_NAMESPACE: NOT_SUPPORTED.
     public async Task Some_requests_never_reach_the_application(string bytes, string code)
     {
         MoqtSession session = await StartAsync();
@@ -68,6 +67,31 @@ public class PublicationTests
 
         Assert.StartsWith("05", await ReadAsync(stream, count: 3));
         Assert.Equal(code, await ReadAsync(stream, count: 1));
+        Assert.False(session.Closed.IsCompleted);
+    }
+
+    // Section "Session-Level Tracks and Namespaces": DOES_NOT_EXIST for requests of any type, and NOT_SUPPORTED for other names.
+    // Only a FETCH of draft 18 starts with a type of its own, which is 1 if it names a track.
+    [Theory]
+    [InlineData(22, "06", "", "00")] // PUBLISH_NAMESPACE
+    [InlineData(22, "50", "", "00")] // SUBSCRIBE_NAMESPACE
+    [InlineData(22, "51", "", "00")] // SUBSCRIBE_TRACKS
+    [InlineData(22, "0d", "", "0162" + "00")] // TRACK_STATUS
+    [InlineData(22, "16", "", "0162" + "00")] // FETCH
+    [InlineData(18, "16", "01", "0162" + "00000000" + "00")]
+    public async Task Requests_that_arent_supported_are_turned_down(int draft, string type, string before, string after)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        MoqtSession session = await StartAsync();
+
+        foreach ((string id, string name, string code) in new[] { ("00", "01082e73657373696f6e", "10"), ("02", "010161", "03"), ("04", "00", "03") })
+        {
+            string body = id + before + name + after;
+            ITransportStream stream = await OpenAsync($"{type}{body.Length / 2:x4}{body}");
+            Assert.StartsWith("05", await ReadAsync(stream, count: 3));
+            Assert.Equal(code, await ReadAsync(stream, count: 1));
+        }
+
         Assert.False(session.Closed.IsCompleted);
     }
 
@@ -288,6 +312,70 @@ public class PublicationTests
         Assert.True(publication.Includes(new(5, 2)));
     }
 
+    // Draft 22, section "Fill Semantics": a fill that can't be served still "MUST open a fill fetch stream and reset it".
+    // There is none if there are no older objects or the subscription is paused, not even once it's resumed.
+    [Theory]
+    [InlineData("030009" + "00" + Track + "01" + "2300", true, "01")]
+    [InlineData("030009" + "00" + Track + "01" + "2300", false, "00")]
+    [InlineData("03000b" + "00" + Track + "02" + "1000" + "1300", true, "00")]
+    public async Task A_fill_is_refused(string subscribe, bool hasObjects, string streams)
+    {
+        MoqtSession session = await StartAsync();
+        await _client.AcceptStreamAsync(Cancel); // The control stream.
+        ITransportStream request = await OpenAsync(subscribe);
+        SubscribeRequest asked = await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        Publication publication = await asked.AcceptAsync(new() { LargestObject = hasObjects ? new(4, 2) : null }, properties: []);
+        await ReadAsync(request, count: 100);
+
+        if (streams == "01")
+        {
+            ITransportStream fill = await _client.AcceptStreamAsync(Cancel);
+            Assert.Equal(0x0ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(fill, count: 1))).ErrorCode);
+            Assert.Equal([0x05, 0x00], _server.LastOpened!.LastWrite); // Section "Fetch Header", with the ID of the request that asked for it.
+        }
+
+        await SendAsync(request, "020004" + "02" + "01" + "1001");
+        await ReadAsync(request, count: 100);
+
+        // Section "PUBLISH_DONE": the number of streams is "including any fill fetch streams".
+        await publication.EndAsync(statusCode: 2, "");
+        Assert.Equal("0b0003" + "02" + streams + "00", await ReadAsync(request, count: 100));
+    }
+
+    [Fact]
+    public async Task A_fill_in_an_update_is_refused_too()
+    {
+        (Publication publication, ITransportStream request) = await AcceptByHandAsync("030007" + "00" + Track + "00");
+        publication.Includes(new(4, 2));
+
+        await SendAsync(request, "020004" + "02" + "01" + "2300");
+
+        Assert.Equal("070004" + "01" + "09" + "0402", await ReadAsync(request, count: 7));
+        ITransportStream fill = await _client.AcceptStreamAsync(Cancel);
+        await Assert.ThrowsAsync<QuicException>(() => ReadAsync(fill, count: 1));
+        Assert.Equal([0x05, 0x02], _server.LastOpened!.LastWrite);
+        Assert.False(publication.Over.IsCancellationRequested);
+    }
+
+    // Section "PUBLISH_DONE": the number of streams has to be right, also when one opens while the subscription ends.
+    [Fact]
+    public async Task A_stream_that_opens_too_late_isnt_used()
+    {
+        var connection = new SlowConnection(_server);
+        ITransportStream request = await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel);
+        var publication = new Publication(connection, new(await _server.AcceptStreamAsync(Cancel)), trackAlias: 1, new(), largest: null);
+        ValueTask writing = publication.OpenSubgroup(groupId: 0).WriteAsync(0, new byte[] { 1 });
+
+        await publication.EndAsync(statusCode: 2, "");
+        connection.Opening.SetResult();
+        await writing;
+
+        Assert.Equal("0b0003" + "020000", await ReadAsync(request, count: 100));
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+        await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1));
+        Assert.Empty(_server.LastOpened!.LastWrite);
+    }
+
     // Section "LARGEST OBJECT Parameter": the largest that was published, whether or not this subscriber took it.
     [Fact]
     public async Task Objects_of_a_stopped_stream_still_count_as_the_largest()
@@ -379,5 +467,23 @@ public class PublicationTests
         ITransportStream stream = await _client.OpenStreamAsync(bidirectional, priority: 0, Cancel);
         await SendAsync(stream, bytes);
         return stream;
+    }
+
+    /// <summary>Has a stream ready just too late to notice that nobody wants it any more.</summary>
+    private sealed class SlowConnection(ITransportConnection inner) : ITransportConnection
+    {
+        public TaskCompletionSource Opening { get; } = new();
+
+        public MoqtDraft Draft => inner.Draft;
+
+        public async Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken)
+        {
+            await Opening.Task;
+            return await inner.OpenStreamAsync(bidirectional, priority, CancellationToken.None);
+        }
+
+        public Task<ITransportStream> AcceptStreamAsync(CancellationToken cancellationToken) => inner.AcceptStreamAsync(cancellationToken);
+
+        public Task<QuicException> CloseAsync(ulong errorCode) => inner.CloseAsync(errorCode);
     }
 }
