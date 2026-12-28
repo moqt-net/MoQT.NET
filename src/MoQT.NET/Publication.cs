@@ -19,6 +19,7 @@ internal sealed class Publication(
 
     private readonly CancellationTokenSource _over = new();
     private readonly Lock _lock = new();
+    private readonly MessageWriter _datagram = new();
     private LocationRange _range = (wishes.Filter ?? default).Resolve(largest);
     private Location? _largest = largest;
     private byte _priority = wishes.SubscriberPriority ?? DefaultPriority;
@@ -45,6 +46,23 @@ internal sealed class Publication(
     /// <param name="hasProperties">Whether its objects can have properties.</param>
     public SubgroupSender OpenSubgroup(ulong groupId, ulong subgroupId = 0, byte priority = DefaultPriority, bool hasProperties = false) =>
         new(this, new(trackAlias, groupId, subgroupId, priority, hasProperties, EndsGroup: false, StartsSubgroup: true));
+
+    /// <summary>Sends an object in a datagram, which can get lost. Returns false if the subscriber doesn't want it or it's dropped here.</summary>
+    /// <param name="datagram">The object. This fills in the alias of its track.</param>
+    public bool TrySend(ObjectDatagram datagram)
+    {
+        lock (_lock)
+        {
+            if (!Includes(new(datagram.GroupId, datagram.ObjectId)) || _hasEnded || datagram.Payload.Length > connection.MaxDatagramSize)
+            {
+                return false;
+            }
+
+            _datagram.Clear();
+            (datagram with { TrackAlias = trackAlias }).Write(_datagram);
+            return connection.TrySendDatagram(_datagram.Written, Timeouts.ForDatagram());
+        }
+    }
 
     /// <summary>Tells the subscriber that there won't be anything new. Subgroups that haven't ended are cut off.</summary>
     public async Task EndAsync(PublishDoneStatus status, string reason)

@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
 
@@ -7,17 +8,22 @@ namespace MoQT.NET;
 /// <summary>Drafts 18 and 22, section "Subscriptions": a track that the other side sends.</summary>
 [SuppressMessage("Design", "CA1001", Justification = "A source without a timer and a semaphore without a wait handle have nothing to dispose of.")]
 internal sealed class Subscription(
-    RequestStream request, TrackName track, SubscribeOkMessage answer, MoqtDraft draft, Func<ulong> nextRequestId, MessageParameters wishes)
+    RequestStream request, TrackName track, SubscribeOkMessage answer, MoqtDraft draft, Func<ulong> nextRequestId, MessageParameters wishes, DatagramPool pool)
 {
     private const ulong StateNotify = 0x22;
+    private const int MaxDatagrams = 256;
+    private const int MaxUnreadDatagrams = 16; // Until the application starts to read them, which it may never do.
 
     private static readonly TimeSpan s_maxWait = TimeSpan.FromMinutes(1); // A limit of this library, because a publisher can name any time.
 
     private readonly Channel<SubgroupReader> _subgroups = Channel.CreateBounded<SubgroupReader>(MoqtSession.MaxWaiting);
+    private readonly Channel<ObjectDatagram> _datagrams = Channel.CreateBounded<ObjectDatagram>(
+        new BoundedChannelOptions(MaxDatagrams) { FullMode = BoundedChannelFullMode.DropOldest }, itemDropped: datagram => pool.Return(datagram.Payload));
     private readonly TaskCompletionSource<PublishDoneMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _dropped = new();
     private readonly SemaphoreSlim _updating = new(1); // Section "MAX_REQUEST_UPDATES": every publisher allows at least one at a time.
     private TaskCompletionSource<MessageParameters>? _update;
+    private bool _readsDatagrams;
     private ulong _received;
     private ulong? _expected;
 
@@ -43,6 +49,37 @@ internal sealed class Subscription(
 
     /// <summary>Waits for each part of the track that the other side sends, until there is no more.</summary>
     public IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync(CancellationToken cancellationToken) => _subgroups.Reader.ReadAllAsync(cancellationToken);
+
+    /// <summary>
+    /// Waits for each object that the other side sends in a datagram, until there is no more. If too many wait, the oldest are dropped.
+    /// The memory of an object is used again as soon as the next one is asked for.
+    /// </summary>
+    public async IAsyncEnumerable<ObjectDatagram> ReadDatagramsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        _readsDatagrams = true;
+        await foreach (ObjectDatagram datagram in _datagrams.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+        {
+            yield return datagram;
+            pool.Return(datagram.Payload);
+        }
+    }
+
+    /// <summary>Takes an object that came in a datagram. Returns false if it isn't wanted any more, or if it shows that the track is malformed.</summary>
+    public bool TryAdd(ObjectDatagram datagram)
+    {
+        if (new MessageReader(datagram.Properties.Span).SkipProperties())
+        {
+            Cancel(); // Section "Mandatory Track Properties": an object can't have one.
+            return false;
+        }
+
+        if (!_readsDatagrams && _datagrams.Reader.Count >= MaxUnreadDatagrams && _datagrams.Reader.TryRead(out ObjectDatagram oldest))
+        {
+            pool.Return(oldest.Payload);
+        }
+
+        return _datagrams.Writer.TryWrite(datagram);
+    }
 
     /// <summary>Takes a stream of objects. Returns false if the subscription is over or too many streams wait already.</summary>
     public bool TryAdd(SubgroupReader subgroup)
@@ -148,17 +185,22 @@ internal sealed class Subscription(
         }
 
         await Task.Delay(limit).ConfigureAwait(false);
-        Complete();
+        End();
     }
 
     /// <summary>Forgets the track. Section "PUBLISH_DONE": the subscriber "SHOULD send STOP_SENDING on all streams related to the subscription".</summary>
     public void Drop()
     {
         _done.TrySetResult(null);
-        Complete();
+        End();
         while (_subgroups.Reader.TryRead(out _))
         {
             // The application doesn't have to see these.
+        }
+
+        while (_datagrams.Reader.TryRead(out ObjectDatagram datagram))
+        {
+            pool.Return(datagram.Payload);
         }
 
         _dropped.Cancel();
@@ -189,6 +231,12 @@ internal sealed class Subscription(
         {
             update.SetException(new RequestException(RequestErrorMessage.Read(body, request.IsServer)));
         }
+    }
+
+    private void End()
+    {
+        Complete();
+        _datagrams.Writer.TryComplete();
     }
 
     private void Complete()

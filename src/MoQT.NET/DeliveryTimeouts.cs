@@ -25,6 +25,13 @@ internal sealed class DeliveryTimeouts(byte[] trackProperties, MessageParameters
     /// <param name="own">The same.</param>
     public TimeSpan ForSubgroup(ulong? own = null) => Combine(own ?? _subgroup, _wishedSubgroup);
 
+    /// <summary>For an object in a datagram, until that is sent: the smaller of the two.</summary>
+    public TimeSpan ForDatagram()
+    {
+        (TimeSpan first, TimeSpan second) = (ForObject(), ForSubgroup());
+        return first == Timeout.InfiniteTimeSpan || (second != Timeout.InfiniteTimeSpan && second < first) ? second : first;
+    }
+
     public void Change(MessageParameters changes)
     {
         _wishedObject = changes.ObjectDeliveryTimeout ?? _wishedObject;

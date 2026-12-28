@@ -9,7 +9,7 @@ namespace MoQT.NET;
 internal sealed class MoqtSession
 {
     /// <summary>
-    /// How many streams, requests or offers can wait here for something. It's a limit of this library, and more than the other side can have
+    /// How many streams, datagrams, requests or offers can wait here for something. It's a limit of this library, and more than the other side can have
     /// open at once. A stream that was reset makes room for another one over there, though it can still wait here.
     /// </summary>
     public const int MaxWaiting = 1000;
@@ -36,6 +36,7 @@ internal sealed class MoqtSession
     private ulong _afterPeerRequests;
     private ulong _lastAlias;
     private int _streamCount;
+    private int _datagramCount;
     private int _offerCount;
 
     private MoqtSession(ITransportConnection connection, bool isServer)
@@ -72,6 +73,7 @@ internal sealed class MoqtSession
         setup.Write(writer);
         _ = session.RunAsync(session.OpenControlStreamAsync(writer));
         _ = session.RunAsync(session.AcceptStreamsAsync());
+        _ = session.RunAsync(session.ReadDatagramsAsync());
         try
         {
             await Task.WhenAny(session._peerSetup.Task, session.Closed).WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -135,7 +137,7 @@ internal sealed class MoqtSession
 
         Subscription Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
-            var subscription = new Subscription(request, track, SubscribeOkMessage.Read(body.Span, _connection.Draft), _connection.Draft, NextRequestId, parameters);
+            var subscription = new Subscription(request, track, SubscribeOkMessage.Read(body.Span, _connection.Draft), _connection.Draft, NextRequestId, parameters, _connection.Pool);
             if (new MessageReader(subscription.Answer.Properties).SkipProperties())
             {
                 // Section "Mandatory Track Properties"
@@ -353,6 +355,33 @@ internal sealed class MoqtSession
         }
     }
 
+    private async Task ReadDatagramsAsync()
+    {
+        await _peerSetup.Task.ConfigureAwait(false);
+        await foreach (ReadOnlyMemory<byte> bytes in _connection.Datagrams.ReadAllAsync().ConfigureAwait(false))
+        {
+            if (ObjectDatagram.Read(bytes) is { } datagram)
+            {
+                _ = RunAsync(DeliverAsync(datagram)); // Some have to wait for the answer that names their alias, and the others don't.
+            }
+            else
+            {
+                _connection.Pool.Return(bytes);
+            }
+        }
+    }
+
+    private async Task DeliverAsync(ObjectDatagram datagram)
+    {
+        if (Interlocked.Increment(ref _datagramCount) > MaxWaiting
+            || (await _subscriptions.FindAsync(datagram.TrackAlias, ReorderingLimit).ConfigureAwait(false))?.TryAdd(datagram) != true)
+        {
+            _connection.Pool.Return(datagram.Payload);
+        }
+
+        Interlocked.Decrement(ref _datagramCount);
+    }
+
     private async Task ReadRequestAsync(RequestStream request, ulong type, ReadOnlyMemory<byte> body)
     {
         var reader = new MessageReader(body.Span);
@@ -419,7 +448,7 @@ internal sealed class MoqtSession
         }
 
         var answer = new SubscribeOkMessage(message.TrackAlias, message.Parameters, message.Properties);
-        var subscription = new Subscription(request, message.Track, answer, _connection.Draft, NextRequestId, message.Parameters);
+        var subscription = new Subscription(request, message.Track, answer, _connection.Draft, NextRequestId, message.Parameters, _connection.Pool);
         try
         {
             _subscriptions.Add(subscription);
