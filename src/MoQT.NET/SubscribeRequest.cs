@@ -2,7 +2,7 @@ namespace MoQT.NET;
 
 /// <summary>Drafts 18 and 22, section "SUBSCRIBE": the other side asks for a track, and waits for one of the answers here.</summary>
 internal sealed class SubscribeRequest(
-    SubscribeMessage message, RequestStream request, Func<MessageParameters, byte[], Task<Publication>> accept)
+    SubscribeMessage message, RequestStream request, Func<MessageParameters, byte[], Task<Publication>> accept, Action onReject)
 {
     public SubscribeMessage Message { get; } = message;
 
@@ -11,5 +11,9 @@ internal sealed class SubscribeRequest(
     /// <param name="properties">The track's own properties, as keys and values.</param>
     public Task<Publication> AcceptAsync(MessageParameters parameters, byte[] properties) => accept(parameters, properties);
 
-    public Task RejectAsync(RequestErrorMessage error) => request.SendAsync(error.Write, endStream: true);
+    public Task RejectAsync(RequestErrorMessage error)
+    {
+        onReject();
+        return request.SendAsync(error.Write, endStream: true);
+    }
 }

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
@@ -15,6 +16,7 @@ internal sealed class MoqtSession
     private readonly Channel<SubscribeRequest> _requests = Channel.CreateUnbounded<SubscribeRequest>(); // The other side can only open so many streams.
     private readonly Channel<PublishRequest> _offers = Channel.CreateUnbounded<PublishRequest>();
     private readonly HashSet<ulong> _earlyRequestIds = [];
+    private readonly ConcurrentDictionary<TrackName, object> _published = new(); // With whatever claimed the track.
     private readonly bool _isServer;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<Exception> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -103,8 +105,7 @@ internal sealed class MoqtSession
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
     public Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
     {
-        var message = new SubscribeMessage(NextRequestId(), track, parameters);
-        return RequestAsync(message.Write, SubscribeOkMessage.Type, Start, cancellationToken);
+        return RequestAsync(id => new SubscribeMessage(id, track, parameters).Write, SubscribeOkMessage.Type, Start, cancellationToken);
 
         Subscription Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
@@ -126,22 +127,34 @@ internal sealed class MoqtSession
     /// <param name="parameters">How the subscription starts out, unless the draft leaves that to the answer, and the largest object that the track has had.</param>
     /// <param name="properties">The track's own properties, as keys and values.</param>
     /// <param name="cancellationToken">Gives up on an answer.</param>
-    public Task<Publication> PublishAsync(TrackName track, MessageParameters parameters, byte[] properties, CancellationToken cancellationToken)
+    public async Task<Publication> PublishAsync(TrackName track, MessageParameters parameters, byte[] properties, CancellationToken cancellationToken)
     {
-        var message = new PublishMessage(NextRequestId(), track, Interlocked.Increment(ref _lastAlias), parameters, properties);
-        return RequestAsync(message.Write, RequestOkMessage.Type, Start, cancellationToken);
+        ulong alias = Interlocked.Increment(ref _lastAlias);
+        object claim = new();
+        StartPublishing(track, claim);
+        try
+        {
+            return await RequestAsync(
+                id => new PublishMessage(id, track, alias, parameters, properties).Write, RequestOkMessage.Type, Start, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            StopPublishing(track, claim);
+            throw;
+        }
 
         Publication Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
             MessageParameters answer = RequestOkMessage.Read(body.Span, _connection.Draft, ParameterScope.PublishOk).Parameters;
-            return StartPublication(request, message.TrackAlias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject, properties);
+            return StartPublication(request, alias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject, properties, () => StopPublishing(track, claim));
         }
     }
 
+    /// <summary>Only take one for a message that's on its way, because the other side can expect them all.</summary>
     private ulong NextRequestId() => Interlocked.Add(ref _nextRequestId, 2) - 2;
 
     private async Task<T> RequestAsync<T>(
-        Action<MessageWriter, MoqtDraft> write, ulong answerType, Func<RequestStream, ReadOnlyMemory<byte>, T> start, CancellationToken cancellationToken)
+        Func<ulong, Action<MessageWriter, MoqtDraft>> write, ulong answerType, Func<RequestStream, ReadOnlyMemory<byte>, T> start, CancellationToken cancellationToken)
     {
         if (Goaway.IsCompleted)
         {
@@ -153,7 +166,7 @@ internal sealed class MoqtSession
         using CancellationTokenRegistration giveUp = cancellationToken.UnsafeRegister(static request => ((RequestStream)request!).Cancel(), request);
         try
         {
-            await request.SendAsync(writer => write(writer, _connection.Draft)).ConfigureAwait(false);
+            await request.SendAsync(writer => write(NextRequestId())(writer, _connection.Draft)).ConfigureAwait(false);
             (ulong? type, ReadOnlyMemory<byte> body) = await request.ReadAsync().ConfigureAwait(false);
             if (type is null or RequestErrorMessage.Type)
             {
@@ -323,7 +336,17 @@ internal sealed class MoqtSession
 
             var message = SubscribeMessage.Read(body.Span, _connection.Draft);
             message.Parameters.ThrowIfUnsupported();
-            _requests.Writer.TryWrite(new(message, request, (parameters, properties) => AcceptAsync(message, request, parameters, properties)));
+            StartPublishing(message.Track, message);
+            _ = StopWhenCancelledAsync();
+            _requests.Writer.TryWrite(new(message, request, (parameters, properties) => AcceptAsync(message, request, parameters, properties), Stop));
+
+            void Stop() => StopPublishing(message.Track, message);
+
+            async Task StopWhenCancelledAsync()
+            {
+                await request.Ended.ConfigureAwait(false);
+                Stop();
+            }
         }
         catch (RequestException e)
         {
@@ -370,17 +393,31 @@ internal sealed class MoqtSession
         ulong alias = Interlocked.Increment(ref _lastAlias);
         var answer = new SubscribeOkMessage(alias, parameters, properties);
         await request.SendAsync(writer => answer.Write(writer, _connection.Draft)).ConfigureAwait(false);
-        Publication publication = StartPublication(request, alias, message.Parameters, parameters.LargestObject, properties);
+        Publication publication = StartPublication(request, alias, message.Parameters, parameters.LargestObject, properties, () => StopPublishing(message.Track, message));
         _ = publication.RefuseFillAsync(message.RequestId, message.Parameters);
         return publication;
     }
 
-    private Publication StartPublication(RequestStream request, ulong alias, MessageParameters wishes, Location? largest, byte[] properties)
+    private Publication StartPublication(
+        RequestStream request, ulong alias, MessageParameters wishes, Location? largest, byte[] properties, Action onOver)
     {
         var publication = new Publication(_connection, request, alias, wishes, largest, properties);
+        publication.Over.UnsafeRegister(static onOver => ((Action)onOver!)(), onOver);
         _ = RunAsync(publication.RunAsync(CheckRequestId));
         return publication;
     }
+
+    /// <summary>Makes sure that this side sends a track only once, if the draft says so. Fails with a <see cref="RequestException"/> otherwise.</summary>
+    private void StartPublishing(TrackName track, object claim)
+    {
+        if (_connection.Draft.HasOneSubscriptionPerTrack && !_published.TryAdd(track, claim))
+        {
+            throw new RequestException(new(RequestError.DuplicateSubscription, RetryInterval: 0, "There is a subscription to this track already."));
+        }
+    }
+
+    /// <summary>Another subscription can have the track, unless one does by now.</summary>
+    private void StopPublishing(TrackName track, object claim) => _published.TryRemove(new(track, claim));
 
     /// <summary>Section "Request ID": the other side counts up in twos, but its streams can overtake each other.</summary>
     private void CheckRequestId(ulong id)
