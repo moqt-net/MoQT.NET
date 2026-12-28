@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -154,6 +155,33 @@ public sealed class QuicStreamTests : IAsyncLifetime
         QuicStream stream = await _client.OpenStreamAsync(bidirectional: true, Cancel);
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () => await stream.ReadAsync(Memory<byte>.Empty).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+    }
+
+    // Drafts 18 and 22, section "Priorities": more important data is sent first when not everything fits.
+    [Fact]
+    public async Task A_stream_with_a_higher_priority_overtakes_the_others()
+    {
+        const byte Important = 1;
+        List<QuicStream> streams = [];
+        for (int i = 0; i < 50; i++)
+        {
+            streams.Add(await _client.OpenStreamAsync(bidirectional: false, Cancel, priority: 0));
+        }
+
+        streams.Add(await _client.OpenStreamAsync(bidirectional: false, Cancel, priority: ushort.MaxValue));
+        byte[] bytes = new byte[60_000];
+        byte[] important = [.. Enumerable.Repeat(Important, bytes.Length)];
+        Task[] writing = [.. streams.Select(stream => stream.WriteAsync(stream == streams[^1] ? important : bytes, endStream: true).AsTask())];
+
+        var arrived = new ConcurrentQueue<byte>();
+        await Task.WhenAll(writing.Select(async _ =>
+        {
+            QuicStream stream = await _server.AcceptStreamAsync(Cancel);
+            arrived.Enqueue((await ReadToEndAsync(stream, bufferSize: 60_000))[0]);
+        }));
+        await Task.WhenAll(writing);
+
+        Assert.Contains(Important, arrived.Take(40));
     }
 
     // Drafts 18 and 22, section "Stream Reset Error Codes": 0x1 is CANCELLED.
