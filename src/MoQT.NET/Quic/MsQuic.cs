@@ -22,12 +22,14 @@ internal static unsafe class MsQuic
 
     public static void ThrowIfFailed(int status, string action)
     {
-        // Windows uses HRESULTs, where a failure is negative. Elsewhere it's an errno, where a failure is positive.
-        if (OperatingSystem.IsWindows() ? status < 0 : status > 0)
+        if (Failed(status))
         {
             throw new QuicException($"{action} failed with MsQuic status 0x{status:x}.");
         }
     }
+
+    // Windows uses HRESULTs, where a failure is negative. Elsewhere it's an errno, where a failure is positive.
+    public static bool Failed(int status) => OperatingSystem.IsWindows() ? status < 0 : status > 0;
 
     private static ApiTable* Open()
     {
@@ -62,6 +64,11 @@ internal static unsafe class MsQuic
         public readonly delegate* unmanaged<nint, delegate* unmanaged<nint, nint, void*, int>, nint, nint*, int> ListenerOpen;
         public readonly delegate* unmanaged<nint, void> ListenerClose;
         public readonly delegate* unmanaged<nint, Buffer*, uint, void*, int> ListenerStart;
+        private readonly nint _listenerStop;
+        public readonly delegate* unmanaged<nint, delegate* unmanaged<nint, nint, ConnectionEvent*, int>, nint, nint*, int> ConnectionOpen;
+        public readonly delegate* unmanaged<nint, void> ConnectionClose;
+        public readonly delegate* unmanaged<nint, uint, ulong, void> ConnectionShutdown;
+        public readonly delegate* unmanaged<nint, nint, ushort, byte*, ushort, int> ConnectionStart;
     }
 
     /// <summary>QUIC_BUFFER.</summary>
@@ -90,5 +97,20 @@ internal static unsafe class MsQuic
         public byte* Data;
         public uint Length;
         public byte* Password;
+    }
+
+    /// <summary>QUIC_CONNECTION_EVENT.</summary>
+    [StructLayout(LayoutKind.Explicit)]
+    public struct ConnectionEvent
+    {
+        public const int Connected = 0;
+        public const int ShutdownByTransport = 1;
+        public const int ShutdownComplete = 3;
+
+        [FieldOffset(0)]
+        public int Type;
+
+        [FieldOffset(8)]
+        public int TransportStatus;
     }
 }
