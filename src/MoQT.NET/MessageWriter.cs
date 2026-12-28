@@ -1,11 +1,15 @@
 using System.Buffers.Binary;
 using System.Text;
+using System.Text.Unicode;
 
 namespace MoQT.NET;
 
 /// <summary>Writes control messages one after another into a buffer that's used again after <see cref="Clear"/>.</summary>
 internal sealed class MessageWriter
 {
+    /// <summary>Drafts 18 and 22, section "Reason Phrase Structure".</summary>
+    public const int MaxReasonLength = 1024;
+
     private byte[] _buffer = new byte[256];
     private int _length;
     private int _bodyStart;
@@ -63,6 +67,14 @@ internal sealed class MessageWriter
     {
         bytes.CopyTo(Reserve(bytes.Length));
         _length += bytes.Length;
+    }
+
+    /// <summary>Writes as much of the text as a reason can hold.</summary>
+    public void WriteReason(string reason)
+    {
+        Span<byte> bytes = stackalloc byte[MaxReasonLength];
+        Utf8.FromUtf16(reason, bytes, out _, out int length);
+        WriteBytes(bytes[..length]);
     }
 
     /// <summary>Drafts 18 and 22, section "Key-Value-Pair Structure". Keys go in ascending order, each with its value after it.</summary>
