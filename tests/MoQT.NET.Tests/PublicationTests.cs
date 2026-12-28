@@ -177,7 +177,7 @@ public class PublicationTests
         subscription.Cancel();
 
         await Assert.ThrowsAsync<QuicException>(async () => await reader.ReadAsync());
-        Assert.True(publication.Over.IsCancellationRequested);
+        await Assert.ThrowsAsync<TaskCanceledException>(() => Task.Delay(TimeSpan.FromSeconds(4), publication.Over));
         await sender.WriteAsync(1, new byte[] { 1 });
         await sender.EndAsync();
         await publication.OpenSubgroup(groupId: 1).WriteAsync(0, new byte[] { 1 });

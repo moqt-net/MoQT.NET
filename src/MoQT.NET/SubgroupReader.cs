@@ -1,13 +1,18 @@
+using MoQT.NET.Quic;
+
 namespace MoQT.NET;
 
 /// <summary>Reads the objects of a subgroup. Drafts 18 and 22, section "Subgroup Header".</summary>
 /// <param name="reader">The stream, after its header.</param>
 /// <param name="header">What the stream said about all its objects.</param>
 /// <param name="onViolation">Closes the session if the stream breaks a rule, or cancels the subscription if the track is malformed.</param>
-internal sealed class SubgroupReader(TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null)
+/// <param name="dropped">Stops the stream when it's cancelled.</param>
+internal sealed class SubgroupReader(
+    TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null, CancellationToken dropped = default)
 {
     private const int MaxPropertiesLength = 65_536; // A limit of this library. The drafts have none.
 
+    private readonly CancellationTokenRegistration _cutOff = dropped.UnsafeRegister(static reader => ((TransportReader)reader!).Cancel(), reader);
     private byte[] _properties = [];
     private int _propertiesLength;
     private bool _isFirst = true;
@@ -32,13 +37,22 @@ internal sealed class SubgroupReader(TransportReader reader, SubgroupHeader head
     public ValueTask<int> ReadPayloadAsync(Memory<byte> buffer) => CheckAsync(ReadPartAsync(buffer));
 
     /// <summary>Tells the other side that the rest isn't wanted.</summary>
-    public void Cancel() => reader.Cancel();
+    public void Cancel()
+    {
+        reader.Cancel();
+        _cutOff.Unregister();
+    }
 
     private async ValueTask<T> CheckAsync<T>(ValueTask<T> reading)
     {
         try
         {
             return await reading.ConfigureAwait(false);
+        }
+        catch (QuicException)
+        {
+            _cutOff.Unregister();
+            throw;
         }
         catch (Exception e) when (onViolation is not null && e is MoqtException or MalformedTrackException)
         {
@@ -53,6 +67,7 @@ internal sealed class SubgroupReader(TransportReader reader, SubgroupHeader head
         _payloadLeft = 0;
         if (await reader.ReadNumberAsync().ConfigureAwait(false) is not { } delta)
         {
+            _cutOff.Unregister(); // The subscription can go on for long after this.
             return false;
         }
 

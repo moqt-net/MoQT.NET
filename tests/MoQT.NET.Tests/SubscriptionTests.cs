@@ -141,6 +141,66 @@ public class SubscriptionTests
         Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(request))).ErrorCode);
     }
 
+    // Section "PUBLISH_DONE": the subscriber "SHOULD send STOP_SENDING on all streams related to the subscription when it deletes subscription state".
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cancelling_a_subscription_stops_all_its_streams(bool isDone)
+    {
+        (_, Subscription subscription, ITransportStream request) = await SubscribeAsync();
+        ITransportStream[] streams = [await OpenAsync(Subgroup), await OpenAsync(Subgroup)];
+        SubgroupReader subgroup = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        Assert.True(await subgroup.ReadAsync());
+        if (isDone)
+        {
+            await SendAsync(request, "0b0003" + "020300", endStream: true);
+            await subscription.Done;
+        }
+
+        subscription.Cancel();
+
+        foreach (ITransportStream stream in streams)
+        {
+            await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(stream).WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        }
+
+        await Assert.ThrowsAsync<QuicException>(async () => await subgroup.ReadAsync());
+        Assert.Equal(0, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel));
+    }
+
+    // A live track can have a stream for each group, for as long as the subscription lasts.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Streams_that_are_over_dont_pile_up(bool isReset)
+    {
+        (_, Subscription subscription, _) = await SubscribeAsync();
+
+        WeakReference subgroup = await ReadToEndAsync();
+        for (int i = 0; i < 50 && subgroup.IsAlive; i++)
+        {
+            await Task.Delay(10, Cancel);
+            GC.Collect();
+        }
+
+        Assert.False(subgroup.IsAlive);
+        Assert.False(subscription.Done.IsCompleted);
+
+        async Task<WeakReference> ReadToEndAsync()
+        {
+            ITransportStream stream = await OpenAsync(Subgroup, endStream: !isReset);
+            SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+            Assert.True(await reader.ReadAsync());
+            if (isReset)
+            {
+                stream.Reset(RequestStream.Cancelled);
+            }
+
+            Assert.Equal(isReset, await Record.ExceptionAsync(async () => Assert.False(await reader.ReadAsync())) is QuicException);
+            return new(reader);
+        }
+    }
+
     // Section "PUBLISH_DONE". A subscription's state can change before it, which only draft 22 tells about.
     [Fact]
     public async Task The_publisher_says_why_it_ends_a_subscription()
@@ -323,6 +383,8 @@ public class SubscriptionTests
     public async Task A_malformed_track_is_cancelled()
     {
         (MoqtSession session, Subscription subscription, ITransportStream request) = await SubscribeAsync();
+        ITransportStream other = await OpenAsync(Subgroup);
+        await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
         await OpenAsync("31" + "07" + "03" + "00" + "04c0400000" + "01aa");
         SubgroupReader subgroup = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
 
@@ -330,6 +392,7 @@ public class SubscriptionTests
 
         Assert.Null(await subscription.Done.WaitAsync(Cancel));
         Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(request))).ErrorCode);
+        await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(other).WaitAsync(TimeSpan.FromSeconds(4), Cancel));
         Assert.False(session.Closed.IsCompleted);
     }
 

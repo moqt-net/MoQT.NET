@@ -1,15 +1,18 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET;
 
 /// <summary>Drafts 18 and 22, section "Subscriptions": a track that the other side sends.</summary>
+[SuppressMessage("Design", "CA1001", Justification = "A source without a timer has nothing to dispose of.")]
 internal sealed class Subscription(RequestStream request, TrackName track, SubscribeOkMessage answer)
 {
     private const ulong StateNotify = 0x22;
 
     private readonly Channel<SubgroupReader> _subgroups = Channel.CreateUnbounded<SubgroupReader>(); // The other side can only open so many.
     private readonly TaskCompletionSource<PublishDoneMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly CancellationTokenSource _dropped = new();
     private ulong _received;
     private ulong? _expected;
 
@@ -20,6 +23,9 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
 
     /// <summary>Completes when the publisher won't send anything new. Null if it didn't say why.</summary>
     public Task<PublishDoneMessage?> Done => _done.Task;
+
+    /// <summary>Cancelled when the rest of the track isn't wanted or won't come, which stops all its streams.</summary>
+    public CancellationToken Dropped => _dropped.Token;
 
     /// <summary>Waits for each part of the track that the other side sends, until there is no more.</summary>
     public IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync(CancellationToken cancellationToken) => _subgroups.Reader.ReadAllAsync(cancellationToken);
@@ -36,8 +42,12 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
         }
     }
 
-    /// <summary>Tells the publisher to stop.</summary>
-    public void Cancel() => request.Cancel();
+    /// <summary>Tells the publisher to stop, and stops the streams that are still open.</summary>
+    public void Cancel()
+    {
+        request.Cancel();
+        Drop();
+    }
 
     /// <summary>Reads what the publisher says about the subscription until it ends, and then waits a while for streams that are late.</summary>
     public async Task RunAsync(MoqtDraft draft, TimeSpan limit)
@@ -66,21 +76,33 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
         finally
         {
             _done.TrySetResult(done);
-            lock (_subgroups)
+            if (done is null)
             {
-                _expected = done?.StreamCount ?? 0;
-                EndIfComplete();
+                Drop();
             }
 
-            while (done is null && _subgroups.Reader.TryRead(out SubgroupReader? unwanted))
+            lock (_subgroups)
             {
-                unwanted.Cancel();
+                _expected = done?.StreamCount;
+                EndIfComplete();
             }
         }
 
         // Section "PUBLISH_DONE": the number can be unknown or wrong, and streams that are later than this are dropped.
         await Task.Delay(limit).ConfigureAwait(false);
         _subgroups.Writer.TryComplete();
+    }
+
+    /// <summary>Section "PUBLISH_DONE": the subscriber "SHOULD send STOP_SENDING on all streams related to the subscription".</summary>
+    private void Drop()
+    {
+        _subgroups.Writer.TryComplete();
+        while (_subgroups.Reader.TryRead(out _))
+        {
+            // The application doesn't have to see these.
+        }
+
+        _dropped.Cancel();
     }
 
     private void EndIfComplete()
