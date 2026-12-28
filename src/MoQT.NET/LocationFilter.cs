@@ -3,6 +3,19 @@ namespace MoQT.NET;
 /// <summary>Drafts 18 and 22, section "Location Structure": where an object is in its track.</summary>
 internal readonly record struct Location(ulong Group, ulong Object);
 
+/// <summary>The objects from one place in a track to another. Both are included.</summary>
+internal readonly record struct LocationRange(Location Start, Location End)
+{
+    public static LocationRange From(Location start) => new(start, new(ulong.MaxValue, ulong.MaxValue));
+
+    public bool StartsAfter(Location location) => IsBefore(location, Start);
+
+    public bool EndsBefore(Location location) => IsBefore(End, location);
+
+    private static bool IsBefore(Location one, Location other) =>
+        one.Group < other.Group || (one.Group == other.Group && one.Object < other.Object);
+}
+
 /// <summary>Numbered as in draft 22, section "LOCATION FILTER Parameter".</summary>
 internal enum LocationFilterType : ulong
 {
@@ -28,6 +41,23 @@ internal enum LocationFilterType : ulong
 /// <summary>Which objects of a track a subscriber wants. Only the parts that the type calls for are used.</summary>
 internal readonly record struct LocationFilter(LocationFilterType Type, Location Start = default, Location End = default)
 {
+    /// <summary>Works out which objects pass, given the largest one that the track has had.</summary>
+    public LocationRange Resolve(Location? largest)
+    {
+        ulong nextGroup = largest is { } last ? Next(last.Group) : 0;
+        return Type switch
+        {
+            LocationFilterType.RelativeStart => LocationRange.From(new(nextGroup - Math.Min(nextGroup, Start.Group), 0)),
+            LocationFilterType.NextObject => LocationRange.From(largest is { } newest ? newest with { Object = Next(newest.Object) } : default),
+            LocationFilterType.Start => LocationRange.From(Start),
+            LocationFilterType.GroupRange => new(Start, new(End.Group, ulong.MaxValue)),
+            LocationFilterType.Range => new(Start, End),
+            _ => LocationRange.From(default),
+        };
+    }
+
+    private static ulong Next(ulong number) => Math.Max(number, unchecked(number + 1));
+
     /// <summary>Writes the fields that come after the type in every draft: the start, then the end as a number of groups and an object.</summary>
     public void WriteFields(MessageWriter writer)
     {
