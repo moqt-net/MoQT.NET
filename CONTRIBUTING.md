@@ -11,6 +11,8 @@ Thanks for your interest. The library is at an early stage, so please open an is
 
 Before you add code, check whether existing code can be reshaped to do the job.
 
+Give each type a file of its own, unless it's nested in another type.
+
 Pull requests are squashed into one commit when they're merged. If this is your first one, a maintainer has to approve the checks before they run.
 
 ## Work from the specification
