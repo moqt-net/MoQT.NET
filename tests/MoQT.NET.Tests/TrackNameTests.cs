@@ -1,0 +1,86 @@
+using System.Text;
+
+namespace MoQT.NET.Tests;
+
+// Drafts 18 and 22, section "Track Naming".
+public class TrackNameTests
+{
+    // The example of the section "Representing Namespace and Track Names".
+    [Fact]
+    public void A_name_is_sent_as_its_fields_and_shown_as_text()
+    {
+        var name = new TrackName(["example.net", "team2", "project_x"], "report");
+        var writer = new MessageWriter();
+
+        name.Write(writer);
+
+        Assert.Equal("example.2enet-team2-project_x--report", name.ToString());
+        Assert.Equal("\u0003\u000bexample.net\u0005team2\u0009project_x\u0006report", Encoding.UTF8.GetString(writer.Written));
+        Assert.Equal(name, Read(writer.Written.ToArray()));
+    }
+
+    // "between 0 and 32 Track Namespace Fields" and a name that's "possibly empty", all of any bytes.
+    [Theory]
+    [InlineData("0000", "--")]
+    [InlineData("0102ff0002002d", ".ff.00--.00.2d")]
+    [InlineData("0201610162" + "00", "a-b--")]
+    [InlineData("80010161" + "00", "a--")] // The number of fields takes two bytes where one would do.
+    public void A_name_can_hold_any_bytes(string bytes, string text)
+    {
+        TrackName name = Read(Convert.FromHexString(bytes));
+        var writer = new MessageWriter();
+
+        name.Write(writer);
+
+        Assert.Equal(text, name.ToString());
+        Assert.Equal(name, Read(writer.Written.ToArray()));
+    }
+
+    // At most 32 fields, none of them empty, and 4,096 bytes in all with the name.
+    [Theory]
+    [InlineData(32, 1, 0, true)]
+    [InlineData(33, 1, 0, false)]
+    [InlineData(1, 0, 1, false)]
+    [InlineData(2, 1024, 2048, true)]
+    [InlineData(2, 1024, 2049, false)]
+    [InlineData(1, 4097, 0, false)]
+    public void Names_have_limits(int fields, int fieldLength, int nameLength, bool isAllowed)
+    {
+        string[] space = [.. Enumerable.Repeat(new string('a', fieldLength), fields)];
+        string name = new('b', nameLength);
+        var writer = new MessageWriter();
+        writer.WriteNumber((ulong)fields);
+        foreach (string text in space.Append(name))
+        {
+            writer.WriteString(text);
+        }
+
+        Exception? created = Record.Exception(() => _ = new TrackName(space, name));
+        Exception? read = Record.Exception(() => _ = Read(writer.Written.ToArray()));
+
+        Assert.Equal(isAllowed ? null : typeof(ArgumentException), created?.GetType());
+        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (read as MoqtException)?.Error);
+    }
+
+    [Fact]
+    public void Random_bytes_are_read_or_are_a_protocol_violation()
+    {
+        var random = new Random(22);
+        for (int i = 0; i < 20_000; i++)
+        {
+            byte[] bytes = new byte[random.Next(24)];
+            random.NextBytes(bytes);
+
+            if (Record.Exception(() => _ = Read(bytes)) is { } error)
+            {
+                Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(error).Error);
+            }
+        }
+    }
+
+    private static TrackName Read(byte[] bytes)
+    {
+        var reader = new MessageReader(bytes);
+        return TrackName.Read(ref reader);
+    }
+}
