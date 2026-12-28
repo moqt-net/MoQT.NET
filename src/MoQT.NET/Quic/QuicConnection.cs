@@ -8,16 +8,27 @@ internal sealed class QuicConnection : IAsyncDisposable
 {
     private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<QuicException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Func<QuicConnection, bool>? _onConnected;
     private readonly Lock _handleLock = new();
     private readonly GCHandle _self;
     private nint _handle;
     private QuicException? _closeReason;
 
-    private unsafe QuicConnection()
+    private unsafe QuicConnection(nint accepted, Func<QuicConnection, bool>? onConnected)
     {
+        _onConnected = onConnected;
         _self = GCHandle.Alloc(this);
+        delegate* unmanaged<nint, nint, MsQuic.ConnectionEvent*, int> handler = &OnEvent;
+        nint context = GCHandle.ToIntPtr(_self);
+        if (accepted != 0)
+        {
+            _handle = accepted;
+            MsQuic.Api->SetConnectionHandler(accepted, handler, context);
+            return;
+        }
+
         nint handle;
-        int status = MsQuic.Api->ConnectionOpen(MsQuic.Registration, &OnEvent, GCHandle.ToIntPtr(_self), &handle);
+        int status = MsQuic.Api->ConnectionOpen(MsQuic.Registration, handler, context, &handle);
         if (MsQuic.Failed(status))
         {
             _self.Free();
@@ -26,6 +37,9 @@ internal sealed class QuicConnection : IAsyncDisposable
 
         _handle = handle;
     }
+
+    /// <summary>The draft both sides agreed on.</summary>
+    public MoqtDraft Draft { get; private set; }
 
     /// <summary>Completes when the connection has ended, with the reason. It never fails.</summary>
     public Task<QuicException> Closed => _closed.Task;
@@ -39,7 +53,7 @@ internal sealed class QuicConnection : IAsyncDisposable
         string host, ushort port, MoqtDraft[] drafts, string? trustedCertificateFile, CancellationToken cancellationToken)
     {
         using var configuration = QuicConfiguration.ForClient(drafts, trustedCertificateFile);
-        var connection = new QuicConnection();
+        var connection = new QuicConnection(accepted: 0, onConnected: null);
         try
         {
             connection.Start(host, port, configuration);
@@ -50,6 +64,16 @@ internal sealed class QuicConnection : IAsyncDisposable
         {
             await connection.DisposeAsync().ConfigureAwait(false);
             throw;
+        }
+    }
+
+    /// <summary>Takes over a connection from a listener. If <paramref name="onConnected"/> returns false, it's closed.</summary>
+    public static unsafe void Accept(nint handle, QuicConfiguration configuration, Func<QuicConnection, bool> onConnected)
+    {
+        var connection = new QuicConnection(handle, onConnected);
+        if (MsQuic.Failed(MsQuic.Api->ConnectionSetConfiguration(handle, configuration.Handle)))
+        {
+            connection.Shutdown(errorCode: 0);
         }
     }
 
@@ -69,7 +93,7 @@ internal sealed class QuicConnection : IAsyncDisposable
         switch (e->Type)
         {
             case MsQuic.ConnectionEvent.Connected:
-                self._connected.TrySetResult();
+                self.OnConnected(new ReadOnlySpan<byte>(e->ConnectedInfo.Alpn, e->ConnectedInfo.AlpnLength));
                 break;
             case MsQuic.ConnectionEvent.ShutdownByTransport:
                 self._closeReason = new QuicException($"The QUIC connection failed with MsQuic status 0x{e->TransportStatus:x}.");
@@ -90,6 +114,16 @@ internal sealed class QuicConnection : IAsyncDisposable
             {
                 MsQuic.ThrowIfFailed(MsQuic.Api->ConnectionStart(_handle, configuration.Handle, 0, name, port), "Connecting");
             }
+        }
+    }
+
+    private void OnConnected(ReadOnlySpan<byte> alpn)
+    {
+        Draft = alpn.SequenceEqual(MoqtDraft.Draft22.ToAlpn()) ? MoqtDraft.Draft22 : MoqtDraft.Draft18;
+        _connected.TrySetResult();
+        if (_onConnected?.Invoke(this) == false)
+        {
+            Shutdown(errorCode: 0);
         }
     }
 

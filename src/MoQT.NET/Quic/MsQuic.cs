@@ -54,14 +54,16 @@ internal static unsafe class MsQuic
     [StructLayout(LayoutKind.Sequential)]
     public readonly struct ApiTable
     {
-        private readonly nint _setContext, _getContext, _setCallbackHandler, _setParam;
+        private readonly nint _setContext, _getContext;
+        public readonly delegate* unmanaged<nint, delegate* unmanaged<nint, nint, ConnectionEvent*, int>, nint, void> SetConnectionHandler;
+        private readonly nint _setParam;
         public readonly delegate* unmanaged<nint, uint, uint*, void*, int> GetParam;
         public readonly delegate* unmanaged<void*, nint*, int> RegistrationOpen;
         private readonly nint _registrationClose, _registrationShutdown;
         public readonly delegate* unmanaged<nint, Buffer*, uint, void*, uint, void*, nint*, int> ConfigurationOpen;
         public readonly delegate* unmanaged<nint, void> ConfigurationClose;
         public readonly delegate* unmanaged<nint, CredentialConfig*, int> ConfigurationLoadCredential;
-        public readonly delegate* unmanaged<nint, delegate* unmanaged<nint, nint, void*, int>, nint, nint*, int> ListenerOpen;
+        public readonly delegate* unmanaged<nint, delegate* unmanaged<nint, nint, ListenerEvent*, int>, nint, nint*, int> ListenerOpen;
         public readonly delegate* unmanaged<nint, void> ListenerClose;
         public readonly delegate* unmanaged<nint, Buffer*, uint, void*, int> ListenerStart;
         private readonly nint _listenerStop;
@@ -69,6 +71,7 @@ internal static unsafe class MsQuic
         public readonly delegate* unmanaged<nint, void> ConnectionClose;
         public readonly delegate* unmanaged<nint, uint, ulong, void> ConnectionShutdown;
         public readonly delegate* unmanaged<nint, nint, ushort, byte*, ushort, int> ConnectionStart;
+        public readonly delegate* unmanaged<nint, nint, int> ConnectionSetConfiguration;
     }
 
     /// <summary>QUIC_BUFFER.</summary>
@@ -99,6 +102,16 @@ internal static unsafe class MsQuic
         public byte* Password;
     }
 
+    /// <summary>QUIC_LISTENER_EVENT, as laid out for a new connection.</summary>
+    public struct ListenerEvent
+    {
+        public const int NewConnection = 0;
+
+        public int Type;
+        public void* Info;
+        public nint Connection;
+    }
+
     /// <summary>QUIC_CONNECTION_EVENT.</summary>
     [StructLayout(LayoutKind.Explicit)]
     public struct ConnectionEvent
@@ -111,6 +124,16 @@ internal static unsafe class MsQuic
         public int Type;
 
         [FieldOffset(8)]
+        public ConnectedData ConnectedInfo;
+
+        [FieldOffset(8)]
         public int TransportStatus;
+    }
+
+    public struct ConnectedData
+    {
+        public byte SessionResumed;
+        public byte AlpnLength;
+        public byte* Alpn;
     }
 }
