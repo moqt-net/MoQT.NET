@@ -17,7 +17,7 @@ dotnet build
 dotnet test
 ```
 
-To see which drafts a relay speaks, connect to it:
+To see which drafts a relay speaks, and whether it passes a message on, try it:
 
 ```sh
 dotnet run --project samples/CheckRelays relay.example.com:443
