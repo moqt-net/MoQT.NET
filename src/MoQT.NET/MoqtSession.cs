@@ -29,7 +29,7 @@ internal sealed class MoqtSession
     /// <summary>Completes when the session has ended, with the reason. It never fails.</summary>
     public Task<Exception> Closed => _closed.Task;
 
-    /// <summary>How long to wait for a message that streams of objects have overtaken.</summary>
+    /// <summary>How long to wait for a message that streams of objects have overtaken, or for streams that a message has.</summary>
     public TimeSpan ReorderingLimit { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Exchanges setup messages. If that fails, the connection is closed.</summary>
@@ -125,7 +125,7 @@ internal sealed class MoqtSession
 
     private async Task RunSubscriptionAsync(Subscription subscription)
     {
-        await subscription.RunAsync(_connection.Draft).ConfigureAwait(false);
+        await subscription.RunAsync(_connection.Draft, ReorderingLimit).ConfigureAwait(false);
         _subscriptions.Remove(subscription);
     }
 
