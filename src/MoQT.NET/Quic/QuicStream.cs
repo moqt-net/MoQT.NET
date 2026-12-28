@@ -1,13 +1,22 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 
 namespace MoQT.NET.Quic;
 
-/// <summary>A QUIC stream. It lasts until both directions are over or its connection ends.</summary>
+/// <summary>A QUIC stream. It lasts until both directions are over or its connection ends. One read and one write can run at a time.</summary>
 internal sealed class QuicStream
 {
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Lock _lock = new();
     private readonly GCHandle _self;
+    private readonly QuicOperation _read = new();
+    private readonly QuicOperation _write = new();
+    private readonly MsQuic.Buffer[] _sending = GC.AllocateArray<MsQuic.Buffer>(1, pinned: true); // MsQuic uses it until the write is over.
+    private MemoryHandle _pinned;
+    private Memory<byte> _reading;
+    private bool _readToEnd;
+    private QuicException? _readError;
+    private QuicException? _writeError;
     private nint _handle;
 
     private unsafe QuicStream(nint connection, nint accepted, bool bidirectional)
@@ -34,7 +43,7 @@ internal sealed class QuicStream
             }
 
             _handle = handle;
-            if (MsQuic.Failed(MsQuic.Api->StreamStart(handle, MsQuic.StartImmediately | MsQuic.EndIfNotStarted | MsQuic.ReportPeerAccepted)))
+            if (MsQuic.Failed(MsQuic.Api->StreamStart(handle, MsQuic.EndIfNotStarted | MsQuic.ReportPeerAccepted)))
             {
                 Abort();
             }
@@ -62,35 +71,141 @@ internal sealed class QuicStream
         }
     }
 
+    /// <summary>Waits for bytes and copies them into <paramref name="buffer"/>. Returns 0 at the end of the stream.</summary>
+    public unsafe ValueTask<int> ReadAsync(Memory<byte> buffer)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(buffer.Length);
+        lock (_lock)
+        {
+            if (_readToEnd)
+            {
+                return ValueTask.FromResult(0);
+            }
+
+            ThrowIfEnded(_readError);
+            short token = _read.Start();
+            _reading = buffer;
+            if (MsQuic.Failed(MsQuic.Api->StreamReceiveSetEnabled(_handle, 1)))
+            {
+                _read.Fail(Ended());
+            }
+
+            return new(_read, token);
+        }
+    }
+
+    /// <summary>Sends bytes, which have to stay as they are until this completes.</summary>
+    public unsafe ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
+    {
+        lock (_lock)
+        {
+            ThrowIfEnded(_writeError);
+            short token = _write.Start();
+            _pinned = bytes.Pin();
+            _sending[0] = new() { Length = (uint)bytes.Length, Data = (byte*)_pinned.Pointer };
+            fixed (MsQuic.Buffer* buffer = _sending)
+            {
+                if (MsQuic.Failed(MsQuic.Api->StreamSend(_handle, buffer, 1, endStream ? MsQuic.EndOfStream : 0, 0)))
+                {
+                    _pinned.Dispose();
+                    _write.Fail(Ended());
+                }
+            }
+
+            return new(_write, token);
+        }
+    }
+
     [UnmanagedCallersOnly]
     private static unsafe int OnEvent(nint handle, nint context, MsQuic.StreamEvent* e)
     {
         var self = (QuicStream)GCHandle.FromIntPtr(context).Target!;
-        switch (e->Type)
+        lock (self._lock)
         {
-            case MsQuic.StreamEvent.StartComplete when (e->StartFlags & MsQuic.StreamEvent.PeerAcceptedFlag) != 0:
-            case MsQuic.StreamEvent.PeerAccepted:
-                self._started.TrySetResult();
-                break;
-            case MsQuic.StreamEvent.ShutdownComplete:
-                self.OnShutdownComplete();
-                break;
+            switch (e->Type)
+            {
+                case MsQuic.StreamEvent.StartComplete when (e->StartFlags & MsQuic.StreamEvent.PeerAcceptedFlag) != 0:
+                case MsQuic.StreamEvent.PeerAccepted:
+                    self._started.TrySetResult();
+                    break;
+                case MsQuic.StreamEvent.Receive:
+                    self.OnReceive(&e->Received);
+                    break;
+                case MsQuic.StreamEvent.SendComplete:
+                    self.FinishWrite(canceled: e->SendCanceled != 0);
+                    break;
+                case MsQuic.StreamEvent.PeerSendShutdown:
+                    self._readToEnd = true;
+                    self._read.Finish(0);
+                    break;
+                case MsQuic.StreamEvent.PeerReceiveAborted:
+                    self._writeError ??= new QuicException($"The other side stopped reading with code 0x{e->PeerErrorCode:x}.", e->PeerErrorCode);
+                    break;
+                case MsQuic.StreamEvent.ShutdownComplete:
+                    self.OnShutdownComplete((e->ShutdownFlags & MsQuic.StreamEvent.ClosedByPeerFlags) == MsQuic.StreamEvent.ClosedByPeerFlags ? e->ConnectionErrorCode : null);
+                    break;
+            }
         }
 
         return 0;
     }
 
-    /// <summary>The last event, after which the handle can go. Taking the lock keeps other calls off it.</summary>
-    private unsafe void OnShutdownComplete()
+    private static QuicException Ended(ulong? connectionErrorCode = null) => new("The stream has ended.", connectionErrorCode);
+
+    /// <summary>Hands over as much as the reader has room for. Taking less than there is stops these events until the next read.</summary>
+    private unsafe void OnReceive(MsQuic.ReceiveData* received)
     {
-        lock (_lock)
+        int copied = 0;
+        for (uint i = 0; _read.IsPending && i < received->BufferCount && copied < _reading.Length; i++)
         {
-            MsQuic.Api->StreamClose(_handle);
-            _handle = 0;
+            var bytes = new ReadOnlySpan<byte>(received->Buffers[i].Data, (int)received->Buffers[i].Length);
+            bytes = bytes[..Math.Min(bytes.Length, _reading.Length - copied)];
+            bytes.CopyTo(_reading.Span[copied..]);
+            copied += bytes.Length;
         }
 
+        received->TotalLength = (ulong)copied;
+        if (copied > 0)
+        {
+            _read.Finish(copied);
+        }
+    }
+
+    private void FinishWrite(bool canceled)
+    {
+        _pinned.Dispose();
+        if (_writeError is not null)
+        {
+            _write.Fail(_writeError);
+        }
+        else if (!canceled)
+        {
+            _write.Finish(0);
+        }
+
+        // Otherwise the connection is closing, and the stream's last event brings the reason.
+    }
+
+    /// <summary>The last event, after which the handle can go. The lock keeps other calls off it.</summary>
+    private unsafe void OnShutdownComplete(ulong? connectionErrorCode)
+    {
+        MsQuic.Api->StreamClose(_handle);
+        _handle = 0;
         _self.Free();
-        _started.TrySetException(new QuicException("The stream has ended."));
+        QuicException ended = Ended(connectionErrorCode);
+        _started.TrySetException(ended);
         _ = _started.Task.Exception; // Seen, even if nobody is waiting for the stream to start.
+        _readError = ended;
+        _read.Fail(ended);
+        _writeError ??= ended;
+        _write.Fail(_writeError);
+    }
+
+    private static void ThrowIfEnded(QuicException? reason)
+    {
+        if (reason is not null)
+        {
+            throw reason;
+        }
     }
 }
