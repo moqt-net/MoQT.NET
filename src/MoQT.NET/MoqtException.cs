@@ -4,6 +4,7 @@ namespace MoQT.NET;
 internal enum SessionError : ulong
 {
     NoError = 0x0,
+    InternalError = 0x1,
     ProtocolViolation = 0x3,
     InvalidPath = 0x8,
     MalformedPath = 0x9,
