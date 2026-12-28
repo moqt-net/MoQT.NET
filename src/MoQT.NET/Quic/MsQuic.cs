@@ -28,6 +28,12 @@ internal static unsafe class MsQuic
     /// <summary>QUIC_SEND_FLAG_FIN.</summary>
     public const uint EndOfStream = 0x4;
 
+    /// <summary>QUIC_STREAM_SHUTDOWN_FLAG_ABORT_SEND.</summary>
+    public const uint AbortSending = 0x2;
+
+    /// <summary>QUIC_STREAM_SHUTDOWN_FLAG_ABORT_RECEIVE.</summary>
+    public const uint AbortReceiving = 0x4;
+
     private const uint ApiVersion = 2;
 
     public static readonly ApiTable* Api = Open();
@@ -179,6 +185,7 @@ internal static unsafe class MsQuic
         public const int Receive = 1;
         public const int SendComplete = 2;
         public const int PeerSendShutdown = 3;
+        public const int PeerSendAborted = 4;
         public const int PeerReceiveAborted = 5;
         public const int ShutdownComplete = 7;
         public const int PeerAccepted = 9;

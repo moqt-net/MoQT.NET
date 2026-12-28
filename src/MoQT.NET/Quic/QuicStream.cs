@@ -60,16 +60,13 @@ internal sealed class QuicStream
     public static QuicStream Accept(nint handle, bool bidirectional) => new(connection: 0, handle, bidirectional);
 
     /// <summary>Ends both directions at once. Its last event follows, whatever state the stream is in.</summary>
-    public unsafe void Abort()
-    {
-        lock (_lock)
-        {
-            if (_handle != 0)
-            {
-                MsQuic.Api->StreamShutdown(_handle, MsQuic.AbortNow, 0);
-            }
-        }
-    }
+    public void Abort() => Shutdown(MsQuic.AbortNow, errorCode: 0);
+
+    /// <summary>Gives up on sending, drops what hasn't arrived yet and tells the other side why. A waiting write fails.</summary>
+    public void Reset(ulong errorCode) => Shutdown(MsQuic.AbortSending, errorCode);
+
+    /// <summary>Drops what hasn't been read yet and asks the other side to stop sending. A waiting read fails.</summary>
+    public void StopReading(ulong errorCode) => Shutdown(MsQuic.AbortReceiving, errorCode);
 
     /// <summary>Waits for bytes and copies them into <paramref name="buffer"/>. Returns 0 at the end of the stream.</summary>
     public unsafe ValueTask<int> ReadAsync(Memory<byte> buffer)
@@ -138,6 +135,9 @@ internal sealed class QuicStream
                     self._readToEnd = true;
                     self._read.Finish(0);
                     break;
+                case MsQuic.StreamEvent.PeerSendAborted:
+                    self.EndReading(new QuicException($"The other side reset the stream with code 0x{e->PeerErrorCode:x}.", e->PeerErrorCode));
+                    break;
                 case MsQuic.StreamEvent.PeerReceiveAborted:
                     self._writeError ??= new QuicException($"The other side stopped reading with code 0x{e->PeerErrorCode:x}.", e->PeerErrorCode);
                     break;
@@ -195,10 +195,36 @@ internal sealed class QuicStream
         QuicException ended = Ended(connectionErrorCode);
         _started.TrySetException(ended);
         _ = _started.Task.Exception; // Seen, even if nobody is waiting for the stream to start.
-        _readError = ended;
-        _read.Fail(ended);
+        EndReading(ended);
         _writeError ??= ended;
         _write.Fail(_writeError);
+    }
+
+    private void EndReading(QuicException reason)
+    {
+        _readError ??= reason;
+        _read.Fail(_readError);
+    }
+
+    private unsafe void Shutdown(uint directions, ulong errorCode)
+    {
+        lock (_lock)
+        {
+            if ((directions & MsQuic.AbortSending) != 0)
+            {
+                _writeError ??= Ended();
+            }
+
+            if ((directions & MsQuic.AbortReceiving) != 0)
+            {
+                EndReading(Ended());
+            }
+
+            if (_handle != 0)
+            {
+                MsQuic.Api->StreamShutdown(_handle, directions, errorCode);
+            }
+        }
     }
 
     private static void ThrowIfEnded(QuicException? reason)
