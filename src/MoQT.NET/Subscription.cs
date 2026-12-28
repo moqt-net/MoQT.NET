@@ -96,9 +96,10 @@ internal sealed class Subscription(RequestStream request, TrackName track, Subsc
         _subgroups.Writer.TryComplete();
     }
 
-    /// <summary>Section "PUBLISH_DONE": the subscriber "SHOULD send STOP_SENDING on all streams related to the subscription".</summary>
-    private void Drop()
+    /// <summary>Forgets the track. Section "PUBLISH_DONE": the subscriber "SHOULD send STOP_SENDING on all streams related to the subscription".</summary>
+    public void Drop()
     {
+        _done.TrySetResult(null);
         _subgroups.Writer.TryComplete();
         while (_subgroups.Reader.TryRead(out _))
         {

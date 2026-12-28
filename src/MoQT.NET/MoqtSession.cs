@@ -13,6 +13,7 @@ internal sealed class MoqtSession
     private readonly ITransportConnection _connection;
     private readonly SubscriptionTable _subscriptions = new();
     private readonly Channel<SubscribeRequest> _requests = Channel.CreateUnbounded<SubscribeRequest>(); // The other side can only open so many streams.
+    private readonly Channel<PublishRequest> _offers = Channel.CreateUnbounded<PublishRequest>();
     private readonly HashSet<ulong> _earlyRequestIds = [];
     private readonly bool _isServer;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -95,6 +96,9 @@ internal sealed class MoqtSession
 
     /// <summary>Waits for each track that the other side asks for, until the session ends.</summary>
     public IAsyncEnumerable<SubscribeRequest> ReadRequestsAsync(CancellationToken cancellationToken) => _requests.Reader.ReadAllAsync(cancellationToken);
+
+    /// <summary>Waits for each track that the other side offers, until the session ends.</summary>
+    public IAsyncEnumerable<PublishRequest> ReadOffersAsync(CancellationToken cancellationToken) => _offers.Reader.ReadAllAsync(cancellationToken);
 
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
     public Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
@@ -211,6 +215,7 @@ internal sealed class MoqtSession
         QuicException reason = await _connection.CloseAsync((ulong)code).ConfigureAwait(false);
         _closed.TrySetResult(reason.IsLocal ? _error : reason);
         _requests.Writer.TryComplete();
+        _offers.Writer.TryComplete();
     }
 
     private async Task OpenControlStreamAsync(MessageWriter setup)
@@ -303,23 +308,67 @@ internal sealed class MoqtSession
                 throw new RequestException(new(RequestError.GoingAway, RetryInterval: 0, "Ask in a new session."));
             }
 
+            if (type == PublishMessage.Type)
+            {
+                TakeOffer(PublishMessage.Read(body.Span, _connection.Draft), request);
+                return;
+            }
+
             if (type != SubscribeMessage.Type)
             {
-                throw new RequestException(new(RequestError.NotSupported, RetryInterval: 0, "Only subscriptions are supported."));
+                throw new RequestException(new(RequestError.NotSupported, RetryInterval: 0, "Only subscriptions and offers of a track are supported."));
             }
 
             var message = SubscribeMessage.Read(body.Span, _connection.Draft);
             message.Parameters.ThrowIfUnsupported();
-            if (message.Track.IsSessionLevel)
-            {
-                throw new RequestException(new(RequestError.DoesNotExist, RetryInterval: 0, "There is no such track in this session."));
-            }
-
+            ThrowIfSessionLevel(message.Track);
             _requests.Writer.TryWrite(new(message, request, (parameters, properties) => AcceptAsync(message, request, parameters, properties)));
         }
         catch (RequestException e)
         {
             await request.SendAsync(e.Error.Write, endStream: true).ConfigureAwait(false);
+        }
+    }
+
+    private static void ThrowIfSessionLevel(TrackName track)
+    {
+        if (track.IsSessionLevel)
+        {
+            throw new RequestException(new(RequestError.DoesNotExist, RetryInterval: 0, "There is no such track in this session."));
+        }
+    }
+
+    /// <summary>Hands an offer to the application. The track's objects can already come in while that thinks about it.</summary>
+    private void TakeOffer(PublishMessage message, RequestStream request)
+    {
+        ThrowIfSessionLevel(message.Track);
+        if (new MessageReader(message.Properties).SkipProperties())
+        {
+            throw new RequestException(new(RequestError.UnsupportedExtension, RetryInterval: 0, "The track has an unknown mandatory property."));
+        }
+
+        var subscription = new Subscription(request, message.Track, new(message.TrackAlias, message.Parameters, message.Properties));
+        try
+        {
+            _subscriptions.Add(subscription);
+        }
+        catch (NotSupportedException e)
+        {
+            throw new RequestException(new(RequestError.InternalError, RetryInterval: 0, e.Message));
+        }
+
+        _offers.Writer.TryWrite(new(message, _connection.Draft, AnswerAsync));
+
+        async Task<Subscription> AnswerAsync(Action<MessageWriter> answer, bool isAccepted)
+        {
+            await request.SendAsync(answer, endStream: !isAccepted).ConfigureAwait(false);
+            if (!isAccepted)
+            {
+                subscription.Drop();
+            }
+
+            _ = RunAsync(RunSubscriptionAsync(subscription));
+            return subscription;
         }
     }
 
