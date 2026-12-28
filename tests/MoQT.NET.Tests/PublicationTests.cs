@@ -257,6 +257,27 @@ public class PublicationTests
         Assert.Equal("070004" + "01" + "09" + "0302", await ReadAsync(request, count: 7));
     }
 
+    // Section "GOAWAY": a client has to leave the URI empty.
+    [Theory]
+    [InlineData("100002" + "0005", true)]
+    [InlineData("100003" + "0161" + "05", false)]
+    public async Task A_subscriber_can_ask_to_move_its_subscription(string goaway, bool isValid)
+    {
+        (Publication publication, ITransportStream request) = await AcceptByHandAsync("030007" + "00" + Track + "00");
+
+        await SendAsync(request, goaway);
+
+        if (isValid)
+        {
+            Assert.Equal(new("", Timeout: 5), await publication.Goaway.WaitAsync(Cancel));
+            Assert.False(publication.Over.IsCancellationRequested);
+        }
+        else
+        {
+            Assert.Equal(0x3ul, (await _client.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).ErrorCode);
+        }
+    }
+
     // Section "REQUEST_UPDATE": if it fails, the publisher also ends the subscription with UPDATE_FAILED, which is 0x8.
     [Fact]
     public async Task A_change_that_fails_ends_the_subscription()

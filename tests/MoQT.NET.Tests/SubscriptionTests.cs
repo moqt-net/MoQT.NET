@@ -213,6 +213,26 @@ public class SubscriptionTests
         Assert.Equal(0, await ReadAsync(request)); // This side ends its half too.
     }
 
+    // Section "GOAWAY": on a request's stream it's about that request, and "does not impact subscription state". It can overtake the answer.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_publisher_can_ask_to_move_one_subscription(bool isEarly)
+    {
+        const string Goaway = "100003" + "0162" + "05";
+        MoqtSession session = await StartAsync();
+        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        ITransportStream request = await AcceptRequestAsync(Subscribe);
+
+        await SendAsync(request, isEarly ? Goaway + SubscribeOk : SubscribeOk + Goaway);
+
+        Subscription subscription = await subscribing;
+        Assert.Equal(new("b", Timeout: 5), await subscription.Goaway.WaitAsync(Cancel));
+        Assert.False(session.Goaway.IsCompleted);
+        await SendAsync(request, "0b0003" + "020000", endStream: true);
+        Assert.Equal(2ul, (await subscription.Done.WaitAsync(Cancel))?.StatusCode);
+    }
+
     // Section "Redirect Structure": "If a server receives a Redirect with a non-zero Connect URI Length it MUST close the session".
     [Theory]
     [InlineData(false, "05000a" + "340000" + "0161" + "0101610162", false)]
@@ -233,6 +253,7 @@ public class SubscriptionTests
     [InlineData("", "040001" + "07")] // An answer that stops too early.
     [InlineData(SubscribeOk, SubscribeOk)] // A second answer.
     [InlineData(SubscribeOk, "0b0001" + "02")]
+    [InlineData(SubscribeOk, "100002" + "0000" + "100002" + "0000")] // Section "GOAWAY": more than one.
     public async Task Breaking_a_rule_closes_the_session(string before, string bytes)
     {
         MoqtSession session = await StartAsync();

@@ -65,6 +65,21 @@ public class RequestMessageTests
         Assert.Equal(message, RequestErrorMessage.Read(Bytes("1000" + "026e6f")));
     }
 
+    // Section "GOAWAY": "The maximum length of the New Session URI is 8,192 bytes."
+    [Theory]
+    [InlineData(8192, true)]
+    [InlineData(8193, false)]
+    public void Goaway_has_a_uri_of_limited_length(int length, bool isValid)
+    {
+        var body = new MessageWriter();
+        body.WriteString(new string('a', length));
+        body.WriteNumber(0);
+
+        Exception? error = Record.Exception(() => GoawayMessage.Read(body.Written, isServer: false));
+
+        Assert.Equal(isValid ? null : SessionError.ProtocolViolation, (error as MoqtException)?.Error);
+    }
+
     // Section "Redirect Structure": "Present only when Error Code is REDIRECT."
     [Fact]
     public void Request_error_with_a_redirect()
