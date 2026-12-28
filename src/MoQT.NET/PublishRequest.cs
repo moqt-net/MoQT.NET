@@ -15,5 +15,5 @@ internal sealed class PublishRequest(PublishMessage message, MoqtDraft draft, Fu
         return subscription;
     }
 
-    public Task RejectAsync(RequestErrorMessage error) => answer(error.Write, false);
+    public async Task RejectAsync(RequestErrorMessage error) => await answer(error.Write, false).ConfigureAwait(false);
 }

@@ -47,7 +47,7 @@ internal sealed class Publication(
         new(this, new(trackAlias, groupId, subgroupId, priority, hasProperties, EndsGroup: false, StartsSubgroup: true));
 
     /// <summary>Tells the subscriber that there won't be anything new. Subgroups that haven't ended are cut off.</summary>
-    public Task EndAsync(PublishDoneStatus status, string reason)
+    public async Task EndAsync(PublishDoneStatus status, string reason)
     {
         PublishDoneMessage message;
         lock (_lock)
@@ -57,7 +57,7 @@ internal sealed class Publication(
         }
 
         _over.Cancel();
-        return request.SendAsync(message.Write, endStream: true);
+        await request.SendAsync(message.Write, endStream: true).ConfigureAwait(false);
     }
 
     /// <summary>

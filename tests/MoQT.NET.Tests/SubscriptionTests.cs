@@ -797,6 +797,19 @@ public class SubscriptionTests
         Assert.False(session.Closed.IsCompleted);
     }
 
+    // Applications call this, so every error has to come from the task that it returns.
+    [Fact]
+    public async Task An_error_in_turning_down_an_offer_comes_from_the_task()
+    {
+        MoqtSession session = await StartAsync();
+        await OfferAsync("01" + Track + "07" + "00");
+        PublishRequest offer = await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+
+        Task rejecting = offer.RejectAsync(null!);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => rejecting);
+    }
+
     private static async Task WriteForeverAsync(ITransportStream stream)
     {
         while (true)

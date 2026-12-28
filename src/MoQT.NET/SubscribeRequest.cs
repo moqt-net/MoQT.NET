@@ -9,11 +9,12 @@ internal sealed class SubscribeRequest(
     /// <summary>Agrees to send the track.</summary>
     /// <param name="parameters">When the subscription expires, and the largest object that the track has had.</param>
     /// <param name="properties">The track's own properties, as keys and values.</param>
-    public Task<Publication> AcceptAsync(MessageParameters parameters, byte[] properties) => accept(parameters, properties);
+    public async Task<Publication> AcceptAsync(MessageParameters parameters, byte[] properties) =>
+        await accept(parameters, properties).ConfigureAwait(false);
 
-    public Task RejectAsync(RequestErrorMessage error)
+    public async Task RejectAsync(RequestErrorMessage error)
     {
         onReject();
-        return request.SendAsync(error.Write, endStream: true);
+        await request.SendAsync(error.Write, endStream: true).ConfigureAwait(false);
     }
 }

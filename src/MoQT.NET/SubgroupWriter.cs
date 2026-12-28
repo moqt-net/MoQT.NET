@@ -49,5 +49,5 @@ internal sealed class SubgroupWriter
     }
 
     /// <summary>Ends the stream, which tells the other side that it has every object of the subgroup.</summary>
-    public ValueTask EndAsync() => _fields.SendAsync(_stream, endStream: true);
+    public async ValueTask EndAsync() => await _fields.SendAsync(_stream, endStream: true).ConfigureAwait(false);
 }

@@ -85,7 +85,7 @@ internal sealed class MoqtSession
         return session._peerSetup.Task.IsCompleted ? session : throw await session.Closed.ConfigureAwait(false);
     }
 
-    public Task CloseAsync() => EndAsync(new QuicException("The session was closed.") { IsLocal = true });
+    public async Task CloseAsync() => await EndAsync(new QuicException("The session was closed.") { IsLocal = true }).ConfigureAwait(false);
 
     /// <summary>
     /// Asks the other side for a new session and turns down its new requests. Completes when it has closed this one,

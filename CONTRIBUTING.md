@@ -13,6 +13,8 @@ Before you add code, check whether existing code can be reshaped to do the job.
 
 Give each type a file of its own, unless it's nested in another type.
 
+A method that applications call and that returns a task uses `async` and `await`, even if it only passes on another task. That way, every error comes from the task. Small internal methods can leave them out.
+
 Pull requests are squashed into one commit when they're merged. If this is your first one, a maintainer has to approve the checks before they run.
 
 ## Work from the specification
