@@ -6,6 +6,7 @@ internal enum SessionError : ulong
     NoError = 0x0,
     InternalError = 0x1,
     ProtocolViolation = 0x3,
+    DuplicateTrackAlias = 0x5,
     InvalidPath = 0x8,
     MalformedPath = 0x9,
     InvalidAuthority = 0x19,
