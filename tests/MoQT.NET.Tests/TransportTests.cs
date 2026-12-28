@@ -67,6 +67,20 @@ public abstract class TransportTests
         await Client.OpenStreamAsync(bidirectional: true, priority: 1, Cancel);
     }
 
+    // Section "Delivery Timeouts and Data Reliability": a stream that takes too long is reset, whatever it's waiting for.
+    [Fact]
+    public async Task Resetting_a_stream_ends_a_write_that_waits()
+    {
+        ITransportStream sender = await Client.OpenStreamAsync(bidirectional: false, priority: 1, Cancel);
+        Task writing = WriteForeverAsync(sender);
+        await Task.Delay(100, Cancel); // By now there is no more room, because nobody reads.
+        Assert.False(writing.IsCompleted);
+
+        sender.Reset(0x2);
+
+        await Assert.ThrowsAsync<QuicException>(() => writing.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+    }
+
     // Section "Request Cancellation and Rejection": a side that has ended its half can still cancel, by no longer reading.
     [Theory]
     [InlineData(true)]
