@@ -10,8 +10,8 @@ public class PublicationTests
 
     private static readonly TrackName s_track = new(["a"], "b");
 
-    private readonly InMemoryConnection _client;
-    private readonly InMemoryConnection _server;
+    private InMemoryConnection _client;
+    private InMemoryConnection _server;
 
     public PublicationTests() => (_client, _server) = InMemoryConnection.CreatePair();
 
@@ -183,6 +183,43 @@ public class PublicationTests
         await publication.OpenSubgroup(groupId: 1).WriteAsync(0, new byte[] { 1 });
     }
 
+    // Section "FORWARD Parameter": in draft 18 the answer says how the subscription starts out, and in draft 22 the offer does. The default is 1.
+    [Theory]
+    [InlineData(22, "00", "00", "50")]
+    [InlineData(22, "01" + "1000", "00", null)]
+    [InlineData(18, "01" + "1000", "00", "50")]
+    [InlineData(18, "00", "01" + "1000", null)]
+    public async Task A_track_can_be_offered(int draft, string parameters, string answer, string? stream)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        MoqtSession session = await StartAsync();
+        await _client.AcceptStreamAsync(Cancel); // The control stream.
+        Task<Publication> publishing = session.PublishAsync(s_track, new() { Forward = parameters == "00" ? null : false }, [0x0e, 0x05], Cancel);
+        ITransportStream request = await _client.AcceptStreamAsync(Cancel);
+        string body = "01" + Track + "01" + parameters + "0e05";
+        Assert.Equal($"1d00{body.Length / 2:x2}{body}", await ReadAsync(request, count: 100));
+
+        await SendAsync(request, $"0700{answer.Length / 2:x2}{answer}");
+        Publication publication = await publishing;
+        await publication.OpenSubgroup(groupId: 0).WriteAsync(0, new byte[] { 1 });
+        Task<ITransportStream> accepting = _client.AcceptStreamAsync(Cancel);
+
+        Assert.Equal(stream is not null, accepting.IsCompleted);
+        Assert.Equal(stream, stream is null ? null : await ReadAsync(await accepting, count: 1));
+    }
+
+    [Fact]
+    public async Task An_offer_can_be_turned_down()
+    {
+        MoqtSession session = await StartAsync();
+        await _client.AcceptStreamAsync(Cancel); // The control stream.
+        Task<Publication> publishing = session.PublishAsync(s_track, new(), properties: [], Cancel);
+
+        await SendAsync(await _client.AcceptStreamAsync(Cancel), "050005" + "2000" + "026e6f");
+
+        Assert.Equal(0x20ul, (ulong)(await Assert.ThrowsAsync<RequestException>(() => publishing)).Error.ErrorCode);
+    }
+
     private static async Task<string> ReadAsync(ITransportStream stream, int count)
     {
         byte[] bytes = new byte[count];
@@ -204,10 +241,13 @@ public class PublicationTests
         return await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
     }
 
+    private static async Task SendAsync(ITransportStream stream, string bytes) =>
+        await stream.WriteAsync(Convert.FromHexString(bytes), endStream: false);
+
     private async Task<ITransportStream> OpenAsync(string bytes, bool bidirectional = true)
     {
         ITransportStream stream = await _client.OpenStreamAsync(bidirectional, priority: 0, Cancel);
-        await stream.WriteAsync(Convert.FromHexString(bytes), endStream: false);
+        await SendAsync(stream, bytes);
         return stream;
     }
 }

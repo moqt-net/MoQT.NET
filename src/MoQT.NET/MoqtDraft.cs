@@ -36,6 +36,9 @@ internal abstract class MoqtDraft
     /// <summary>The types of the parameters that a message can have.</summary>
     public abstract ReadOnlySpan<byte> ParametersOf(ParameterScope scope);
 
+    /// <summary>Says which parameters decide how an offered track is sent: those of the offer or those of the answer.</summary>
+    public abstract MessageParameters ChooseWishes(MessageParameters offer, MessageParameters answer);
+
     public override string ToString() => $"Draft{Number}";
 
     protected static MoqtException UnknownFilter(ulong type) => new(SessionError.ProtocolViolation, $"A filter has the unknown type {type}.");

@@ -69,14 +69,54 @@ internal sealed class MoqtSession
     public IAsyncEnumerable<SubscribeRequest> ReadRequestsAsync(CancellationToken cancellationToken) => _requests.Reader.ReadAllAsync(cancellationToken);
 
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
-    public async Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
+    public Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
+    {
+        var message = new SubscribeMessage(NextRequestId(), track, parameters);
+        return RequestAsync(message.Write, SubscribeOkMessage.Type, Start, cancellationToken);
+
+        Subscription Start(RequestStream request, ReadOnlyMemory<byte> body)
+        {
+            var subscription = new Subscription(request, track, SubscribeOkMessage.Read(body.Span, _connection.Draft));
+            if (new MessageReader(subscription.Answer.Properties).SkipProperties())
+            {
+                // Section "Mandatory Track Properties"
+                throw new NotSupportedException("The track has a mandatory property that this library doesn't know.");
+            }
+
+            _subscriptions.Add(subscription);
+            _ = RunAsync(RunSubscriptionAsync(subscription));
+            return subscription;
+        }
+    }
+
+    /// <summary>Offers a track to the other side. Fails with a <see cref="RequestException"/> if it says no.</summary>
+    /// <param name="track">The track.</param>
+    /// <param name="parameters">How the subscription starts out, unless the draft leaves that to the answer, and the largest object that the track has had.</param>
+    /// <param name="properties">The track's own properties, as keys and values.</param>
+    /// <param name="cancellationToken">Gives up on an answer.</param>
+    public Task<Publication> PublishAsync(TrackName track, MessageParameters parameters, byte[] properties, CancellationToken cancellationToken)
+    {
+        var message = new PublishMessage(NextRequestId(), track, Interlocked.Increment(ref _lastAlias), parameters, properties);
+        return RequestAsync(message.Write, PublishOkMessage.Type, Start, cancellationToken);
+
+        Publication Start(RequestStream request, ReadOnlyMemory<byte> body)
+        {
+            MessageParameters answer = PublishOkMessage.Read(body.Span, _connection.Draft).Parameters;
+            return StartPublication(request, message.TrackAlias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject);
+        }
+    }
+
+    private ulong NextRequestId() => Interlocked.Add(ref _nextRequestId, 2) - 2;
+
+    private async Task<T> RequestAsync<T>(
+        Action<MessageWriter, MoqtDraft> write, ulong answerType, Func<RequestStream, ReadOnlyMemory<byte>, T> start, CancellationToken cancellationToken)
     {
         ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: true, RequestStream.Priority, cancellationToken).ConfigureAwait(false);
         var request = new RequestStream(stream);
         using CancellationTokenRegistration giveUp = cancellationToken.UnsafeRegister(static request => ((RequestStream)request!).Cancel(), request);
         try
         {
-            new SubscribeMessage(Interlocked.Add(ref _nextRequestId, 2) - 2, track, parameters).Write(request.Writer, _connection.Draft);
+            write(request.Writer, _connection.Draft);
             await request.SendAsync().ConfigureAwait(false);
             (ulong? type, ReadOnlyMemory<byte> body) = await request.ReadAsync().ConfigureAwait(false);
             if (type is null or RequestErrorMessage.Type)
@@ -93,17 +133,7 @@ internal sealed class MoqtSession
                 throw new RequestException(error);
             }
 
-            var subscription = new Subscription(
-                request, track, type == SubscribeOkMessage.Type ? SubscribeOkMessage.Read(body.Span, _connection.Draft) : throw RequestStream.Unexpected(type));
-            if (new MessageReader(subscription.Answer.Properties).SkipProperties())
-            {
-                // Section "Mandatory Track Properties"
-                throw new NotSupportedException("The track has a mandatory property that this library doesn't know.");
-            }
-
-            _subscriptions.Add(subscription);
-            _ = RunAsync(RunSubscriptionAsync(subscription));
-            return subscription;
+            return start(request, type == answerType ? body : throw RequestStream.Unexpected(type));
         }
         catch (Exception e) when (e is not RequestException)
         {
@@ -245,7 +275,12 @@ internal sealed class MoqtSession
         ulong alias = Interlocked.Increment(ref _lastAlias);
         new SubscribeOkMessage(alias, parameters, properties).Write(request.Writer, _connection.Draft);
         await request.SendAsync().ConfigureAwait(false);
-        var publication = new Publication(_connection, request, alias, message.Parameters, parameters.LargestObject);
+        return StartPublication(request, alias, message.Parameters, parameters.LargestObject);
+    }
+
+    private Publication StartPublication(RequestStream request, ulong alias, MessageParameters wishes, Location? largest)
+    {
+        var publication = new Publication(_connection, request, alias, wishes, largest);
         _ = RunAsync(publication.RunAsync());
         return publication;
     }

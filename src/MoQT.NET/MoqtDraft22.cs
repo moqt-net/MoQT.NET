@@ -35,4 +35,7 @@ internal sealed class MoqtDraft22() : MoqtDraft(22)
         ParameterScope.PublishOk => [0x08],
         _ => throw new ArgumentOutOfRangeException(nameof(scope)),
     };
+
+    // Section "PUBLISH": the parameters are "the publisher's initial settings for the subscription".
+    public override MessageParameters ChooseWishes(MessageParameters offer, MessageParameters answer) => offer;
 }
