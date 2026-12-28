@@ -195,7 +195,7 @@ internal sealed class MoqtSession
         {
             SubgroupHeader header = await SubgroupHeader.ReadAsync(reader, type).ConfigureAwait(false);
             Subscription? subscription = await _subscriptions.FindAsync(header.TrackAlias, ReorderingLimit).ConfigureAwait(false);
-            if (subscription?.TryAdd(new SubgroupReader(reader, header, EndAsync)) != true)
+            if (subscription?.TryAdd(new SubgroupReader(reader, header, error => StopAsync(subscription, error))) != true)
             {
                 reader.Cancel();
             }
@@ -204,6 +204,12 @@ internal sealed class MoqtSession
         {
             // Reset before the end of its header.
         }
+    }
+
+    private Task StopAsync(Subscription subscription, Exception error)
+    {
+        subscription.Cancel();
+        return error is MoqtException ? EndAsync(error) : Task.CompletedTask;
     }
 
     private async Task ReadControlStreamAsync(TransportReader reader)

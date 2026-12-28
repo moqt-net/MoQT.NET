@@ -13,6 +13,9 @@ internal enum SessionError : ulong
     MalformedAuthority = 0x1A,
 }
 
+/// <summary>Drafts 18 and 22, section "Malformed Tracks": a track that nobody can use, though its session goes on.</summary>
+internal sealed class MalformedTrackException(string message) : Exception(message);
+
 /// <summary>The other side broke the rules of MoQT, so its session has to be closed.</summary>
 internal sealed class MoqtException(SessionError error, string message) : Exception(message)
 {
