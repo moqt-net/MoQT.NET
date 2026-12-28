@@ -77,6 +77,7 @@ internal sealed class Publication(
     public async Task RunAsync(Action<ulong> checkRequestId)
     {
         Task ending = WaitForEndAsync();
+        Task refusing = Task.CompletedTask;
         try
         {
             while (await request.ReadAsync().ConfigureAwait(false) is ({ } type, var body))
@@ -84,7 +85,11 @@ internal sealed class Publication(
                 var update = RequestUpdateMessage.Read(type == RequestUpdateMessage.Type ? body.Span : throw RequestStream.Unexpected(type), connection.Draft);
                 checkRequestId(update.RequestId);
                 await UpdateAsync(update.Parameters).ConfigureAwait(false);
-                _ = RefuseFillAsync(update.RequestId, update.Parameters); // The next change doesn't have to wait until there is room for a stream.
+                if (update.Parameters.HasFill)
+                {
+                    await refusing.ConfigureAwait(false); // Only one at a time waits for room, and changes without a fill go on.
+                    refusing = RefuseFillAsync(update.RequestId, update.Parameters);
+                }
             }
         }
         catch (QuicException)

@@ -117,7 +117,7 @@ internal sealed class MessageParameters
     {
         if (_values.Exists(value => IsRangeFilter(value.Type)))
         {
-            throw new RequestException(new(RequestError.InvalidFilter, RetryInterval: 0, "Range filters aren't supported."));
+            throw new RequestException(new(RequestError.InvalidFilter, "Range filters aren't supported."));
         }
     }
 

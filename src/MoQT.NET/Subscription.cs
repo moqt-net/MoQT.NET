@@ -13,7 +13,7 @@ internal sealed class Subscription(
 
     private static readonly TimeSpan s_maxWait = TimeSpan.FromMinutes(1); // A limit of this library, because a publisher can name any time.
 
-    private readonly Channel<SubgroupReader> _subgroups = Channel.CreateUnbounded<SubgroupReader>(); // The other side can only open so many.
+    private readonly Channel<SubgroupReader> _subgroups = Channel.CreateBounded<SubgroupReader>(MoqtSession.MaxWaiting);
     private readonly TaskCompletionSource<PublishDoneMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _dropped = new();
     private readonly SemaphoreSlim _updating = new(1); // Section "MAX_REQUEST_UPDATES": every publisher allows at least one at a time.
@@ -44,7 +44,7 @@ internal sealed class Subscription(
     /// <summary>Waits for each part of the track that the other side sends, until there is no more.</summary>
     public IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync(CancellationToken cancellationToken) => _subgroups.Reader.ReadAllAsync(cancellationToken);
 
-    /// <summary>Takes a stream of objects. Returns false if the subscription is over.</summary>
+    /// <summary>Takes a stream of objects. Returns false if the subscription is over or too many streams wait already.</summary>
     public bool TryAdd(SubgroupReader subgroup)
     {
         lock (_subgroups)
@@ -72,7 +72,7 @@ internal sealed class Subscription(
             await Task.WhenAny(update.Task, Done).ConfigureAwait(false);
             MessageParameters result = update.Task.IsCompleted
                 ? await update.Task.ConfigureAwait(false)
-                : throw new RequestException(new(RequestError.InternalError, RetryInterval: 0, "The subscription has ended."));
+                : throw new RequestException(new(RequestError.InternalError, "The subscription has ended."));
             Timeouts.Change(changes);
             return result;
         }
@@ -142,7 +142,7 @@ internal sealed class Subscription(
         }
 
         // Section "PUBLISH_DONE": the number can be unknown or wrong, and streams that are later than this are dropped.
-        foreach (TimeSpan timeout in new[] { Timeouts.ForObject(), Timeouts.ForSubgroup() })
+        foreach (TimeSpan timeout in Dropped.IsCancellationRequested ? [] : new[] { Timeouts.ForObject(), Timeouts.ForSubgroup() })
         {
             limit = timeout > limit ? TimeSpan.FromTicks(Math.Min(timeout.Ticks, s_maxWait.Ticks)) : limit;
         }
