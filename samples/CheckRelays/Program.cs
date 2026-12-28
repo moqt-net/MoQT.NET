@@ -45,7 +45,7 @@ static async Task<bool> SendAsync(Uri relay, MoqtDraft[] offer)
         Console.WriteLine("done");
         return true;
     }
-    catch (Exception e) when (e is QuicException or SessionException or RequestException or NotSupportedException or OperationCanceledException)
+    catch (Exception e) when (e is MoqtException or OperationCanceledException)
     {
         Console.WriteLine(e is OperationCanceledException ? "nothing more within 10 seconds" : e.Message);
         return false;

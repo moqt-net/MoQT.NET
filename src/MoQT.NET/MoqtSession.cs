@@ -141,7 +141,7 @@ internal sealed class MoqtSession
             if (new MessageReader(subscription.Answer.Properties).SkipProperties())
             {
                 // Section "Mandatory Track Properties"
-                throw new NotSupportedException("The track has a mandatory property that this library doesn't know.");
+                throw new MoqtException("The track has a mandatory property that this library doesn't know.");
             }
 
             _subscriptions.Add(subscription);
@@ -453,7 +453,7 @@ internal sealed class MoqtSession
         {
             _subscriptions.Add(subscription);
         }
-        catch (NotSupportedException e)
+        catch (MoqtException e) when (e is not SessionException)
         {
             RequestError error = _connection.Draft.HasOneSubscriptionPerTrack ? RequestError.DuplicateSubscription : RequestError.InternalError;
             throw new RequestException(new(error, e.Message));
