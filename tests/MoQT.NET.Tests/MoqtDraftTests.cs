@@ -8,6 +8,11 @@ public class MoqtDraftTests
     [Theory]
     [InlineData(18, "moqt-18")]
     [InlineData(22, "moqt-22")]
-    public void Alpn_names_the_draft(int draft, string alpn) =>
-        Assert.Equal(alpn, Encoding.ASCII.GetString(((MoqtDraft)draft).ToAlpn()));
+    public void The_name_that_both_sides_agree_on_picks_the_draft(int number, string alpn)
+    {
+        MoqtDraft draft = MoqtDraft.FromAlpn(Encoding.ASCII.GetBytes(alpn));
+
+        Assert.Equal(number, draft.Number);
+        Assert.Equal(alpn, Encoding.ASCII.GetString(draft.Alpn));
+    }
 }

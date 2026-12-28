@@ -29,12 +29,12 @@ public sealed class QuicConnectionTests : IDisposable
     [InlineData(18, 18)]
     public async Task Both_sides_agree_on_the_newest_draft_they_share(int agreed, params int[] server)
     {
-        await using QuicListener listener = Listen([.. server.Cast<MoqtDraft>()]);
+        await using QuicListener listener = Listen([.. s_bothDrafts.Where(draft => server.Contains(draft.Number))]);
         await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
         await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
 
-        Assert.Equal((MoqtDraft)agreed, client.Draft);
-        Assert.Equal((MoqtDraft)agreed, accepted.Draft);
+        Assert.Equal(agreed, client.Draft.Number);
+        Assert.Equal(agreed, accepted.Draft.Number);
     }
 
     [Fact]

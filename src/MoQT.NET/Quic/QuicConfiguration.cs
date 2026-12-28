@@ -70,12 +70,11 @@ internal sealed unsafe class QuicConfiguration : IDisposable
         }
     }
 
-    // The names are literals, which stay at one address for as long as the program runs.
     public static MsQuic.Buffer[] ToAlpns(MoqtDraft[] drafts) =>
-        [.. drafts.OrderDescending().Select(draft => new MsQuic.Buffer
+        [.. drafts.OrderByDescending(draft => draft.Number).Select(draft => new MsQuic.Buffer
         {
-            Length = (uint)draft.ToAlpn().Length,
-            Data = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(draft.ToAlpn())),
+            Length = (uint)draft.Alpn.Length,
+            Data = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(draft.Alpn)),
         })];
 
     public void Dispose() => MsQuic.Api->ConfigurationClose(Handle);
