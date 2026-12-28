@@ -165,6 +165,27 @@ public class SubscriptionTests
         Assert.Equal(code, code is null ? null : (ulong)Assert.IsType<MoqtException>(await session.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).Error);
     }
 
+    // Section "GOAWAY": there are no new requests after one, but a subscription can still change, and takes the next request ID for that.
+    [Fact]
+    public async Task A_request_after_a_goaway_takes_no_number()
+    {
+        Task<MoqtSession> starting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+        await _server.AcceptStreamAsync(Cancel);
+        ITransportStream control = await OpenAsync(Setup);
+        MoqtSession session = await starting;
+        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        ITransportStream request = await AcceptRequestAsync(Subscribe);
+        await SendAsync(request, SubscribeOk);
+        Subscription subscription = await subscribing;
+        await SendAsync(control, "100002" + "0000");
+        await session.Goaway;
+        await Assert.ThrowsAsync<RequestException>(() => session.SubscribeAsync(new(["a"], "c"), new(), Cancel));
+
+        _ = subscription.UpdateAsync(new());
+
+        Assert.Equal("020002" + "02" + "00", await ReadHexAsync(request));
+    }
+
     // Section "Request Cancellation and Rejection". CANCELLED is 0x1.
     [Fact]
     public async Task Giving_up_on_an_answer_cancels_the_request()

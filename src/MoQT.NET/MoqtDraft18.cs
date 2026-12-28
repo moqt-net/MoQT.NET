@@ -5,6 +5,9 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
     // Section "GOAWAY": the request ID is "Present only when sent on the control stream".
     public override bool HasRequestIdInGoaway => true;
 
+    // Section "Subscriptions": an endpoint has "at most one subscription to a Track acting as the publisher and at most one acting as a subscriber".
+    public override bool HasOneSubscriptionPerTrack => true;
+
     // Section "FETCH": its own type says whether it names a track, or goes with a subscription.
     public override bool SkipToName(ulong requestType, ref MessageReader reader) => requestType != (ulong)RequestType.Fetch || reader.ReadNumber() == 1;
 

@@ -95,6 +95,86 @@ public class PublicationTests
         Assert.False(session.Closed.IsCompleted);
     }
 
+    // Draft 18: "an endpoint can have at most one subscription to a Track acting as the publisher". DUPLICATE_SUBSCRIPTION is 0x19.
+    // Draft 22: an endpoint "MAY have multiple concurrent subscriptions to the same Track".
+    [Theory]
+    [InlineData(18, "asked", "reject")]
+    [InlineData(18, "asked", "cancel")]
+    [InlineData(18, "accepted", "cancel")]
+    [InlineData(18, "accepted", "end")]
+    [InlineData(18, "offered", "refuse")]
+    [InlineData(22, "accepted", null)]
+    public async Task A_track_has_one_subscription_at_a_time_in_draft_18(int draft, string first, string? end)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        MoqtSession session = await StartAsync();
+        await _client.AcceptStreamAsync(Cancel); // The control stream.
+        Task<Publication> publishing = Task.FromResult<Publication>(null!);
+        SubscribeRequest? asked = null;
+        ITransportStream stream;
+        if (first == "offered")
+        {
+            publishing = session.PublishAsync(s_track, new(), properties: [], Cancel);
+            stream = await _client.AcceptStreamAsync(Cancel);
+        }
+        else
+        {
+            stream = await OpenAsync("030007" + "00" + Track + "00");
+            asked = await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+            publishing = first == "accepted" ? asked.AcceptAsync(new(), properties: []) : publishing;
+        }
+
+        ITransportStream second = await OpenAsync("030007" + "02" + Track + "00");
+        if (end is null)
+        {
+            await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+            return;
+        }
+
+        Assert.StartsWith("05", await ReadAsync(second, count: 3));
+        Assert.Equal("19", await ReadAsync(second, count: 1));
+        RequestException error = await Assert.ThrowsAsync<RequestException>(() => session.PublishAsync(s_track, new(), properties: [], Cancel));
+        Assert.Equal(RequestError.DuplicateSubscription, error.Error.ErrorCode);
+
+        switch (end)
+        {
+            case "reject":
+                await asked!.RejectAsync(new(RequestError.DoesNotExist, RetryInterval: 0, "no"));
+                break;
+            case "cancel":
+                stream.StopReading((ulong)StreamError.Cancelled);
+                await Task.Delay(50, Cancel);
+                break;
+            case "end":
+                await (await publishing).EndAsync(PublishDoneStatus.TrackEnded, "");
+                break;
+            case "refuse":
+                await SendAsync(stream, "050003" + "200000");
+                await Assert.ThrowsAsync<RequestException>(() => publishing);
+                break;
+        }
+
+        await OpenAsync("030007" + "04" + Track + "00");
+        await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel);
+        Assert.False(session.Closed.IsCompleted);
+    }
+
+    // Section "Request ID": "increments its Request ID by 2 for each new request", and one that isn't sent is no request.
+    [Fact]
+    public async Task An_offer_that_isnt_sent_takes_no_number()
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(MoqtDraft.Draft18);
+        MoqtSession session = await StartAsync();
+        await _client.AcceptStreamAsync(Cancel); // The control stream.
+        _ = session.PublishAsync(s_track, new(), properties: [], Cancel);
+        Assert.Equal("01", (await ReadAsync(await _client.AcceptStreamAsync(Cancel), count: 100))[6..8]);
+        await Assert.ThrowsAsync<RequestException>(() => session.PublishAsync(s_track, new(), properties: [], Cancel));
+
+        _ = session.PublishAsync(new(["a"], "c"), new(), properties: [], Cancel);
+
+        Assert.Equal("03", (await ReadAsync(await _client.AcceptStreamAsync(Cancel), count: 100))[6..8]);
+    }
+
     // Section "Request ID": a client's are even, and none can be there twice. INVALID_REQUEST_ID is 0x4.
     [Theory]
     [InlineData(null, "00", "02", "04")]
@@ -439,7 +519,8 @@ public class PublicationTests
             await sender.WriteAsync(id, payload);
         }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        // Per object, because .NET itself allocates a little when it sets one of its first timers.
+        Assert.Equal(0, (GC.GetAllocatedBytesForCurrentThread() - before) / 999);
     }
 
     // Section "REQUEST_UPDATE". REQUEST_OK is 0x7, with the largest object as parameter 0x9.

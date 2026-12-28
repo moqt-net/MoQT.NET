@@ -31,6 +31,9 @@ internal abstract class MoqtDraft
     /// <summary>Whether a GOAWAY for the whole session ends with a request ID.</summary>
     public virtual bool HasRequestIdInGoaway => false;
 
+    /// <summary>Whether a track can only have one subscription at a time in each direction.</summary>
+    public virtual bool HasOneSubscriptionPerTrack => false;
+
     /// <summary>Whether the first object of a subgroup can have delivery timeouts of its own.</summary>
     public virtual bool HasTimeoutsOnObjects => false;
 
