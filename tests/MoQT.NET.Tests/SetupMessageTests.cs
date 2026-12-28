@@ -1,0 +1,77 @@
+using System.Text;
+
+namespace MoQT.NET.Tests;
+
+// Drafts 18 and 22, section "SETUP". The options are PATH 0x01, AUTHORITY 0x05 and MOQT_IMPLEMENTATION 0x07.
+public class SetupMessageTests
+{
+    [Fact]
+    public void A_client_sends_the_authority_and_path_of_its_uri()
+    {
+        var writer = new MessageWriter();
+
+        SetupMessage.Write(writer, authority: "a.example:4443", path: "/live?x=1");
+
+        Assert.Equal(
+            "af000025" + "0109" + Hex("/live?x=1") + "040e" + Hex("a.example:4443") + "0208" + Hex("MoQT.NET"),
+            Convert.ToHexStringLower(writer.Written));
+        SetupMessage read = SetupMessage.Read(writer.Written[4..]);
+        Assert.Equal("a.example:4443", Encoding.UTF8.GetString(read.Authority));
+        Assert.Equal("/live?x=1", Encoding.UTF8.GetString(read.Path));
+    }
+
+    [Fact]
+    public void A_server_sends_neither()
+    {
+        var writer = new MessageWriter();
+
+        SetupMessage.Write(writer);
+
+        Assert.Equal("af00000a" + "0708" + Hex("MoQT.NET"), Convert.ToHexStringLower(writer.Written));
+    }
+
+    // "Receivers MUST ignore unrecognized Setup Options" and "MUST allow duplicates of unknown Setup Options".
+    [Fact]
+    public void Unknown_options_are_ignored()
+    {
+        SetupMessage setup = SetupMessage.Read(Convert.FromHexString("01022f61" + "038025" + "000a" + "0501ff" + "0000" + "8f5700"));
+
+        Assert.Equal("/a", Encoding.UTF8.GetString(setup.Path));
+        Assert.True(setup.Authority.IsEmpty);
+    }
+
+    [Fact]
+    public void Reading_and_writing_allocate_nothing()
+    {
+        var writer = new MessageWriter();
+        SetupMessage.Write(writer, "a.example:4443", "/live");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+
+        for (int i = 0; i < 1000; i++)
+        {
+            writer.Clear();
+            SetupMessage.Write(writer, "a.example:4443", "/live");
+            _ = SetupMessage.Read(writer.Written[4..]);
+        }
+
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
+
+    [Fact]
+    public void Random_bytes_are_read_or_are_a_protocol_violation()
+    {
+        var random = new Random(22);
+        for (int i = 0; i < 20_000; i++)
+        {
+            byte[] body = new byte[random.Next(24)];
+            random.NextBytes(body);
+
+            if (Record.Exception(() => _ = SetupMessage.Read(body).Path.Length) is { } error)
+            {
+                Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<MoqtException>(error).Error);
+            }
+        }
+    }
+
+    private static string Hex(string text) => Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text));
+}
