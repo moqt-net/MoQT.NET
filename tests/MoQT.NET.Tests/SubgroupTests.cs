@@ -190,6 +190,56 @@ public class SubgroupTests
         Assert.Equal(1000ul, reader.ObjectId);
     }
 
+#if DEBUG
+    [Fact(Skip = "The compiler makes async methods allocate in debug builds.")]
+#else
+    [Fact]
+#endif
+    public async Task Waiting_for_objects_allocates_nothing()
+    {
+        var stream = new WaitingStream();
+        var reader = new SubgroupReader(new TransportReader(stream), Header(hasProperties: true));
+        byte[] payload = new byte[2];
+        long before = 0;
+
+        for (int i = 0; i < 2000; i++)
+        {
+            before = i == 1000 ? GC.GetAllocatedBytesForCurrentThread() : before;
+            ValueTask<bool> reading = reader.ReadAsync();
+            ReadOnlySpan<byte> bytes = [0xbb, 0xcc, 0, 2, 0x22, 5, 3]; // What's left of the last payload, and then the next object.
+            stream.Send(i == 0 ? bytes[2..] : bytes);
+            Assert.True(reading.IsCompleted && await reading);
+            ValueTask<int> readingPayload = reader.ReadPayloadAsync(payload);
+            stream.Send([0xaa]);
+            Assert.True(readingPayload.IsCompleted && await readingPayload == 1);
+        }
+
+        Assert.Equal(0, (GC.GetAllocatedBytesForCurrentThread() - before) / 1000);
+    }
+
+    // The state of a read is used again by later ones, also if the read failed.
+    [Fact]
+    public async Task A_read_that_fails_while_it_waits_leaves_the_next_ones_alone()
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            var broken = new WaitingStream();
+            var stream = new WaitingStream();
+            ValueTask<bool> failing = new SubgroupReader(new TransportReader(broken), Header(hasProperties: true)).ReadAsync();
+            var reader = new SubgroupReader(new TransportReader(stream), Header(hasProperties: true));
+            ValueTask<bool> reading = reader.ReadAsync();
+
+            broken.Send([7, 2]);
+            broken.Fail(new QuicException("Reset there.", errorCode: 5));
+
+            Assert.Equal(5ul, (await Assert.ThrowsAsync<QuicException>(async () => await failing)).ErrorCode);
+            Assert.False(reading.IsCompleted);
+            stream.Send([3, 0, 1]);
+            Assert.True(await reading);
+            Assert.Equal((3ul, 1ul, 0), (reader.ObjectId, reader.PayloadLength, reader.Properties.Length));
+        }
+    }
+
     private static SubgroupHeader Header(bool hasProperties) =>
         new(TrackAlias: 7, GroupId: 5, SubgroupId: 0, Priority: null, hasProperties, EndsGroup: false, StartsSubgroup: false);
 
