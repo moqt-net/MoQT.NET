@@ -732,6 +732,23 @@ public class PublicationTests
         Assert.True(publication.Over.IsCancellationRequested);
     }
 
+    // Applications call these, so every error has to come from the task that they return.
+    [Fact]
+    public async Task Errors_come_from_the_task()
+    {
+        MoqtSession session = await StartAsync();
+        await OpenAsync("030007" + "00" + Track + "00");
+        SubscribeRequest request = await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        Publication publication = await request.AcceptAsync(new(), properties: []);
+        publication.Over.Register(() => throw new InvalidOperationException("A fault of the application."));
+
+        Task ending = publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+        Task rejecting = request.RejectAsync(null!);
+
+        await Assert.ThrowsAsync<AggregateException>(() => ending);
+        await Assert.ThrowsAnyAsync<Exception>(() => rejecting);
+    }
+
     private static async Task SendAsync(ITransportStream stream, string bytes) =>
         await stream.WriteAsync(Convert.FromHexString(bytes), endStream: false);
 
