@@ -112,7 +112,7 @@ public class SubscriptionTests
 
         PublishRequest offer = await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);
         Assert.Equal((s_track, new Location(4, 2)), (offer.Message.Track, offer.Message.Parameters.LargestObject!.Value));
-        Subscription subscription = await offer.AcceptAsync(new() { Expires = 9, SubscriberPriority = draft == 18 ? 5 : null });
+        Subscription subscription = await offer.TakeAsync(new() { Expires = 9, SubscriberPriority = draft == 18 ? 5 : null });
 
         Assert.Equal([0x0e, 0x05], subscription.Answer.Properties);
         Assert.Equal(answer, await ReadHexAsync(request));
@@ -130,7 +130,7 @@ public class SubscriptionTests
         ITransportStream request = await OfferAsync("01" + Track + "07" + "00");
         ITransportStream early = await OpenAsync(Subgroup);
 
-        await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).RejectAsync(new(RequestError.Uninterested, "no"));
+        await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).RejectAsync(RequestError.Uninterested, "no");
 
         Assert.Equal("050005" + "2000" + "026e6f", await ReadHexAsync(request));
         Assert.Equal(0, await ReadAsync(request));
@@ -239,7 +239,7 @@ public class SubscriptionTests
             await Assert.ThrowsAsync<MoqtException>(() => subscribing);
         }
 
-        await offer.AcceptAsync(new());
+        await offer.TakeAsync(new());
 
         Assert.StartsWith("07", await ReadHexAsync(offered));
         if (draft == 18)
@@ -371,7 +371,7 @@ public class SubscriptionTests
         Assert.StartsWith("09" + "83e9", refusal[6..]);
         PublishRequest[] offers = await session.ReadOffersAsync(Cancel).Take(1000).ToArrayAsync(Cancel);
         Task<PublishRequest> next = session.ReadOffersAsync(Cancel).FirstAsync(Cancel).AsTask();
-        await offers[0].RejectAsync(new(RequestError.Uninterested, ""));
+        await offers[0].RejectAsync(RequestError.Uninterested, "");
         for (ulong i = 1001; !next.IsCompleted; i++) // Nothing tells when the session has noticed the end, so it can still refuse some.
         {
             Task<string> another = ReadHexAsync(await OfferNextAsync(i));
@@ -500,7 +500,7 @@ public class SubscriptionTests
         (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
         MoqtSession session = await StartAsync();
         ITransportStream request = await OfferAsync("01" + Track + "07" + "00");
-        Subscription subscription = await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new());
+        Subscription subscription = await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).TakeAsync(new());
         await ReadHexAsync(request);
 
         Task<MessageParameters> pausing = subscription.UpdateAsync(new() { Forward = false });
@@ -813,9 +813,68 @@ public class SubscriptionTests
         await OfferAsync("01" + Track + "07" + "00");
         PublishRequest offer = await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);
 
-        Task rejecting = offer.RejectAsync(null!);
+        Task rejecting = offer.RejectAsync(RequestError.Redirect);
 
-        await Assert.ThrowsAnyAsync<Exception>(() => rejecting);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => rejecting);
+    }
+
+    // Draft 18, section "Message Parameters": a subscriber's delivery timeouts can be in PUBLISH_OK. In draft 22 they need a REQUEST_UPDATE.
+    // The same goes for FORWARD, section "PUBLISH": a publisher can offer a track "until the subscriber resumes it".
+    [Theory]
+    [InlineData(18, "00", false, "070001" + "00")]
+    [InlineData(18, "00", true, "070007" + "02" + "0281f4" + "0481f4")]
+    [InlineData(18, "011000", false, "070001" + "00")]
+    [InlineData(22, "00", false, "070001" + "00")]
+    [InlineData(22, "00", true, "070001" + "00" + "020008" + "00" + "02" + "0281f4" + "0481f4")]
+    [InlineData(22, "011000", false, "070001" + "00" + "020004" + "00" + "01" + "1001")]
+    [InlineData(22, "011000", true, "070001" + "00" + "02000a" + "00" + "03" + "0281f4" + "0481f4" + "0a01")]
+    public async Task An_application_gets_an_offered_track_the_way_it_wants(int draft, string parameters, bool isLive, string expected)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        MoqtSession session = await StartAsync();
+        ITransportStream request = await OfferAsync("01" + Track + "07" + parameters);
+        PublishRequest offer = await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+
+        await using SubscribedTrack track = await offer.AcceptAsync(isLive ? Delivery.Live(TimeSpan.FromMilliseconds(500)) : null); // Without waiting for an answer.
+
+        Assert.Equal((s_track, s_track), (offer.Track, track.Name));
+        string sent = "";
+        while (sent.Length < expected.Length)
+        {
+            sent += await ReadHexAsync(request);
+        }
+
+        Assert.Equal(expected, sent);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => offer.AcceptAsync());
+        await Assert.ThrowsAsync<InvalidOperationException>(() => offer.RejectAsync());
+    }
+
+    // Section "Updating Subscriptions": a publisher that refuses a change has to end the subscription. The loop mustn't wait for ever if it doesn't.
+    [Fact]
+    public async Task An_offered_track_ends_if_the_publisher_refuses_how_its_wanted()
+    {
+        MoqtSession session = await StartAsync();
+        ITransportStream request = await OfferAsync("01" + Track + "07" + "011000");
+        await using SubscribedTrack track = await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync();
+
+        await SendAsync(request, "050005" + "0000" + "026e6f");
+
+        await Assert.ThrowsAnyAsync<MoqtException>(() => track.CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+    }
+
+    // Section "PUBLISH": the answer to "a PUBLISH for a Track it does not wish to receive" is UNINTERESTED, which is 0x20.
+    [Fact]
+    public async Task Offers_are_turned_down_for_an_application_that_doesnt_read_them()
+    {
+        Task<MoqtSession> starting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel, acceptsOffers: false);
+        await _server.AcceptStreamAsync(Cancel);
+        await OpenAsync(Setup);
+        MoqtSession session = await starting;
+
+        ITransportStream request = await OfferAsync("01" + Track + "07" + "00");
+
+        Assert.StartsWith("20", (await ReadHexAsync(request))[6..]);
+        Assert.Throws<InvalidOperationException>(() => session.ReadOffersAsync(Cancel));
     }
 
     // "Data that waits for too long is skipped": here on the subscriber's side, whose application is slow. The publisher has no timeouts of its own.
