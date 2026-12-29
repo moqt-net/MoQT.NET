@@ -580,8 +580,7 @@ public class PublicationTests
             await sender.WriteAsync(id, payload);
         }
 
-        // Per object, because .NET itself allocates a little when it sets one of its first timers.
-        Assert.Equal(0, (GC.GetAllocatedBytesForCurrentThread() - before) / 999);
+        Allocations.AssertNoneSince(before);
     }
 
     [Fact]
@@ -598,7 +597,7 @@ public class PublicationTests
             publication.TrySend(new(0, GroupId: 0, id, Priority: null, payload));
         }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Allocations.AssertNoneSince(before);
     }
 
     // Section "REQUEST_UPDATE". REQUEST_OK is 0x7, with the largest object as parameter 0x9.
@@ -916,9 +915,9 @@ public class PublicationTests
             await WriteOneByOneAsync(100);
             long before = GC.GetTotalAllocatedBytes(precise: true);
 
-            await WriteOneByOneAsync(300);
+            await WriteOneByOneAsync(1000);
 
-            Assert.InRange((GC.GetTotalAllocatedBytes(precise: true) - before) / 300, 0, 20);
+            Assert.InRange((GC.GetTotalAllocatedBytes(precise: true) - before) / 1000, 0, 20);
 
             async Task WriteOneByOneAsync(int count)
             {

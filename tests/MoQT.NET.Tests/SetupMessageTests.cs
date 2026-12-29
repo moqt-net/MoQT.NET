@@ -55,7 +55,7 @@ public class SetupMessageTests
             _ = SetupMessage.Read(writer.Written[4..]);
         }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Allocations.AssertNoneSince(before);
     }
 
     [Fact]

@@ -161,7 +161,7 @@ public class SubgroupTests
             await writer.WriteAsync(id, payload, properties: payload.AsMemory(..2));
         }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Allocations.AssertNoneSince(before);
     }
 
 #if DEBUG
@@ -186,7 +186,7 @@ public class SubgroupTests
             await reader.ReadPayloadAsync(payload);
         }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Allocations.AssertNoneSince(before);
         Assert.Equal(1000ul, reader.ObjectId);
     }
 
@@ -214,7 +214,7 @@ public class SubgroupTests
             Assert.True(readingPayload.IsCompleted && await readingPayload == 1);
         }
 
-        Assert.Equal(0, (GC.GetAllocatedBytesForCurrentThread() - before) / 1000);
+        Allocations.AssertNoneSince(before);
     }
 
     // The state of a read is used again by later ones, also if the read failed.

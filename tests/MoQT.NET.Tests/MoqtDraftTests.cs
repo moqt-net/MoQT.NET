@@ -22,9 +22,12 @@ public class MoqtDraftTests
         Assert.True(CountAll() > 0);
         long before = GC.GetAllocatedBytesForCurrentThread();
 
-        CountAll();
+        for (int i = 0; i < 1000; i++)
+        {
+            CountAll();
+        }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Allocations.AssertNoneSince(before);
 
         static int CountAll()
         {

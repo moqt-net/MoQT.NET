@@ -75,7 +75,7 @@ public class TransportReaderTests
             read++;
         }
 
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Allocations.AssertNoneSince(before);
         Assert.Equal(1000, read);
     }
 }
