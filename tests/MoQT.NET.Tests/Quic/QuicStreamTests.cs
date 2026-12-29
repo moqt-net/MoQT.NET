@@ -44,6 +44,7 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     {
         const int Large = 100_000; // So much that the other side has to wait until some is taken.
         QuicStream[] senders = new QuicStream[3], receivers = new QuicStream[3];
+        Task[] writing = [Task.CompletedTask, Task.CompletedTask, Task.CompletedTask];
         for (int i = 0; i < 3; i++)
         {
             senders[i] = await _client.OpenStreamAsync(bidirectional: false, Cancel);
@@ -77,10 +78,18 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
             reading = receivers[2].ReadAsync(new byte[2 * Large]).AsTask();
         }
 
+        await Task.WhenAll(writing);
+
         async Task SendAsync(int stream, int length, bool end = false)
         {
-            _ = senders[stream].WriteAsync(new byte[length], end).AsTask(); // It can't complete yet if MsQuic uses one thread for both sides.
+            writing[stream] = WriteAfterAsync(writing[stream]); // It can't complete yet if MsQuic uses one thread for both sides.
             await Task.Delay(50, Cancel);
+
+            async Task WriteAfterAsync(Task last)
+            {
+                await last;
+                await senders[stream].WriteAsync(new byte[length], end);
+            }
         }
     }
 
