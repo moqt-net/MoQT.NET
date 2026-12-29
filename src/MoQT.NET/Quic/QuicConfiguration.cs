@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 
 namespace MoQT.NET.Quic;
 
@@ -12,8 +11,9 @@ internal sealed unsafe class QuicConfiguration : IDisposable
     public const ushort MaxPeerStreams = 256;
 
     private const uint ClientFlag = 0x1;
-    private const uint SetCaCertificateFileFlag = 0x100000;
-    private const int Pkcs12Credential = 6;
+    private const uint NoValidationFlag = 0x4;
+    private const uint IndicateCertificateFlag = 0x10;
+    private const uint PortableCertificatesFlag = 0x4000; // As DER and PKCS 7, and not in a form of each system.
 
     private QuicConfiguration(MoqtDraft[] drafts, MsQuic.CredentialConfig credential)
     {
@@ -48,26 +48,22 @@ internal sealed unsafe class QuicConfiguration : IDisposable
     public nint Handle { get; }
 
     /// <param name="drafts">The drafts to offer.</param>
-    /// <param name="trustedCertificateFile">A PEM file to trust in place of the system's certificates, or null.</param>
-    public static QuicConfiguration ForClient(MoqtDraft[] drafts, string? trustedCertificateFile)
-    {
-        fixed (byte* file = trustedCertificateFile is null ? null : Encoding.UTF8.GetBytes(trustedCertificateFile + '\0'))
-        {
-            return new(drafts, new()
-            {
-                Flags = ClientFlag | (file is null ? 0 : SetCaCertificateFileFlag),
-                CaCertificateFile = file,
-            });
-        }
-    }
+    /// <param name="checksCertificate">Whether MsQuic checks the server's certificate against the system's, or leaves that to the connection.</param>
+    public static QuicConfiguration ForClient(MoqtDraft[] drafts, bool checksCertificate) =>
+        new(drafts, new() { Flags = ClientFlag | (checksCertificate ? 0 : NoValidationFlag | IndicateCertificateFlag | PortableCertificatesFlag) });
 
     public static QuicConfiguration ForServer(MoqtDraft[] drafts, X509Certificate2 certificate)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            return ForServerOnWindows(drafts, certificate);
+        }
+
         byte[] exported = certificate.Export(X509ContentType.Pkcs12);
         fixed (byte* data = exported)
         {
             MsQuic.Pkcs12 pkcs12 = new() { Data = data, Length = (uint)exported.Length };
-            return new(drafts, new() { Type = Pkcs12Credential, Certificate = &pkcs12 });
+            return new(drafts, new() { Type = MsQuic.CredentialType.Pkcs12, Certificate = &pkcs12 });
         }
     }
 
@@ -77,6 +73,23 @@ internal sealed unsafe class QuicConfiguration : IDisposable
             Length = (uint)draft.Alpn.Length,
             Data = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(draft.Alpn)),
         })];
+
+    /// <summary>The MsQuic of Windows doesn't take PKCS 12. It has Windows do everything with the private key, which can't have that if it's only in memory here.</summary>
+    private static QuicConfiguration ForServerOnWindows(MoqtDraft[] drafts, X509Certificate2 certificate)
+    {
+        try
+        {
+            return new(drafts, new() { Type = MsQuic.CredentialType.WindowsCertificate, Certificate = (void*)certificate.Handle });
+        }
+        catch (QuicException e)
+        {
+            throw new QuicException("Windows can't use the certificate. Load it with its private key from a PFX file or from the Windows certificate store.", inner: e);
+        }
+        finally
+        {
+            GC.KeepAlive(certificate);
+        }
+    }
 
     public void Dispose() => MsQuic.Api->ConfigurationClose(Handle);
 }

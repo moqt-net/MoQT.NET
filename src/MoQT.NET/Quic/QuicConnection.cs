@@ -18,6 +18,8 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     private readonly Func<QuicConnection, bool>? _onConnected;
     private readonly Lock _handleLock = new();
     private readonly GCHandle _self;
+    private TrustedCertificates? _trusted; // Until the server's certificate has passed the check.
+    private string _host = "";
     private nint _handle;
     private QuicException? _closeReason;
 
@@ -70,8 +72,9 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     public static async Task<QuicConnection> ConnectAsync(
         string host, ushort port, MoqtDraft[] drafts, string? trustedCertificateFile, CancellationToken cancellationToken)
     {
-        using var configuration = QuicConfiguration.ForClient(drafts, trustedCertificateFile);
-        var connection = new QuicConnection(accepted: 0, onConnected: null);
+        TrustedCertificates? trusted = trustedCertificateFile is null ? null : new(trustedCertificateFile);
+        using var configuration = QuicConfiguration.ForClient(drafts, checksCertificate: trusted is null);
+        var connection = new QuicConnection(accepted: 0, onConnected: null) { _trusted = trusted, _host = host };
         try
         {
             connection.Start(host, port, configuration);
@@ -179,11 +182,13 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
                 self.OnConnected(new ReadOnlySpan<byte>(e->ConnectedInfo.Alpn, e->ConnectedInfo.AlpnLength));
                 break;
             case MsQuic.ConnectionEvent.ShutdownByTransport:
-                self._closeReason = new QuicException($"The QUIC connection failed with MsQuic status 0x{e->TransportStatus:x}.");
+                self._closeReason ??= new QuicException($"The QUIC connection failed with MsQuic status 0x{e->TransportStatus:x}.");
                 break;
             case MsQuic.ConnectionEvent.ShutdownByPeer:
                 self._closeReason = new QuicException($"The other side closed the connection with code 0x{e->PeerErrorCode:x}.", e->PeerErrorCode);
                 break;
+            case MsQuic.ConnectionEvent.CertificateReceived:
+                return self.Trusts(MsQuic.Buffer.ToSpan(e->Certificate), MsQuic.Buffer.ToSpan(e->OtherCertificates)) ? 0 : MsQuic.Refused;
             case MsQuic.ConnectionEvent.PeerStreamStarted:
                 self._streams.Writer.TryWrite(QuicStream.Accept(e->PeerStream, bidirectional: (e->PeerStreamFlags & MsQuic.UnidirectionalStream) == 0));
                 break;
@@ -191,7 +196,7 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
                 self.MaxDatagramSize = e->MaxDatagramSize;
                 break;
             case MsQuic.ConnectionEvent.DatagramReceived:
-                self._datagrams.Writer.TryWrite(self.Pool.Copy(new(e->Datagram->Data, (int)e->Datagram->Length)));
+                self._datagrams.Writer.TryWrite(self.Pool.Copy(MsQuic.Buffer.ToSpan(e->Datagram)));
                 break;
             case MsQuic.ConnectionEvent.DatagramSendStateChanged when e->DatagramSendContext is not null:
                 self.OnDatagramSent(e->DatagramSendContext);
@@ -228,8 +233,28 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
         }
     }
 
+    /// <summary>Checks the server's certificate. MsQuic owns the bytes, and they're only there during the event.</summary>
+    private bool Trusts(ReadOnlySpan<byte> certificate, ReadOnlySpan<byte> others)
+    {
+        if (_trusted?.FindProblem(certificate, others, _host) is { } problem)
+        {
+            _closeReason = new QuicException($"The server's certificate isn't trusted. {problem}");
+            return false;
+        }
+
+        _trusted = null;
+        return true;
+    }
+
     private void OnConnected(ReadOnlySpan<byte> alpn)
     {
+        if (_trusted is not null)
+        {
+            _closeReason = new QuicException("The server has no certificate.");
+            Shutdown(errorCode: 0);
+            return;
+        }
+
         Draft = MoqtDraft.FromAlpn(alpn);
         if (MaxDatagramSize == 0 && TakesDatagrams())
         {

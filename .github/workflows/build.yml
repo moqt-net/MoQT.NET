@@ -25,3 +25,19 @@ jobs:
       - run: dotnet test --no-build --configuration Release
       # Fails if something can't be compiled to native code.
       - run: dotnet publish samples/CheckRelays --configuration Release
+
+  windows:
+    name: Test on Windows
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      # MsQuic comes with .NET here.
+      - run: dotnet build --configuration Release
+      - run: dotnet test --no-build --configuration Release

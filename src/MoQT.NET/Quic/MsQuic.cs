@@ -70,6 +70,9 @@ internal static unsafe class MsQuic
         }
     }
 
+    /// <summary>What an event returns to refuse something. MsQuic only looks at whether it's a failure.</summary>
+    public static int Refused => OperatingSystem.IsWindows() ? -1 : 1;
+
     // Windows uses HRESULTs, where a failure is negative. Elsewhere it's an errno, where a failure is positive.
     public static bool Failed(int status) => OperatingSystem.IsWindows() ? status < 0 : status > 0;
 
@@ -130,19 +133,29 @@ internal static unsafe class MsQuic
     {
         public uint Length;
         public byte* Data;
+
+        public static ReadOnlySpan<byte> ToSpan(Buffer* buffer) => buffer is null ? default : new(buffer->Data, (int)buffer->Length);
+    }
+
+    /// <summary>QUIC_CREDENTIAL_TYPE, with those that are in use.</summary>
+    public enum CredentialType
+    {
+        None = 0,
+        WindowsCertificate = 3, // QUIC_CREDENTIAL_TYPE_CERTIFICATE_CONTEXT
+        Pkcs12 = 6,
     }
 
     /// <summary>QUIC_CREDENTIAL_CONFIG.</summary>
     public struct CredentialConfig
     {
-        public int Type;
+        public CredentialType Type;
         public uint Flags;
-        public Pkcs12* Certificate;
+        public void* Certificate;
         public byte* Principal;
         public nint Reserved;
         public nint AsyncHandler;
         public uint AllowedCipherSuites;
-        public byte* CaCertificateFile;
+        public nint CaCertificateFile;
     }
 
     /// <summary>QUIC_CERTIFICATE_PKCS12.</summary>
@@ -175,6 +188,7 @@ internal static unsafe class MsQuic
         public const int DatagramStateChanged = 10;
         public const int DatagramReceived = 11;
         public const int DatagramSendStateChanged = 12;
+        public const int CertificateReceived = 15;
 
         [FieldOffset(0)]
         public int Type;
@@ -195,6 +209,9 @@ internal static unsafe class MsQuic
         public Buffer* Datagram;
 
         [FieldOffset(8)]
+        public Buffer* Certificate;
+
+        [FieldOffset(8)]
         public void* DatagramSendContext;
 
         [FieldOffset(10)]
@@ -202,6 +219,9 @@ internal static unsafe class MsQuic
 
         [FieldOffset(16)]
         public uint PeerStreamFlags;
+
+        [FieldOffset(24)]
+        public Buffer* OtherCertificates;
     }
 
     public struct ConnectedData
