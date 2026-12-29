@@ -1,4 +1,3 @@
-using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using MoQT.NET.Quic;
 
@@ -14,7 +13,7 @@ public class QuietConnectionTests
         using X509Certificate2 certificate = TestCertificate.Create();
         string trustedFile = Path.GetTempFileName();
         File.WriteAllText(trustedFile, certificate.ExportCertificatePem());
-        await using var listener = new QuicListener(new(IPAddress.IPv6Any, 0), [MoqtDraft.Draft22], certificate);
+        using var listener = new TestListener([MoqtDraft.Draft22], certificate);
         await using QuicConnection client = await QuicConnection.ConnectAsync(
             "localhost", listener.Port, [MoqtDraft.Draft22], trustedFile, TestContext.Current.CancellationToken);
 
