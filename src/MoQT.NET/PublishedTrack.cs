@@ -62,6 +62,32 @@ public sealed class PublishedTrack : IAsyncDisposable
     }
 
     /// <summary>
+    /// Sends an object in a datagram to everyone who has subscribed by now. It can get lost, and it's a group of its own.
+    /// This suits small things that are soon out of date, like a position in a game.
+    /// </summary>
+    /// <param name="payload">The object's bytes. Datagrams hold about 1100 on most networks.</param>
+    /// <returns>
+    /// False if it's too long for a subscriber or wasn't sent to one for another reason. The others get it anyway.
+    /// That's no reason to send it again, because for a subscriber that has paused the track, this is false each time.
+    /// </returns>
+    public bool TrySendDatagram(ReadOnlyMemory<byte> payload)
+    {
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_isOver, this);
+            var item = new ObjectDatagram(TrackAlias: 0, _nextGroup++, ObjectId: 0, Priority: null, payload, EndsGroup: true);
+            _largest = new(item.GroupId, item.ObjectId);
+            bool hasAll = true;
+            foreach (TrackSubscriber subscriber in _subscribers)
+            {
+                hasAll &= subscriber.TrySend(item);
+            }
+
+            return hasAll;
+        }
+    }
+
+    /// <summary>
     /// Ends the track for every subscriber, after all that was written has reached the other side. Its application may not have read it yet.
     /// This doesn't wait for a subscriber that takes nothing for 10 seconds.
     /// </summary>
