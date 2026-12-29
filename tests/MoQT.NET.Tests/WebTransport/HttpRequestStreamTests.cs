@@ -35,17 +35,18 @@ public class HttpRequestStreamTests
 
     // RFC 9297, section 3.2, "The Capsule Protocol", and the WebTransport drafts, section "Session Termination".
     [Theory]
-    [InlineData("", 0, "")]
+    [InlineData("", null, null)]
     [InlineData("0032c4b3cbfae36ba7b029e90d8595d5ec30fabefaa1d0f49541fd34842d" + "51139d73b08d946df71f88778646f68323e3c2b85267" + "000a" + "68430700000009627965", 9, "bye")] // What Chrome 159 sent, with a capsule that means nothing.
     [InlineData("000a" + "68430700000009627965" + "000101", 9, "bye")]
     [InlineData("0001" + "68" + "0000" + Unknown + "0003" + "430700" + "0006" + "000009627965", 9, "bye")]
     [InlineData("0007" + "68430400000001", 1, "")]
-    public async Task The_other_side_can_end_a_session_with_a_reason(string bytes, uint code, string reason)
+    public async Task The_other_side_can_end_a_session_with_a_reason(string bytes, int? code, string? reason)
     {
         HttpRequestStream request = await RequestAsync(Headers + bytes);
         await request.ReadHeadersAsync(MaxLength);
 
-        Assert.Equal((code, reason), await request.ReadCloseAsync());
+        (uint Code, string Reason)? close = await request.ReadCloseAsync();
+        Assert.Equal((code, reason), ((int?)close?.Code, close?.Reason));
     }
 
     // Also RFC 9114, section 4.4: after a CONNECT request, "receipt of any other known frame type MUST be treated as a connection error of type H3_FRAME_UNEXPECTED".
@@ -75,7 +76,7 @@ public class HttpRequestStreamTests
         HttpRequestStream request = await RequestAsync(Convert.ToHexString(bytes));
 
         Assert.Equal([(":status", "200")], await request.ReadHeadersAsync(MaxLength));
-        Assert.Equal((0xffffffff, expected), await request.ReadCloseAsync());
+        Assert.Equal((0xffffffffu, expected), await request.ReadCloseAsync());
 
         static string Repeat(string text) => text.Split('*') is [var part, var count] ? string.Concat(Enumerable.Repeat(part, int.Parse(count, null))) : text;
     }

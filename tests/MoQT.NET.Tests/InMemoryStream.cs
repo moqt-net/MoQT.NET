@@ -72,7 +72,11 @@ internal sealed class InMemoryStream(
         }
     }
 
-    public async ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
+    /// <summary>If the stream has ended, this fails at once and not in its task, as on a real stream.</summary>
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream) =>
+        writingEnded.Task.IsCompleted || ended.IsCancellationRequested ? throw new QuicException("The stream has ended.") : SendAsync(bytes, endStream);
+
+    private async ValueTask SendAsync(ReadOnlyMemory<byte> bytes, bool endStream)
     {
         LastWrite = bytes.ToArray();
         Written += bytes.Length;
