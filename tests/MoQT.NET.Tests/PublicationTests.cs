@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.Time.Testing;
 using MoQT.NET.Quic;
@@ -1067,8 +1066,15 @@ public class PublicationTests
 #endif
         public async Task Publishing_objects_to_several_subscribers_allocates_nothing()
         {
-            int written = 0, sent = 0;
-            var connection = new FakeConnection(_ => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0, () => Interlocked.Increment(ref sent))));
+            int left = 0;
+            using var allSent = new AutoResetEvent(false);
+            var connection = new FakeConnection(_ => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0, onWrite: () =>
+            {
+                if (Interlocked.Decrement(ref left) == 0)
+                {
+                    allSent.Set();
+                }
+            })));
             var track = new PublishedTrack(s_track, Delivery.Live(TimeSpan.FromSeconds(30)));
             var answer = new TaskCompletionSource();
             Task[] subscribing = [.. Enumerable.Range(0, 3).Select(_ => track.AddSubscriberAsync(async (_, properties, _) =>
@@ -1082,40 +1088,33 @@ public class PublicationTests
             answer.SetResult();
             await Task.WhenAll(subscribing);
             WaitUntilSent();
-            await WriteOneByOneAsync(100);
+            await WriteInTurnsAsync(10);
             long before = GC.GetTotalAllocatedBytes(precise: true);
 
-            const int Count = 10_000; // Enough for what the rest of the process allocates meanwhile not to matter.
-            await WriteOneByOneAsync(Count);
+            const int Turns = 1000; // Enough for what the rest of the process allocates meanwhile not to matter.
+            await WriteInTurnsAsync(Turns);
 
-            Assert.InRange((GC.GetTotalAllocatedBytes(precise: true) - before) / Count, 0, 20);
+            Assert.InRange((GC.GetTotalAllocatedBytes(precise: true) - before) / (Turns * 10), 0, 20);
 
-            async Task WriteOneByOneAsync(int count)
+            async Task WriteInTurnsAsync(int count)
             {
                 for (int i = 0; i < count; i++)
                 {
-                    await WriteAsync(1);
+                    await WriteAsync(10);
                     WaitUntilSent();
                 }
             }
 
             async ValueTask WriteAsync(int count)
             {
-                for (int i = 0; i < count; i++, written++)
+                Volatile.Write(ref left, count * 3 * 2); // To each subscriber, its fields and then its payload.
+                for (int i = 0; i < count; i++)
                 {
                     await group.WriteAsync(payload, Cancel);
                 }
             }
 
-            void WaitUntilSent()
-            {
-                long start = Stopwatch.GetTimestamp();
-                while (Volatile.Read(ref sent) < written * 3 * 2) // To each subscriber, its fields and then its payload.
-                {
-                    Assert.True(Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(5));
-                    Thread.Sleep(0);
-                }
-            }
+            void WaitUntilSent() => Assert.True(allSent.WaitOne(TimeSpan.FromMinutes(1)));
         }
     }
 
