@@ -25,6 +25,7 @@ jobs:
       - run: dotnet test --no-build --configuration Release
       # Fails if something can't be compiled to native code.
       - run: dotnet publish samples/CheckRelays --configuration Release
+      - run: dotnet publish samples/Chat --configuration Release
 
   windows:
     name: Test on Windows
