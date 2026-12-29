@@ -19,13 +19,13 @@ internal sealed class QuicListener : IDisposable
 
     /// <param name="address">Where to listen. Port 0 picks a free one, and the IPv6 "any" address takes IPv4 too.</param>
     /// <param name="drafts">The drafts to accept.</param>
-    /// <param name="certificate">The server's certificate, with its private key.</param>
+    /// <param name="certificates">The server's certificate with its private key, and any others that the client needs to check it.</param>
     /// <param name="hasRoom">Whether another client can connect. If not, it's refused.</param>
     /// <param name="onConnection">Gets each connection as soon as it starts, and has to close it if it never gets connected.</param>
-    public unsafe QuicListener(IPEndPoint address, MoqtDraft[] drafts, X509Certificate2 certificate, Func<bool> hasRoom, Action<QuicConnection> onConnection)
+    public unsafe QuicListener(IPEndPoint address, MoqtDraft[] drafts, X509Certificate2Collection certificates, Func<bool> hasRoom, Action<QuicConnection> onConnection)
     {
         (_drafts, _hasRoom, _onConnection) = (drafts, hasRoom, onConnection);
-        _configuration = QuicConfiguration.ForServer(drafts, certificate);
+        _configuration = QuicConfiguration.ForServer(drafts, certificates);
         _self = GCHandle.Alloc(this);
         try
         {
@@ -43,10 +43,10 @@ internal sealed class QuicListener : IDisposable
 
     public ushort Port { get; }
 
-    /// <summary>Uses another certificate for the clients that connect from now on.</summary>
-    public void Use(X509Certificate2 certificate)
+    /// <summary>Uses other certificates for the clients that connect from now on.</summary>
+    public void Use(X509Certificate2Collection certificates)
     {
-        var other = QuicConfiguration.ForServer(_drafts, certificate);
+        var other = QuicConfiguration.ForServer(_drafts, certificates);
         lock (_configurationLock)
         {
             if (!_isDisposed)
