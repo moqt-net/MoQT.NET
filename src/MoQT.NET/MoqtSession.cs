@@ -54,6 +54,7 @@ public sealed class MoqtSession : IAsyncDisposable
         _subscriptions = new(connection.Draft.HasOneSubscriptionPerTrack);
         (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
         _afterPeerRequests = _nextPeerRequestId;
+        GoingAway = WaitForGoawayAsync();
     }
 
     /// <summary>The draft that both sides use.</summary>
@@ -69,7 +70,13 @@ public sealed class MoqtSession : IAsyncDisposable
     /// </remarks>
     public Task<MoqtException> Closed => _closed.Task;
 
-    /// <summary>Completes if the other side asks for a new session. What's going on in this one can still be finished.</summary>
+    /// <summary>
+    /// Completes if the other side asks for a new session, with the address of its server. Null means that it stays the same, or can't be used.
+    /// What's going on in this one can still be finished, but new requests fail. Dispose of it when you've moved, because the other side may not wait for long.
+    /// </summary>
+    /// <remarks>Without such a goodbye, this never completes. So wait for <see cref="Closed"/> as well.</remarks>
+    public Task<Uri?> GoingAway { get; }
+
     internal Task<GoawayMessage> Goaway => _goaway.Task;
 
     /// <summary>How long to wait for a message that streams of objects have overtaken, or for streams that a message has.</summary>
@@ -84,11 +91,7 @@ public sealed class MoqtSession : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(server);
         options ??= new();
-        if (!server.IsAbsoluteUri || server.Scheme != "moqt" || server.Host == "")
-        {
-            throw new ArgumentException("The address isn't like moqt://relay.example.com/app.", nameof(server));
-        }
-
+        ThrowIfNoServer(server, nameof(server));
         ArgumentOutOfRangeException.ThrowIfZero(options.Drafts.Count, nameof(options));
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         limit.CancelAfter(StartLimit);
@@ -138,18 +141,32 @@ public sealed class MoqtSession : IAsyncDisposable
     internal async Task CloseAsync() => await EndAsync(new QuicException("The session was closed.", errorCode: 0) { IsLocal = true }).ConfigureAwait(false);
 
     /// <summary>
-    /// Asks the other side for a new session and turns down its new requests. Completes when it has closed this one,
-    /// or closes it after a while. Drafts 18 and 22, section "GOAWAY".
+    /// Asks the other side to move to a new session, for example before a server restarts. Its new requests are turned down from here on.
+    /// Completes when it has closed this session, or closes it when the time is up. To close it any earlier, dispose of it.
     /// </summary>
-    /// <param name="uri">Where the new session is, or nothing if that's where this one is. Only a server can name one.</param>
-    /// <param name="timeout">How long the other side has, or zero for as long as it needs.</param>
-    internal async Task GoAwayAsync(string uri, TimeSpan timeout)
+    /// <remarks>Drafts 18 and 22, section "GOAWAY".</remarks>
+    /// <param name="timeout">How long the other side has, or null for as long as it needs.</param>
+    /// <param name="newServer">Where the new session is, like moqt://relay.example.com/app, or null if that's where this one is. Only a server can name one.</param>
+    /// <exception cref="InvalidOperationException">The other side was asked before.</exception>
+    public async Task GoAwayAsync(TimeSpan? timeout = null, Uri? newServer = null)
     {
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(Encoding.UTF8.GetByteCount(uri), _isServer ? GoawayMessage.MaxUriLength : 0, nameof(uri));
-        _ownGoaway.SetResult(new(uri, (ulong)timeout.TotalMilliseconds));
+        TimeSpan limit = timeout ?? TimeSpan.FromMilliseconds(int.MaxValue);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit.TotalMilliseconds, 1, nameof(timeout));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit.TotalMilliseconds, int.MaxValue, nameof(timeout));
+        if (newServer is not null)
+        {
+            ThrowIfNoServer(newServer, nameof(newServer));
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(Encoding.UTF8.GetByteCount(newServer.AbsoluteUri), _isServer ? GoawayMessage.MaxUriLength : 0, nameof(newServer));
+        }
+
+        if (!_ownGoaway.TrySetResult(new(newServer?.AbsoluteUri ?? "", timeout is null ? 0 : (ulong)limit.TotalMilliseconds)))
+        {
+            throw new InvalidOperationException("The other side was asked before.");
+        }
+
         try
         {
-            await Closed.WaitAsync(timeout == TimeSpan.Zero ? Timeout.InfiniteTimeSpan : timeout).ConfigureAwait(false);
+            await Closed.WaitAsync(timeout ?? Timeout.InfiniteTimeSpan).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -254,8 +271,21 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
+    private static bool IsServer(Uri uri) => uri.IsAbsoluteUri && uri.Scheme == "moqt" && uri.Host != "";
+
+    private static void ThrowIfNoServer(Uri uri, string name)
+    {
+        if (!IsServer(uri))
+        {
+            throw new ArgumentException("The address isn't like moqt://relay.example.com/app.", name);
+        }
+    }
+
     private static RequestException TooMany() =>
         new(new(RequestError.ExcessiveLoad, "Too many requests are waiting.", s_retryInterval));
+
+    private async Task<Uri?> WaitForGoawayAsync() =>
+        Uri.TryCreate((await Goaway.ConfigureAwait(false)).Uri, UriKind.Absolute, out Uri? server) && IsServer(server) ? server : null;
 
     /// <summary>Only take one for a message that's on its way, because the other side can expect them all.</summary>
     private ulong NextRequestId() => Interlocked.Add(ref _nextRequestId, 2) - 2;
