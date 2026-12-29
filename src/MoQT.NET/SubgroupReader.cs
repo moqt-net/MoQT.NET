@@ -50,6 +50,9 @@ public sealed class SubgroupReader
     /// <summary>When its header arrived.</summary>
     internal long Since { get; } = Stopwatch.GetTimestamp();
 
+    /// <inheritdoc cref="ITransportStream.ReadingEnded"/>
+    internal Task Ended => _reader.Ended;
+
     internal ObjectStatus Status { get; private set; }
 
     /// <summary>Keys and values as in a message. They can be used until the next object.</summary>

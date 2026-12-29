@@ -21,6 +21,7 @@ internal sealed class Subscription(
     private readonly Channel<ObjectDatagram> _datagrams = Channel.CreateBounded<ObjectDatagram>(
         new BoundedChannelOptions(MaxDatagrams) { FullMode = BoundedChannelFullMode.DropOldest }, itemDropped: datagram => pool.Return(datagram.Payload));
     private readonly TaskCompletionSource<PublishDoneMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _allEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _dropped = new();
     private readonly SemaphoreSlim _updating = new(1); // Section "MAX_REQUEST_UPDATES": every publisher allows at least one at a time.
     private Timer? _skipping;
@@ -29,6 +30,7 @@ internal sealed class Subscription(
     private bool _readsDatagrams;
     private Action? _onDatagram;
     private ulong _received;
+    private ulong _ended;
     private ulong? _expected;
 
     public TrackName Track { get; } = track;
@@ -132,6 +134,7 @@ internal sealed class Subscription(
 
             bool isAdded = _subgroups.Writer.TryWrite(subgroup);
             _received++;
+            _ = CountAsync(subgroup.Ended);
             SkipCurrentIfOld();
             EndIfComplete();
             return isAdded;
@@ -203,7 +206,10 @@ internal sealed class Subscription(
                 }
             }
 
-            await request.SendAsync(endStream: true).ConfigureAwait(false);
+            if (done is null)
+            {
+                await request.SendAsync(endStream: true).ConfigureAwait(false);
+            }
         }
         catch (QuicException e)
         {
@@ -230,7 +236,14 @@ internal sealed class Subscription(
             limit = timeout > limit ? TimeSpan.FromTicks(Math.Min(timeout.Ticks, s_maxWait.Ticks)) : limit;
         }
 
+        _ = EndRequestAsync();
         await Task.WhenAny(Task.Delay(limit), noMoreStreams).ConfigureAwait(false);
+        lock (_subgroups)
+        {
+            _expected = _received;
+            EndIfComplete();
+        }
+
         End();
     }
 
@@ -263,6 +276,26 @@ internal sealed class Subscription(
         catch (RequestException e)
         {
             await request.SendAsync(e.Answer.Write).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Draft 22, section "Graceful Request Stream Closure". This tells the publisher that it can close the connection, so it has to wait for the end of each stream:
+    /// MsQuic acknowledges an end that comes without any bytes, but only tells of it once enough of the bytes before it have been read.
+    /// </summary>
+    private async Task EndRequestAsync()
+    {
+        await _allEnded.Task.ConfigureAwait(false);
+        await request.SendAsync(endStream: true).ConfigureAwait(false);
+    }
+
+    private async Task CountAsync(Task ended)
+    {
+        await ended.ConfigureAwait(false);
+        lock (_subgroups)
+        {
+            _ended++;
+            EndIfComplete();
         }
     }
 
@@ -324,6 +357,11 @@ internal sealed class Subscription(
         if (_received >= _expected)
         {
             Complete();
+        }
+
+        if (_ended >= _expected)
+        {
+            _allEnded.TrySetResult();
         }
     }
 }

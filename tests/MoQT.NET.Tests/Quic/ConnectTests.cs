@@ -160,6 +160,37 @@ public sealed class ConnectTests : IAsyncDisposable
         }
     }
 
+    // MsQuic acknowledges the end of a stream, but doesn't tell of it before enough of the stream has been read.
+    [Fact]
+    public async Task A_large_group_that_nobody_has_read_yet_isnt_lost_when_the_publisher_leaves()
+    {
+        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri(), new() { TrustedCertificateFile = _trustedFile }, Cancel);
+        MoqtSession server = await AcceptAsync();
+        await using MoqtSession client = await connecting;
+        Task<SubscribedTrack> subscribing = client.SubscribeAsync(new(["a"], "b"), cancellationToken: Cancel);
+        SubscribeRequest request = await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        Publication publication = await request.AcceptAsync(new(), properties: []);
+        var published = new PublishedTrack(new(["a"], "b"));
+        await published.AddSubscriberAsync((_, _, _) => Task.FromResult(publication), Cancel);
+        SubscribedTrack track = await subscribing;
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+        await sender.WriteAsync(0, new byte[100_000]);
+        await sender.EndAsync(); // On its own, because the bytes have arrived by now.
+        await sender.Arrived;
+
+        Task leaving = LeaveAsync();
+        await Task.WhenAny(leaving, Task.Delay(500, Cancel));
+
+        Assert.Equal([100_000], await track.Select(item => item.Payload.Length).ToListAsync(Cancel));
+        await leaving.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+
+        async Task LeaveAsync()
+        {
+            await published.DisposeAsync();
+            await server.DisposeAsync();
+        }
+    }
+
     // Section "PUBLISH_DONE": without that message, nothing says that the track has ended.
     [Fact]
     public async Task A_lost_connection_doesnt_look_like_the_end_of_the_track()

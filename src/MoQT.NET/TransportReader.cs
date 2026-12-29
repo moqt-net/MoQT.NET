@@ -13,6 +13,9 @@ internal sealed class TransportReader(ITransportStream stream)
     private int _start;
     private int _end;
 
+    /// <inheritdoc cref="ITransportStream.ReadingEnded"/>
+    public Task Ended => stream.ReadingEnded;
+
     /// <summary>Tells the other side to stop sending. A waiting read fails.</summary>
     public void Cancel() => stream.StopReading((ulong)StreamError.Cancelled);
 

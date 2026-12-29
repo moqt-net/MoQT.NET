@@ -12,6 +12,8 @@ internal sealed class WaitingStream : ITransportStream, IValueTaskSource<int>
 
     public Task WritingEnded => throw new NotSupportedException();
 
+    public Task ReadingEnded => throw new NotSupportedException();
+
     public void Send(ReadOnlySpan<byte> bytes)
     {
         foreach (byte value in bytes)
