@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
 
@@ -8,6 +7,9 @@ namespace MoQT.NET.Tests;
 public class PublishedTrackTests
 {
     private static readonly TrackName s_name = new(["live", "room-1"], "chat");
+
+    private readonly TestClock _time = new();
+    private InMemoryConnection? _publisher;
 
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
@@ -83,7 +85,7 @@ public class PublishedTrackTests
         await track.DisposeAsync();
         await Wait.UntilAsync(() => !published.HasSubscribers);
         await subscriber.DisposeAsync();
-        await answering.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await answering.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
 
         async Task AnswerAsync()
         {
@@ -145,7 +147,7 @@ public class PublishedTrackTests
         if (accepts)
         {
             SubscribedTrack track = await offer.AcceptAsync(Delivery.Live(TimeSpan.FromSeconds(1)));
-            await Assert.ThrowsAnyAsync<MoqtException>(() => track.CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+            await Assert.ThrowsAnyAsync<MoqtException>(() => track.CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel));
         }
         else
         {
@@ -177,7 +179,7 @@ public class PublishedTrackTests
         Assert.Equal(RequestError.GoingAway, (await Assert.ThrowsAsync<RequestException>(() => told.SubscribeAsync(new(["a"], "b"), cancellationToken: Cancel))).Error);
         Assert.False(goodbye.IsCompleted);
         await told.DisposeAsync();
-        await goodbye.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await goodbye.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
     }
 
     [Fact]
@@ -281,7 +283,7 @@ public class PublishedTrackTests
         SubgroupReader[] groups = await subscription.ReadSubgroupsAsync(Cancel).Take(2).ToArrayAsync(Cancel);
         foreach (SubgroupReader group in groups)
         {
-            Assert.Equal(Enumerable.Range(0, 400).Select(id => $"{id}:"), await ReadAsync(group).WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+            Assert.Equal(Enumerable.Range(0, 400).Select(id => $"{id}:"), await ReadAsync(group).WaitAsync(TimeSpan.FromSeconds(30), Cancel));
         }
     }
 
@@ -331,13 +333,13 @@ public class PublishedTrackTests
         Task<string[]>[] reading = [ReadGroupAsync(early), ReadGroupAsync(late)];
         await group.WriteAsync(new byte[] { 3 }, Cancel);
         await group.WriteAsync(new byte[5 << 20], Cancel);
-        await group.WriteAsync(new byte[] { 5 }, Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await group.WriteAsync(new byte[] { 5 }, Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel);
         await group.DisposeAsync();
 
         Assert.Equal(["0:01", "1:00000000", "2:03", "3:00000000", "4:05"], await reading[0]);
         Assert.Equal(["2:03", "3:00000000", "4:05"], await reading[1]);
         await gone;
-        await track.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await track.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel);
     }
 
     // Section "PUBLISH_DONE": the publisher closes the streams first. TRACK_ENDED is 0x2.
@@ -354,7 +356,7 @@ public class PublishedTrackTests
 
         Task ending = track.DisposeAsync().AsTask();
 
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(30), Cancel));
         Assert.Throws<ObjectDisposedException>(track.StartGroup);
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => await group.WriteAsync(default, Cancel));
         await Assert.ThrowsAsync<ObjectDisposedException>(() => publisher.PublishAsync(track, Cancel));
@@ -363,10 +365,10 @@ public class PublishedTrackTests
             Assert.False(ending.IsCompleted);
             Assert.False(one.Done.IsCompleted);
             Assert.Equal(["0:00000000"], await ReadGroupAsync(one));
-            Assert.Equal(PublishDoneStatus.TrackEnded, (await one.Done.WaitAsync(TimeSpan.FromSeconds(5), Cancel))?.Status);
+            Assert.Equal(PublishDoneStatus.TrackEnded, (await one.Done.WaitAsync(TimeSpan.FromSeconds(30), Cancel))?.Status);
         }
 
-        await ending.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await ending.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
     }
 
     [Theory]
@@ -388,7 +390,7 @@ public class PublishedTrackTests
             Subscription subscription = await offer.TakeAsync(new());
             await publishing;
             Assert.Equal(["0:01"], await ReadGroupAsync(subscription));
-            Assert.Equal(PublishDoneStatus.TrackEnded, (await subscription.Done.WaitAsync(TimeSpan.FromSeconds(5), Cancel))?.Status);
+            Assert.Equal(PublishDoneStatus.TrackEnded, (await subscription.Done.WaitAsync(TimeSpan.FromSeconds(30), Cancel))?.Status);
         }
         else
         {
@@ -396,7 +398,7 @@ public class PublishedTrackTests
             await Assert.ThrowsAsync<RequestException>(() => publishing);
         }
 
-        await ending.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await ending.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
     }
 
     // A complete track waits for a subscriber that is slow, and a live one doesn't.
@@ -429,7 +431,7 @@ public class PublishedTrackTests
         else
         {
             Task<string[]> reading = ReadAsync(await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel));
-            await writing.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+            await writing.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
             await group.DisposeAsync();
             Assert.Equal("3:05", (await reading)[^1]);
         }
@@ -451,7 +453,7 @@ public class PublishedTrackTests
         Assert.InRange(written, groups * objects / 2, (groups * objects) - 1);
         await (await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel)).TakeAsync(new() { Forward = false }); // Which drops what waits.
         await publishing;
-        await writing.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await writing.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
 
         async Task WriteAsync()
         {
@@ -495,7 +497,7 @@ public class PublishedTrackTests
         {
             try
             {
-                Assert.Equal(["0:00000000"], await ReadAsync(reader).WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+                Assert.Equal(["0:00000000"], await ReadAsync(reader).WaitAsync(TimeSpan.FromSeconds(30), Cancel));
                 arrived++;
                 missing.Remove(reader.Header.GroupId);
                 if (missing.Count == 0)
@@ -547,7 +549,7 @@ public class PublishedTrackTests
             newest = group.Id;
         }
 
-        SubgroupReader last = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(group => group.Header.GroupId == newest, Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        SubgroupReader last = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(group => group.Header.GroupId == newest, Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel);
         Assert.Equal(["0:00000000"], await ReadAsync(last));
     }
 
@@ -581,11 +583,11 @@ public class PublishedTrackTests
     // Section "Delivery Timeouts and Data Reliability": it can be ended "with error `TOO_FAR_BEHIND`", which is 0x5.
     [Theory]
     [InlineData(0)]
-    [InlineData(1000)] // Taking a little now and then isn't enough.
+    [InlineData(10_000)] // Taking a little isn't enough.
     public async Task A_subscriber_that_takes_too_little_is_cut_off(int taking)
     {
-        var track = new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromMilliseconds(400) };
-        Subscription healthy = await SubscribeAsync(track), stuck = await SubscribeAsync(track);
+        var track = new PublishedTrack(s_name) { Time = _time };
+        Subscription stuck = await SubscribeAsync(track);
         for (int i = 0; i < 5; i++)
         {
             await SubscribeAsync(track); // More that are stuck. All are cut off at the same time.
@@ -593,25 +595,31 @@ public class PublishedTrackTests
 
         GroupWriter group = track.StartGroup();
         await group.WriteAsync(new byte[9 << 20], Cancel);
-        using var stop = new CancellationTokenSource();
-        Task drinking = ReadSlowlyAsync(stuck, taking, stop.Token);
+        SubgroupReader reader = await stuck.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        await reader.ReadAsync();
+        for (int taken = 0; taken < taking;)
+        {
+            taken += await reader.ReadPayloadAsync(new byte[taking - taken]);
+        }
+
+        Subscription healthy = await SubscribeAsync(track); // It only gets what comes from here on.
+
+        Task writing = group.WriteAsync(new byte[] { 1 }, Cancel).AsTask();
+        _time.Advance(TimeSpan.FromSeconds(9.9));
+        Assert.False(writing.IsCompleted);
+        _time.Advance(TimeSpan.FromSeconds(0.1));
+
+        await writing.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
         Task<string[]> reading = ReadGroupAsync(healthy);
-        long start = Stopwatch.GetTimestamp();
-
-        await group.WriteAsync(new byte[] { 1 }, Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
-
-        Assert.InRange(Stopwatch.GetElapsedTime(start).TotalMilliseconds, 200, 1600);
-        await track.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
-        Assert.Equal((PublishDoneStatus)0x5, (await stuck.Done.WaitAsync(TimeSpan.FromSeconds(5), Cancel))?.Status);
-        Assert.Equal(["0:00000000", "1:01"], await reading);
-        await stop.CancelAsync();
-        await Record.ExceptionAsync(() => drinking);
+        await track.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+        Assert.Equal((PublishDoneStatus)0x5, (await stuck.Done.WaitAsync(TimeSpan.FromSeconds(30), Cancel))?.Status);
+        Assert.Equal(["1:01"], await reading);
     }
 
     [Fact]
     public async Task A_subscriber_that_is_slow_but_steady_gets_everything()
     {
-        var track = new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromMilliseconds(400) };
+        var track = new PublishedTrack(s_name) { Time = _time };
         Subscription subscription = await SubscribeAsync(track);
         await using (GroupWriter group = track.StartGroup())
         {
@@ -619,23 +627,23 @@ public class PublishedTrackTests
         }
 
         Task ending = track.DisposeAsync().AsTask();
-        await ReadSlowlyAsync(subscription, taking: 100_000, Cancel); // For a second in all.
+        await ReadSteadilyAsync(subscription); // For three minutes in all.
 
-        await ending.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await ending.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
         Assert.Equal(PublishDoneStatus.TrackEnded, (await subscription.Done.WaitAsync(Cancel))?.Status);
     }
 
     [Fact]
     public async Task A_subscriber_that_holds_nobody_up_can_take_its_time()
     {
-        var track = new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromMilliseconds(100) };
+        var track = new PublishedTrack(s_name) { Time = _time };
         Subscription subscription = await SubscribeAsync(track);
         await using (GroupWriter group = track.StartGroup())
         {
             await group.WriteAsync(new byte[1_000_000], Cancel);
         }
 
-        await Task.Delay(400, Cancel);
+        _time.Advance(TimeSpan.FromMinutes(1));
 
         Assert.Equal(["0:00000000"], await ReadGroupAsync(subscription));
     }
@@ -643,34 +651,34 @@ public class PublishedTrackTests
     [Fact]
     public async Task A_track_can_ask_more_of_its_subscribers()
     {
-        var track = new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromMilliseconds(400), MinSubscriberBytes = 100 << 20 };
+        var track = new PublishedTrack(s_name) { MinSubscriberBytes = 100 << 20, Time = _time };
         Subscription subscription = await SubscribeAsync(track);
         await using (GroupWriter group = track.StartGroup())
         {
             await group.WriteAsync(new byte[2_000_000], Cancel);
         }
 
-        Task reading = ReadSlowlyAsync(subscription, taking: 100_000, Cancel); // For a second in all, which is enough without this.
+        Task ending = track.DisposeAsync().AsTask();
+        await Assert.ThrowsAsync<QuicException>(() => ReadSteadilyAsync(subscription)); // Which is enough without this.
 
-        await track.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
-        Assert.Equal(PublishDoneStatus.TooFarBehind, (await subscription.Done.WaitAsync(TimeSpan.FromSeconds(5), Cancel))?.Status);
-        await Record.ExceptionAsync(() => reading);
+        await ending.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+        Assert.Equal(PublishDoneStatus.TooFarBehind, (await subscription.Done.WaitAsync(TimeSpan.FromSeconds(30), Cancel))?.Status);
     }
 
     [Fact]
     public async Task A_track_can_hold_less_and_wait_for_ever()
     {
-        var track = new PublishedTrack(s_name) { MaxSubscriberBuffer = 100_000, SubscriberTimeout = Timeout.InfiniteTimeSpan };
+        var track = new PublishedTrack(s_name) { MaxSubscriberBuffer = 100_000, SubscriberTimeout = Timeout.InfiniteTimeSpan, Time = _time };
         Subscription subscription = await SubscribeAsync(track);
         GroupWriter group = track.StartGroup();
         await group.WriteAsync(new byte[200_000], Cancel); // Of which 64 KiB are under way.
 
         Task waiting = group.WriteAsync(new byte[] { 1 }, Cancel).AsTask();
-        await Task.Delay(300, Cancel);
+        _time.Advance(TimeSpan.FromDays(100));
 
         Assert.False(waiting.IsCompleted);
         subscription.Cancel();
-        await waiting.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await waiting.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
     }
 
     [Theory]
@@ -719,7 +727,7 @@ public class PublishedTrackTests
     [InlineData(0, true)]
     public async Task An_offer_that_nobody_answers_is_withdrawn_when_it_holds_up_the_track(int written, bool isEnding)
     {
-        var track = new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromMilliseconds(200) };
+        var track = new PublishedTrack(s_name) { Time = _time };
         (MoqtSession publisher, _) = await ConnectAsync();
         Task publishing = publisher.PublishAsync(track, Cancel);
         GroupWriter group = track.StartGroup();
@@ -728,13 +736,14 @@ public class PublishedTrackTests
             await group.WriteAsync(new byte[written], Cancel);
         }
 
-        await Task.Delay(500, Cancel);
+        _time.Advance(TimeSpan.FromMinutes(1));
         Assert.False(publishing.IsCompleted); // So far, it doesn't.
 
         Task waiting = isEnding ? track.DisposeAsync().AsTask() : group.WriteAsync(new byte[] { 1 }, Cancel).AsTask();
+        _time.Advance(TimeSpan.FromSeconds(10));
 
-        await waiting.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
-        Assert.Equal((RequestError)0x2, (await Assert.ThrowsAsync<RequestException>(() => publishing.WaitAsync(TimeSpan.FromSeconds(5), Cancel))).Error);
+        await waiting.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+        Assert.Equal((RequestError)0x2, (await Assert.ThrowsAsync<RequestException>(() => publishing.WaitAsync(TimeSpan.FromSeconds(30), Cancel))).Error);
     }
 
     [Fact]
@@ -752,7 +761,7 @@ public class PublishedTrackTests
         Task waiting = group.WriteAsync(new byte[9 << 20], Cancel).AsTask();
         Assert.False(waiting.IsCompleted);
         subscription.Cancel();
-        await waiting.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await waiting.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
     }
 
     [Fact]
@@ -767,7 +776,7 @@ public class PublishedTrackTests
         await group.DisposeAsync();
 
         Assert.Equal(["0:00000000"], await ReadGroupAsync(subscription));
-        await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(30), Cancel));
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => await group.WriteAsync(default, Cancel));
         await track.StartGroup().WriteAsync(new byte[] { 2 }, Cancel); // The object that wasn't sent doesn't take room.
         subscription.Cancel();
@@ -786,15 +795,16 @@ public class PublishedTrackTests
         await new PublishedTrack(new(["a", ".session"], "b")).DisposeAsync();
     }
 
-    private static async Task<(MoqtSession Client, MoqtSession Server)> ConnectAsync(int draft = 22)
+    private async Task<(MoqtSession Client, MoqtSession Server)> ConnectAsync(int draft = 22)
     {
         (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
         Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
         MoqtSession accepted = await MoqtSession.StartAsync(server, isServer: true, new(), Cancel);
+        _publisher = client;
         return (await connecting, accepted);
     }
 
-    private static async Task<Subscription> SubscribeAsync(PublishedTrack track, int draft = 22)
+    private async Task<Subscription> SubscribeAsync(PublishedTrack track, int draft = 22)
     {
         (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft);
         return await SubscribeAsync(track, publisher, subscriber);
@@ -808,23 +818,31 @@ public class PublishedTrackTests
         return subscription;
     }
 
-    private static async Task ReadSlowlyAsync(Subscription subscription, int taking, CancellationToken cancellationToken)
+    /// <summary>Reads a group of one large object and takes nine seconds for each 100,000 bytes, by the test's clock.</summary>
+    private async Task ReadSteadilyAsync(Subscription subscription)
     {
-        SubgroupReader reader = await subscription.ReadSubgroupsAsync(cancellationToken).FirstAsync(cancellationToken);
-        byte[] buffer = new byte[taking];
-        while (taking > 0 && await reader.ReadAsync())
+        SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        await reader.ReadAsync();
+        InMemoryStream stream = _publisher!.LastOpened!;
+        byte[] buffer = new byte[100_000];
+        for (int left = (int)reader.PayloadLength; left > 0;)
         {
-            int taken = 0;
-            while (await reader.ReadPayloadAsync(buffer.AsMemory(taken)) is > 0 and int count)
+            for (int taken = 0; taken < buffer.Length && left > 0;)
             {
-                taken = (taken + count) % taking;
-                await Task.Delay(taken == 0 ? 50 : 0, cancellationToken);
+                int count = await reader.ReadPayloadAsync(buffer.AsMemory(taken));
+                (taken, left) = (taken + count, left - count);
             }
+
+            // The publisher only knows what was taken once it can send more.
+            await Wait.UntilAsync(() => stream.Unread > 32 << 10 || stream.Written > (int)reader.PayloadLength || stream.WritingEnded.IsCompleted);
+            _time.Advance(TimeSpan.FromSeconds(9));
         }
+
+        Assert.False(await reader.ReadAsync());
     }
 
     private static async Task<string[]> ReadGroupAsync(Subscription subscription) =>
-        await ReadAsync(await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel)).WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await ReadAsync(await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel)).WaitAsync(TimeSpan.FromSeconds(30), Cancel);
 
     /// <summary>Reads each object as its number, and its bytes if it's short.</summary>
     private static async Task<string[]> ReadAsync(SubgroupReader reader)

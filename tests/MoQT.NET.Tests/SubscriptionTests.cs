@@ -12,7 +12,10 @@ public class SubscriptionTests
     private const string Subgroup = "30" + "07" + "03" + "00" + "01aa"; // The first object of group 3.
 
     private static readonly TrackName s_track = new(["a"], "b");
+    private static readonly TimeSpan s_reorderingTimeout = new MoqtOptions().ReorderingTimeout;
+    private static readonly TimeSpan s_drainTimeout = s_reorderingTimeout / 2; // Another time, so that a test knows what is waiting.
 
+    private readonly TestClock _time = new();
     private InMemoryConnection _client;
     private InMemoryConnection _server;
 
@@ -335,7 +338,7 @@ public class SubscriptionTests
     [InlineData("30" + "08" + "03" + "00" + "01aa")] // For an answer that names their alias.
     public async Task Only_so_many_streams_can_wait(string subgroup)
     {
-        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync(TimeSpan.FromMinutes(1));
+        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync();
         ITransportStream[] streams = await Task.WhenAll(Enumerable.Range(0, 1001).Select(_ => _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel)));
         foreach (ITransportStream stream in streams)
         {
@@ -464,7 +467,9 @@ public class SubscriptionTests
         await SendAsync(request, "220003" + "011000" + "0b0006" + "0205" + "03656e64", endStream: true);
 
         Assert.Equal(new(PublishDoneStatus.TrackEnded, StreamCount: 5, "end"), await subscription.Done.WaitAsync(Cancel));
-        Assert.Equal(0, await ReadAsync(request)); // This side ends its half too.
+        await _time.WaitForTimerAsync(s_drainTimeout);
+        _time.Advance(s_drainTimeout);
+        Assert.Equal(0, await ReadAsync(request)); // This side ends its half too, though the streams never came.
     }
 
     // Section "GOAWAY": on a request's stream it's about that request, and "does not impact subscription state". It can overtake the answer.
@@ -677,53 +682,65 @@ public class SubscriptionTests
 
     // Section "PUBLISH_DONE": the number of streams says when everything is there. It can be unknown.
     [Theory]
-    [InlineData("0b0003" + "020200", 5)]
-    [InlineData("0b000b" + "02ffffffffffffffffff00", 0.05)]
-    [InlineData("0b0003" + "020900", 0.05)]
-    public async Task A_subscription_ends_after_its_last_stream(string done, double limit)
+    [InlineData("0b0003" + "020200", true)]
+    [InlineData("0b000b" + "02ffffffffffffffffff00", false)]
+    [InlineData("0b0003" + "020900", false)]
+    public async Task A_subscription_ends_after_its_last_stream(string done, bool isKnown)
     {
-        (MoqtSession session, Subscription subscription, ITransportStream request) = await SubscribeAsync(TimeSpan.FromSeconds(limit));
+        (MoqtSession session, Subscription subscription, ITransportStream request) = await SubscribeAsync();
         await OpenAsync(Subgroup, endStream: true);
         await SendAsync(request, done, endStream: true);
         await subscription.Done;
         await OpenAsync(Subgroup, endStream: true);
 
-        Assert.Equal(2, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == 2);
+        if (!isKnown)
+        {
+            await _time.WaitForTimerAsync(s_drainTimeout);
+            Assert.False(subscription.IsComplete);
+            _time.Advance(s_drainTimeout);
+        }
+
+        Assert.Equal(2, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel));
         Assert.False(session.Closed.IsCompleted);
     }
 
     // Section "PUBLISH_DONE": the subscriber waits "at least the larger of SUBGROUP_DELIVERY_TIMEOUT or OBJECT_DELIVERY_TIMEOUT", which are 0x6 and 0x2.
     [Theory]
-    [InlineData(null, "", 60_000, true)]
-    [InlineData(null, "0283e8" + "0483e8", 60_000, false)]
-    [InlineData(null, "0283e8" + "0483e8", 100, true)]
-    [InlineData(1000ul, "", 60_000, false)]
-    [InlineData(1000ul, "0201" + "0401", 60_000, true)]
-    public async Task Streams_of_a_live_track_have_longer_to_arrive(ulong? timeout, string properties, int drainTimeout, bool isOver)
+    [InlineData(null, "", 60_000, 50)]
+    [InlineData(null, "0283e8" + "0483e8", 60_000, 1000)]
+    [InlineData(null, "0283e8" + "0483e8", 100, 100)]
+    [InlineData(1000ul, "", 60_000, 1000)]
+    [InlineData(1000ul, "0201" + "0401", 60_000, 50)]
+    public async Task Streams_of_a_live_track_have_longer_to_arrive(ulong? timeout, string properties, int drainTimeout, int expected)
     {
         MoqtSession session = await StartAsync(
-            options: new() { ReorderingTimeout = TimeSpan.FromMilliseconds(50), DrainTimeout = TimeSpan.FromMilliseconds(drainTimeout) });
+            options: new() { ReorderingTimeout = TimeSpan.FromMilliseconds(50), DrainTimeout = TimeSpan.FromMilliseconds(drainTimeout), Time = _time });
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { SubgroupDeliveryTimeout = timeout, ObjectDeliveryTimeout = timeout }, Cancel);
         ITransportStream request = await _server.AcceptStreamAsync(Cancel);
         await SendAsync(request, $"0400{2 + (properties.Length / 2):x2}0700{properties}" + "0b0003" + "020900", endStream: true);
         Subscription subscription = await subscribing;
-        await subscription.Done;
+        await _time.WaitForTimerAsync(TimeSpan.FromMilliseconds(expected));
 
-        await Task.Delay(400, Cancel);
+        _time.Advance(TimeSpan.FromMilliseconds(expected - 1));
         await OpenAsync(Subgroup, endStream: true);
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == 1);
+        Assert.False(subscription.IsComplete);
 
-        Assert.Equal(isOver ? 0 : 1, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel));
     }
 
     // Section "Track Alias": "Objects can be sent before the Subscriber knows the Track Alias".
     [Fact]
     public async Task One_stream_giving_up_leaves_the_others_waiting()
     {
-        var subscriptions = new SubscriptionTable(TimeProvider.System);
+        var subscriptions = new SubscriptionTable(_time);
         var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []), MoqtDraft.Draft22, () => 0, new(), new(256), new());
         ValueTask<Subscription?> first = subscriptions.FindAsync(7, TimeSpan.FromSeconds(0.05));
         ValueTask<Subscription?> second = subscriptions.FindAsync(7, TimeSpan.FromSeconds(5));
 
+        _time.Advance(TimeSpan.FromSeconds(0.05));
         Assert.Null(await first);
         subscriptions.Add(subscription);
 
@@ -751,13 +768,19 @@ public class SubscriptionTests
     [InlineData("f0132b3e28" + "0000", false)] // Section "Padding Streams"
     public async Task Streams_that_nobody_wants_are_stopped(string bytes, bool isCancelled)
     {
-        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync(TimeSpan.FromSeconds(isCancelled ? 5 : 0.05));
+        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync();
         if (isCancelled)
         {
             subscription.Cancel();
         }
 
-        await AssertRefusedAsync(bytes);
+        Task refusing = AssertRefusedAsync(bytes);
+        await Wait.UntilAsync(() =>
+        {
+            _time.Advance(isCancelled ? TimeSpan.Zero : s_reorderingTimeout); // Again and again, because nothing tells when it has started to wait.
+            return refusing.IsCompleted;
+        });
+        await refusing;
         Assert.False(session.Closed.IsCompleted);
     }
 
@@ -906,9 +929,10 @@ public class SubscriptionTests
         Subscription subscription = await SubscribeAsync(timeout);
         ITransportStream first = await OpenAsync(SubgroupOf(1));
         await OpenAsync(SubgroupOf(2));
-        await Task.Delay(700, Cancel);
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == 2);
+        _time.Advance(TimeSpan.FromMilliseconds(301));
         await OpenAsync(SubgroupOf(3)); // The first two have waited for too long by now.
-        await Task.Delay(100, Cancel);
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == (timeout is null ? 3 : 1));
 
         Assert.Equal(timeout is null ? 1ul : 3ul, (await subscription.ReadSubgroupAsync(Cancel))?.Header.GroupId);
         Assert.Equal(timeout is not null, first.WritingEnded.IsCompleted); // Its stream makes room for others.
@@ -924,33 +948,47 @@ public class SubscriptionTests
         SubgroupReader group = (await subscription.ReadSubgroupAsync(Cancel))!;
         Assert.True(await group.ReadAsync());
         Task<bool> next = group.ReadAsync().AsTask();
-        await Task.Delay(700, Cancel);
+        _time.Advance(TimeSpan.FromSeconds(1));
         await OpenAsync(SubgroupOf(4)); // It isn't newer.
-        await Task.Delay(700, Cancel);
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == 1);
+        _time.Advance(TimeSpan.FromSeconds(1));
         Assert.False(next.IsCompleted);
 
         await OpenAsync(SubgroupOf(6));
-        await Task.Delay(150, Cancel);
+        await (timeout is null ? Wait.UntilAsync(() => subscription.Unread.Subgroups == 2) : _time.WaitForTimerAsync(TimeSpan.FromMilliseconds(301)));
+        _time.Advance(TimeSpan.FromMilliseconds(300));
         Assert.False(next.IsCompleted);
-        await Task.Delay(550, Cancel);
-        Assert.Equal(timeout is not null, next.IsFaulted);
+        _time.Advance(TimeSpan.FromMilliseconds(1));
+        if (timeout is not null)
+        {
+            await Assert.ThrowsAsync<QuicException>(() => next.WaitAsync(TimeSpan.FromSeconds(30), Cancel));
+        }
+
+        Assert.Equal(timeout is not null, next.IsCompleted);
     }
 
     // Streams can arrive in another order than they were opened in, for example when a packet is lost. The timeout makes the track live.
     [Theory]
-    [InlineData(null, 5000, new[] { 3, 4 })]
-    [InlineData(null, 100, new[] { 4, 3 })]
-    [InlineData(60_000, 5000, new[] { 4, 3 })]
-    public async Task Only_a_complete_track_waits_a_while_for_an_earlier_stream(int? timeout, int limit, int[] groups)
+    [InlineData(null, false, new[] { 3, 4 })]
+    [InlineData(null, true, new[] { 4, 3 })]
+    [InlineData(60_000, false, new[] { 4, 3 })]
+    public async Task Only_a_complete_track_waits_a_while_for_an_earlier_stream(int? timeout, bool isTooLate, int[] groups)
     {
-        MoqtSession session = await StartAsync(options: new() { ReorderingTimeout = TimeSpan.FromMilliseconds(limit) });
+        MoqtSession session = await StartAsync();
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { ObjectDeliveryTimeout = (ulong?)timeout }, Cancel);
         await SendAsync(await _server.AcceptStreamAsync(Cancel), SubscribeOk);
         Subscription subscription = await subscribing;
 
         ITransportStream earlier = await OpenAsync(Subgroup[..4]);
-        await OpenAsync("30" + "07" + "04" + "00");
-        await Task.Delay(500, Cancel);
+        var later = (InMemoryStream)await OpenAsync("30" + "07" + "04" + "00");
+        await Wait.UntilAsync(() => later.Unread == 0);
+        Assert.Equal(0, timeout is null ? subscription.Unread.Subgroups : 0);
+        if (isTooLate)
+        {
+            _time.Advance(s_reorderingTimeout);
+        }
+
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == (groups[0] == 4 ? 1 : 0));
         await SendAsync(earlier, Subgroup[4..]);
 
         Assert.Equal(groups, await subscription.ReadSubgroupsAsync(Cancel).Take(2).Select(group => (int)group.Header.GroupId).ToArrayAsync(Cancel));
@@ -959,14 +997,16 @@ public class SubscriptionTests
     [Fact]
     public async Task A_stream_that_stops_in_its_header_holds_up_a_track_only_once()
     {
-        (MoqtSession _, Subscription subscription, _) = await SubscribeAsync(limit: TimeSpan.FromSeconds(1));
+        (MoqtSession _, Subscription subscription, _) = await SubscribeAsync();
         await OpenAsync(Subgroup[..4]);
-        await Task.Delay(1200, Cancel);
-
         await OpenAsync(Subgroup);
+        Assert.Equal(0, subscription.Unread.Subgroups);
+        await _time.WaitForTimerAsync(s_reorderingTimeout); // Of the first of them, because they're accepted one after another.
+
+        _time.Advance(s_reorderingTimeout);
         await OpenAsync(Subgroup);
 
-        Assert.Equal(2, await subscription.ReadSubgroupsAsync(Cancel).Take(2).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromMilliseconds(500), Cancel));
+        Assert.Equal(2, await subscription.ReadSubgroupsAsync(Cancel).Take(2).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel));
     }
 
     private static string SubgroupOf(int group) => $"3007{group:x2}0001aa";
@@ -1007,16 +1047,16 @@ public class SubscriptionTests
 
     private async Task<MoqtSession> StartAsync(bool isServer = false, MoqtOptions? options = null)
     {
+        await OpenAsync(Setup); // First, so that the session doesn't wait for it, which would start a timer.
+        options ??= new() { AcceptsOffers = true, DrainTimeout = s_drainTimeout, Time = _time };
         Task<MoqtSession> starting = MoqtSession.StartAsync(_client, isServer, new(), Cancel, options);
         await _server.AcceptStreamAsync(Cancel);
-        await SendAsync(await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel), Setup);
         return await starting;
     }
 
-    private async Task<(MoqtSession Session, Subscription Subscription, ITransportStream Request)> SubscribeAsync(
-        TimeSpan? limit = null)
+    private async Task<(MoqtSession Session, Subscription Subscription, ITransportStream Request)> SubscribeAsync()
     {
-        MoqtSession session = await StartAsync(options: limit is { } time ? new() { ReorderingTimeout = time } : null);
+        MoqtSession session = await StartAsync();
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
         await SendAsync(request, SubscribeOk);
