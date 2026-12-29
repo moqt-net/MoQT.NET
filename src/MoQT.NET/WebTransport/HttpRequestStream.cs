@@ -25,9 +25,9 @@ internal sealed class HttpRequestStream
             ? HttpHeaders.Read(await _frames.ReadBytesAsync(length, maxLength).ConfigureAwait(false))
             : null;
 
-    /// <summary>Waits until the other side ends the session, and returns its code and reason.</summary>
+    /// <summary>Waits until the other side ends the session, and returns its code and reason, or null if it gives none.</summary>
     /// <remarks>The WebTransport drafts, section "Session Termination". RFC 9297, section 3.2: other capsules are skipped.</remarks>
-    public async Task<(uint Code, string Reason)> ReadCloseAsync()
+    public async Task<(uint Code, string Reason)?> ReadCloseAsync()
     {
         while (await _capsules.ReadStartAsync().ConfigureAwait(false) is var (type, length))
         {
@@ -46,7 +46,7 @@ internal sealed class HttpRequestStream
             return (BinaryPrimitives.ReadUInt32BigEndian(body), Encoding.UTF8.GetString(body.AsSpan(sizeof(uint))));
         }
 
-        return (0, "");
+        return null;
     }
 
     /// <summary>Capsules can be split over any number of frames.</summary>
