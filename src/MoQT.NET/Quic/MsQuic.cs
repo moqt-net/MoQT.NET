@@ -73,6 +73,9 @@ internal static unsafe class MsQuic
     /// <summary>What an event returns to refuse something. MsQuic only looks at whether it's a failure.</summary>
     public static int Refused => OperatingSystem.IsWindows() ? -1 : 1;
 
+    /// <summary>QUIC_STATUS_PENDING: the bytes of a receive event don't count as taken yet.</summary>
+    public static int Pending => OperatingSystem.IsWindows() ? 0x703E5 : -2;
+
     // Windows uses HRESULTs, where a failure is negative. Elsewhere it's an errno, where a failure is positive.
     public static bool Failed(int status) => OperatingSystem.IsWindows() ? status < 0 : status > 0;
 
@@ -123,8 +126,8 @@ internal static unsafe class MsQuic
         public readonly delegate* unmanaged<nint, uint, int> StreamStart;
         public readonly delegate* unmanaged<nint, uint, ulong, int> StreamShutdown;
         public readonly delegate* unmanaged<nint, Buffer*, uint, uint, nint, int> StreamSend;
-        private readonly nint _streamReceiveComplete;
-        public readonly delegate* unmanaged<nint, byte, int> StreamReceiveSetEnabled;
+        public readonly delegate* unmanaged<nint, ulong, void> StreamReceiveComplete;
+        private readonly nint _streamReceiveSetEnabled;
         public readonly delegate* unmanaged<nint, Buffer*, uint, uint, void*, int> DatagramSend;
     }
 
@@ -244,6 +247,7 @@ internal static unsafe class MsQuic
         public const int ShutdownComplete = 7;
         public const int PeerAccepted = 9;
         public const byte PeerAcceptedFlag = 0x1;
+        public const byte ClosedByApplicationFlag = 0x2; // On either side.
         public const byte ClosedByPeerFlags = 0x6; // Closed by the application and remotely.
 
         [FieldOffset(0)]
@@ -275,6 +279,9 @@ internal static unsafe class MsQuic
         public Buffer* Buffers;
         public uint BufferCount;
         public uint Flags;
+
+        /// <summary>QUIC_RECEIVE_FLAG_FIN: nothing comes after these bytes.</summary>
+        public readonly bool IsLast => (Flags & 0x2) != 0;
     }
 
     /// <summary>QUIC_SETTINGS, with the settings that are in use.</summary>
@@ -283,7 +290,9 @@ internal static unsafe class MsQuic
     {
         public const ulong PeerStreamCountsSet = 0xC0000;
         public const ulong DatagramReceiveSet = 0x8000000;
+        public const ulong StreamMultiReceiveSet = 0x40000000000;
         public const byte DatagramReceiveFlag = 0x8;
+        public const ulong StreamMultiReceiveFlag = 0x20;
 
         [FieldOffset(0)]
         public ulong IsSet;
@@ -296,5 +305,8 @@ internal static unsafe class MsQuic
 
         [FieldOffset(106)]
         public byte Flags;
+
+        [FieldOffset(120)]
+        public ulong MoreFlags;
     }
 }

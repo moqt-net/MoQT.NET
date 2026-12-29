@@ -4,9 +4,16 @@ using System.Runtime.InteropServices;
 namespace MoQT.NET.Quic;
 
 /// <summary>A QUIC stream. It lasts until both directions are over or its connection ends. One read and one write can run at a time.</summary>
+/// <remarks>
+/// MsQuic owns the memory of what arrives and lends it for the length of a receive event, so whatever nobody waits for is copied right then.
+/// That way it can still be read if the other side closes the connection, which it may do as soon as everything has arrived.
+/// To hold the other side back, MsQuic is only told that bytes were taken when few enough wait here.
+/// </remarks>
 internal sealed class QuicStream : ITransportStream
 {
     public const ushort DefaultPriority = 0x7FFF;
+
+    private const int MaxTakenAhead = 65_536; // Without taking any ahead, MsQuic wouldn't tell that the stream has ended.
 
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _writingEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -16,6 +23,9 @@ internal sealed class QuicStream : ITransportStream
     private readonly QuicOperation _write = new();
     private readonly MsQuic.Buffer[] _sending = GC.AllocateArray<MsQuic.Buffer>(1, pinned: true); // MsQuic uses it until the write is over.
     private MemoryHandle _pinned;
+    private readonly UnreadBytes _unread = new();
+    private bool _isHeldBack;
+    private ulong _untaken; // Bytes that are copied, though MsQuic doesn't know yet that they were taken.
     private Memory<byte> _reading;
     private bool _readToEnd;
     private QuicException? _readError;
@@ -81,19 +91,16 @@ internal sealed class QuicStream : ITransportStream
         ArgumentOutOfRangeException.ThrowIfZero(buffer.Length);
         lock (_lock)
         {
-            if (_readToEnd)
+            if (_unread.Length > 0 || _readToEnd)
             {
-                return ValueTask.FromResult(0);
+                int count = _unread.Take(buffer.Span);
+                TellTaken();
+                return ValueTask.FromResult(count);
             }
 
             ThrowIfEnded(_readError);
             short token = _read.Start();
             _reading = buffer;
-            if (MsQuic.Failed(MsQuic.Api->StreamReceiveSetEnabled(_handle, 1)))
-            {
-                _read.Fail(Ended());
-            }
-
             return new(_read, token);
         }
     }
@@ -135,8 +142,7 @@ internal sealed class QuicStream : ITransportStream
                     self._started.TrySetResult();
                     break;
                 case MsQuic.StreamEvent.Receive:
-                    self.OnReceive(&e->Received);
-                    break;
+                    return self.OnReceive(&e->Received);
                 case MsQuic.StreamEvent.SendComplete:
                     self.FinishWrite(canceled: e->SendCanceled != 0);
                     break;
@@ -151,7 +157,7 @@ internal sealed class QuicStream : ITransportStream
                     self.EndWriting(new QuicException($"The other side stopped reading with code 0x{e->PeerErrorCode:x}.", e->PeerErrorCode));
                     break;
                 case MsQuic.StreamEvent.ShutdownComplete:
-                    self.OnShutdownComplete((e->ShutdownFlags & MsQuic.StreamEvent.ClosedByPeerFlags) == MsQuic.StreamEvent.ClosedByPeerFlags ? e->ConnectionErrorCode : null);
+                    self.OnShutdownComplete(e);
                     break;
             }
         }
@@ -161,23 +167,72 @@ internal sealed class QuicStream : ITransportStream
 
     private static QuicException Ended(ulong? connectionErrorCode = null) => new("The stream has ended.", connectionErrorCode);
 
-    /// <summary>Hands over as much as the reader has room for. Taking less than there is stops these events until the next read.</summary>
-    private unsafe void OnReceive(MsQuic.ReceiveData* received)
+    /// <summary>Fills the buffer of a waiting read and copies the rest.</summary>
+    /// <returns>Whether MsQuic can take the bytes as read, or has to wait for <see cref="TellTaken"/>.</returns>
+    private unsafe int OnReceive(MsQuic.ReceiveData* received)
     {
-        int copied = 0;
-        for (uint i = 0; _read.IsPending && i < received->BufferCount && copied < _reading.Length; i++)
+        if (_readError is not null)
         {
-            var bytes = new ReadOnlySpan<byte>(received->Buffers[i].Data, (int)received->Buffers[i].Length);
-            bytes = bytes[..Math.Min(bytes.Length, _reading.Length - copied)];
-            bytes.CopyTo(_reading.Span[copied..]);
-            copied += bytes.Length;
+            return 0; // It isn't wanted any more.
         }
 
-        received->TotalLength = (ulong)copied;
-        if (copied > 0)
+        int read = 0;
+        for (uint i = 0; i < received->BufferCount; i++)
         {
-            _read.Finish(copied);
+            var bytes = new ReadOnlySpan<byte>(received->Buffers[i].Data, (int)received->Buffers[i].Length);
+            if (_read.IsPending)
+            {
+                ReadOnlySpan<byte> part = bytes[..Math.Min(bytes.Length, _reading.Length - read)];
+                part.CopyTo(_reading.Span[read..]);
+                read += part.Length;
+                bytes = bytes[part.Length..];
+            }
+
+            _unread.Add(bytes);
         }
+
+        _readToEnd = received->IsLast;
+        if (read > 0 || _readToEnd)
+        {
+            _read.Finish(read);
+        }
+
+        _isHeldBack = HasTooMuch();
+        _untaken += _isHeldBack ? received->TotalLength : 0;
+        return _isHeldBack ? MsQuic.Pending : 0;
+    }
+
+    /// <summary>
+    /// Whether the other side has to wait before it can send more. A stream that has ended stays open until all of it is read,
+    /// because the other side could open any number of short ones otherwise.
+    /// </summary>
+    private bool HasTooMuch() => _unread.Length > (_readToEnd ? 0 : MaxTakenAhead);
+
+    /// <summary>Lets the other side go on once enough has been read.</summary>
+    private unsafe void TellTaken()
+    {
+        if (!_isHeldBack || HasTooMuch() || _handle == 0)
+        {
+            return;
+        }
+
+        _isHeldBack = false;
+        if (_readToEnd)
+        {
+            // StreamReceiveComplete can miss an end that came without any bytes, if MsQuic is still busy with that event.
+            MsQuic.Api->StreamShutdown(_handle, MsQuic.AbortReceiving, 0);
+        }
+        else
+        {
+            MsQuic.Api->StreamReceiveComplete(_handle, _untaken);
+            _untaken = 0;
+        }
+    }
+
+    private void DropUnread()
+    {
+        _readToEnd &= _unread.Length == 0;
+        _unread.Clear();
     }
 
     private void FinishWrite(bool canceled)
@@ -199,21 +254,30 @@ internal sealed class QuicStream : ITransportStream
     /// The last event, after which the handle can go. The lock keeps other calls off it.
     /// It's QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE, and a one-way stream that this side ended only gets it once the other side has acknowledged everything.
     /// </summary>
-    private unsafe void OnShutdownComplete(ulong? connectionErrorCode)
+    private unsafe void OnShutdownComplete(MsQuic.StreamEvent* e)
     {
+        bool isClosedByPeer = (e->ShutdownFlags & MsQuic.StreamEvent.ClosedByPeerFlags) == MsQuic.StreamEvent.ClosedByPeerFlags;
+        bool isClosedHere = !isClosedByPeer && (e->ShutdownFlags & MsQuic.StreamEvent.ClosedByApplicationFlag) != 0;
+        if (isClosedHere)
+        {
+            DropUnread();
+        }
+
         MsQuic.Api->StreamClose(_handle);
         _handle = 0;
         _self.Free();
-        QuicException ended = Ended(connectionErrorCode);
+        QuicException ended = Ended(isClosedByPeer ? e->ConnectionErrorCode : null);
         _started.TrySetException(ended);
         _ = _started.Task.Exception; // Seen, even if nobody is waiting for the stream to start.
-        EndReading(ended);
+        _readError ??= ended; // What has arrived can still be read.
+        _read.Fail(_readError);
         EndWriting(ended);
         _write.Fail(_writeError!);
     }
 
     private void EndReading(QuicException reason)
     {
+        DropUnread();
         _readError ??= reason;
         _read.Fail(_readError);
     }

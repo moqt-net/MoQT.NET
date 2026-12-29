@@ -21,10 +21,11 @@ internal sealed unsafe class QuicConfiguration : IDisposable
         nint handle;
         MsQuic.Settings settings = new()
         {
-            IsSet = MsQuic.Settings.PeerStreamCountsSet | MsQuic.Settings.DatagramReceiveSet,
+            IsSet = MsQuic.Settings.PeerStreamCountsSet | MsQuic.Settings.DatagramReceiveSet | MsQuic.Settings.StreamMultiReceiveSet,
             PeerBidirectionalStreams = MaxPeerStreams,
             PeerUnidirectionalStreams = MaxPeerStreams,
             Flags = MsQuic.Settings.DatagramReceiveFlag,
+            MoreFlags = MsQuic.Settings.StreamMultiReceiveFlag, // Hands over bytes while others count as untaken. MsQuic can only do it since version 2.4.
         };
         fixed (MsQuic.Buffer* alpns = ToAlpns(drafts))
         {

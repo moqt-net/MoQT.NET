@@ -234,6 +234,128 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
         Assert.Equal(0x3ul, (await Assert.ThrowsAsync<QuicException>(async () => await stream.WriteAsync(new byte[1], endStream: false))).ErrorCode);
     }
 
+    // RFC 9000, section 10.2: closing a connection ends all its streams at once, and nothing says whether an application has read everything.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task What_has_arrived_can_be_read_after_the_other_side_closed(bool isWhole)
+    {
+        byte[] sent = RandomNumberGenerator.GetBytes(80_000); // More than a stream takes ahead.
+        QuicStream sender = await _client.OpenStreamAsync(bidirectional: false, Cancel);
+        await sender.WriteAsync(sent.AsMemory(..20_000), endStream: false);
+        QuicStream receiver = await _server.AcceptStreamAsync(Cancel);
+        byte[] received = new byte[100_000];
+        int count = await receiver.ReadAsync(received.AsMemory(0, 100)); // The first bytes are read, and the rest waits.
+        await sender.WriteAsync(sent.AsMemory(20_000..), endStream: isWhole);
+        await Task.Delay(500, Cancel);
+        await _client.CloseAsync(errorCode: 0x3);
+        await _server.Closed.WaitAsync(Cancel);
+
+        for (int read = 1; read > 0 && count < sent.Length; count += read)
+        {
+            read = await receiver.ReadAsync(received.AsMemory(count, 7000));
+        }
+
+        Assert.Equal(sent, received[..count]);
+        if (isWhole)
+        {
+            Assert.Equal(0, await receiver.ReadAsync(received));
+        }
+        else
+        {
+            Assert.Equal(0x3ul, (await Assert.ThrowsAsync<QuicException>(async () => await receiver.ReadAsync(received))).ErrorCode);
+        }
+    }
+
+    [Theory]
+    [InlineData("the other side resets the stream")]
+    [InlineData("this side stops reading")]
+    [InlineData("this side closes the connection")]
+    [InlineData("this side stops reading after the other has closed the connection")]
+    public async Task What_has_arrived_is_dropped_if(string something)
+    {
+        QuicStream sender = await _client.OpenStreamAsync(bidirectional: false, Cancel);
+        await sender.WriteAsync(new byte[20_000], endStream: false);
+        QuicStream receiver = await _server.AcceptStreamAsync(Cancel);
+        Assert.Equal(1, await receiver.ReadAsync(new byte[1]));
+        await Task.Delay(200, Cancel);
+
+        switch (something)
+        {
+            case "the other side resets the stream":
+                sender.Reset(0x1);
+                await Task.Delay(200, Cancel);
+                break;
+            case "this side stops reading":
+                receiver.StopReading(0x1);
+                break;
+            case "this side closes the connection":
+                await _server.CloseAsync(errorCode: 0);
+                break;
+            default:
+                await _client.CloseAsync(errorCode: 0);
+                await _server.Closed.WaitAsync(Cancel);
+                receiver.StopReading(0x1);
+                break;
+        }
+
+        await Assert.ThrowsAsync<QuicException>(async () => await receiver.ReadAsync(new byte[1]));
+    }
+
+    // RFC 9000, section 4.6: a stream makes room for another one when it's over.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_short_stream_only_makes_room_for_another_one_once_it_has_been_read(bool endsWithBytes)
+    {
+        for (int i = 0; i < QuicConfiguration.MaxPeerStreams; i++)
+        {
+            QuicStream sender = await _client.OpenStreamAsync(bidirectional: false, Cancel);
+            await sender.WriteAsync(new byte[1], endStream: endsWithBytes);
+            if (!endsWithBytes)
+            {
+                await sender.WriteAsync(ReadOnlyMemory<byte>.Empty, endStream: true);
+            }
+        }
+
+        await Task.Delay(200, Cancel);
+        Task<QuicStream> another = _client.OpenStreamAsync(bidirectional: false, Cancel);
+        await Task.Delay(200, Cancel);
+        Assert.False(another.IsCompleted);
+
+        Assert.Equal([0], await ReadToEndAsync(await _server.AcceptStreamAsync(Cancel), bufferSize: 10));
+        await another.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+    }
+
+    [Fact]
+    public async Task Accepting_reading_and_stopping_are_safe_while_the_connection_closes()
+    {
+        byte[] sent = RandomNumberGenerator.GetBytes(30_000);
+        for (int i = 0; i < 100; i++)
+        {
+            await (await _client.OpenStreamAsync(bidirectional: false, Cancel)).WriteAsync(sent, endStream: true);
+        }
+
+        await Task.Delay(500, Cancel);
+        Task[] reading = [.. Enumerable.Range(0, 100).Select(i => Task.Run(
+            async () =>
+            {
+                QuicStream receiver = await _server.AcceptStreamAsync(Cancel);
+                if (i % 3 == 0)
+                {
+                    await Task.Delay(i % 10, Cancel);
+                    receiver.StopReading(0x1);
+                    return;
+                }
+
+                Assert.Equal(sent, await ReadToEndAsync(receiver, bufferSize: 100 + i));
+            },
+            Cancel))];
+        await _client.CloseAsync(errorCode: 0);
+
+        await Task.WhenAll(reading).WaitAsync(TimeSpan.FromSeconds(10), Cancel);
+    }
+
     /// <summary>Opens a stream and sends a byte on it, so that the other side has it too.</summary>
     private static async Task<(QuicStream Sender, QuicStream Receiver)> OpenAsync(
         QuicConnection from, QuicConnection to, ushort priority = QuicStream.DefaultPriority)
