@@ -35,6 +35,55 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
         File.Delete(_trustedFile);
     }
 
+    // MsQuic can forget to hand over what arrives just while it's told that earlier bytes were taken. This brings that about by making it wait in between.
+    // Nothing tells when it has bytes that it can't hand over yet, so there are short waits for that. If one is too short, this checks less, but never fails for it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Bytes_that_arrive_while_others_are_taken_are_handed_over(bool ends)
+    {
+        const int Large = 100_000; // So much that the other side has to wait until some is taken.
+        QuicStream[] senders = new QuicStream[3], receivers = new QuicStream[3];
+        for (int i = 0; i < 3; i++)
+        {
+            senders[i] = await _client.OpenStreamAsync(bidirectional: false, Cancel);
+            await senders[i].WriteAsync(new byte[1], endStream: false);
+            receivers[i] = await _server.AcceptStreamAsync(Cancel);
+            Assert.Equal(1, await receivers[i].ReadAsync(new byte[1]));
+        }
+
+        Task<int> reading;
+        using (var second = new BlockingMemory())
+        {
+            _ = receivers[1].ReadAsync(second.Memory).AsTask();
+            using (var first = new BlockingMemory())
+            {
+                _ = receivers[0].ReadAsync(first.Memory).AsTask();
+                await SendAsync(2, Large);
+                await SendAsync(0, 1);
+                await first.IsReached.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+                await SendAsync(1, 1);
+                await SendAsync(2, 1);
+            }
+
+            await second.IsReached.WaitAsync(TimeSpan.FromSeconds(5), Cancel); // Before MsQuic hands over the byte on the last stream.
+            await SendAsync(2, 1, ends);
+            reading = receivers[2].ReadAsync(new byte[2 * Large]).AsTask();
+        }
+
+        int read = 0;
+        while ((read += await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel)) < Large + 2)
+        {
+            reading = receivers[2].ReadAsync(new byte[2 * Large]).AsTask();
+        }
+
+        async Task SendAsync(int stream, int length, bool end = false)
+        {
+            _ = senders[stream].WriteAsync(new byte[length], end).AsTask(); // It can't complete yet if MsQuic uses one thread for both sides.
+            await Task.Delay(50, Cancel);
+        }
+    }
+
     [Fact]
     public async Task Either_side_can_open_streams()
     {
@@ -401,5 +450,31 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
         protected override void Dispose(bool disposing)
         {
         }
+    }
+
+    /// <summary>Room for one byte. Whoever writes it has to wait until this is disposed of.</summary>
+    private sealed class BlockingMemory : MemoryManager<byte>
+    {
+        private readonly TaskCompletionSource _isReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _release = new();
+
+        public Task IsReached => _isReached.Task;
+
+        public override Memory<byte> Memory => CreateMemory(1);
+
+        public override Span<byte> GetSpan()
+        {
+            _isReached.TrySetResult();
+            _release.Wait();
+            return new byte[1];
+        }
+
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+
+        public override void Unpin()
+        {
+        }
+
+        protected override void Dispose(bool disposing) => _release.Set();
     }
 }

@@ -190,7 +190,7 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
             case MsQuic.ConnectionEvent.CertificateReceived:
                 return self.Trusts(MsQuic.Buffer.ToSpan(e->Certificate), MsQuic.Buffer.ToSpan(e->OtherCertificates)) ? 0 : MsQuic.Refused;
             case MsQuic.ConnectionEvent.PeerStreamStarted:
-                self._streams.Writer.TryWrite(QuicStream.Accept(e->PeerStream, bidirectional: (e->PeerStreamFlags & MsQuic.UnidirectionalStream) == 0));
+                self._streams.Writer.TryWrite(QuicStream.Accept(handle, e->PeerStream, bidirectional: (e->PeerStreamFlags & MsQuic.UnidirectionalStream) == 0));
                 break;
             case MsQuic.ConnectionEvent.DatagramStateChanged:
                 self.MaxDatagramSize = e->MaxDatagramSize;

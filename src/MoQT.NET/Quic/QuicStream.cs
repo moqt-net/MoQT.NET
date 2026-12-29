@@ -8,6 +8,11 @@ namespace MoQT.NET.Quic;
 /// MsQuic owns the memory of what arrives and lends it for the length of a receive event, so whatever nobody waits for is copied right then.
 /// That way it can still be read if the other side closes the connection, which it may do as soon as everything has arrived.
 /// To hold the other side back, MsQuic is only told that bytes were taken when few enough wait here.
+/// <para>
+/// MsQuic has to have noted that before it's told again, and before it's told that an event was taken at once. Otherwise, it can forget to hand over
+/// what arrives meanwhile: an event that comes first already counts what it was told, and when it gets to the call itself, it finds nothing pending
+/// and clears ReceiveDataPending. Versions 2.4.8 to 2.6.5 do this. MsQuic's pull request 6180 is about it.
+/// </para>
 /// </remarks>
 internal sealed class QuicStream : ITransportStream
 {
@@ -26,16 +31,18 @@ internal sealed class QuicStream : ITransportStream
     private readonly UnreadBytes _unread = new();
     private bool _isHeldBack;
     private ulong _untaken; // Bytes that are copied, though MsQuic doesn't know yet that they were taken.
+    private nint _marker; // Not 0 while MsQuic may not have noted yet what it was told.
     private Memory<byte> _reading;
     private bool _readToEnd;
     private QuicException? _readError;
     private QuicException? _writeError;
     private readonly ushort _priority;
+    private readonly nint _connection; // Valid for as long as the stream's own handle is.
     private nint _handle;
 
     private unsafe QuicStream(nint connection, nint accepted, bool bidirectional, ushort priority)
     {
-        _priority = priority;
+        (_connection, _priority) = (connection, priority);
         IsBidirectional = bidirectional;
         _self = GCHandle.Alloc(this);
         delegate* unmanaged<nint, nint, MsQuic.StreamEvent*, int> handler = &OnEvent;
@@ -74,7 +81,7 @@ internal sealed class QuicStream : ITransportStream
 
     public static QuicStream Open(nint connection, bool bidirectional, ushort priority) => new(connection, accepted: 0, bidirectional, priority);
 
-    public static QuicStream Accept(nint handle, bool bidirectional) => new(connection: 0, handle, bidirectional, DefaultPriority);
+    public static QuicStream Accept(nint connection, nint handle, bool bidirectional) => new(connection, handle, bidirectional, DefaultPriority);
 
     /// <summary>Ends both directions at once. Its last event follows, whatever state the stream is in.</summary>
     public void Abort() => Shutdown(MsQuic.AbortNow, errorCode: 0);
@@ -197,9 +204,20 @@ internal sealed class QuicStream : ITransportStream
             _read.Finish(read);
         }
 
-        _isHeldBack = HasTooMuch();
-        _untaken += _isHeldBack ? received->TotalLength : 0;
-        return _isHeldBack ? MsQuic.Pending : 0;
+        _isHeldBack = HasTooMuch() || (_marker != 0 && !_readToEnd);
+        if (_isHeldBack)
+        {
+            _untaken += received->TotalLength;
+            return MsQuic.Pending;
+        }
+
+        if (_untaken > 0) // At the end of the stream.
+        {
+            MsQuic.Api->StreamReceiveComplete(_handle, _untaken);
+            _untaken = 0;
+        }
+
+        return 0;
     }
 
     /// <summary>
@@ -211,7 +229,7 @@ internal sealed class QuicStream : ITransportStream
     /// <summary>Lets the other side go on once enough has been read.</summary>
     private unsafe void TellTaken()
     {
-        if (!_isHeldBack || HasTooMuch() || _handle == 0)
+        if (!_isHeldBack || HasTooMuch() || (_marker != 0 && !_readToEnd) || _handle == 0)
         {
             return;
         }
@@ -226,6 +244,37 @@ internal sealed class QuicStream : ITransportStream
         {
             MsQuic.Api->StreamReceiveComplete(_handle, _untaken);
             _untaken = 0;
+            nint marker; // A stream that's never started, so nothing is sent for it. MsQuic does this in order, so it has noted the call when this stream's last event comes.
+            if (!MsQuic.Failed(MsQuic.Api->StreamOpen(_connection, MsQuic.UnidirectionalStream, &OnNoted, GCHandle.ToIntPtr(_self), &marker)))
+            {
+                _marker = marker;
+                MsQuic.Api->StreamShutdown(marker, MsQuic.AbortNow, 0);
+            }
+        }
+    }
+
+    [UnmanagedCallersOnly]
+    private static unsafe int OnNoted(nint marker, nint context, MsQuic.StreamEvent* e)
+    {
+        if (e->Type == MsQuic.StreamEvent.ShutdownComplete)
+        {
+            var self = (QuicStream)GCHandle.FromIntPtr(context).Target!;
+            lock (self._lock)
+            {
+                self.CloseMarker();
+                self.TellTaken();
+            }
+        }
+
+        return 0;
+    }
+
+    private unsafe void CloseMarker()
+    {
+        if (_marker != 0)
+        {
+            MsQuic.Api->StreamClose(_marker);
+            _marker = 0;
         }
     }
 
@@ -263,6 +312,7 @@ internal sealed class QuicStream : ITransportStream
             DropUnread();
         }
 
+        CloseMarker();
         MsQuic.Api->StreamClose(_handle);
         _handle = 0;
         _self.Free();
