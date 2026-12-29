@@ -50,12 +50,14 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
                 if (waited >= timeout)
                 {
                     _giveUp.Cancel();
-                    _giveUp.Token.ThrowIfCancellationRequested();
                 }
-
-                _giveUp.CancelAfter(timeout - waited);
+                else
+                {
+                    _giveUp.CancelAfter(timeout - waited);
+                }
             }
 
+            _giveUp.Token.ThrowIfCancellationRequested(); // Before it opens a stream for nothing.
             if (_hasGap)
             {
                 Cut();
