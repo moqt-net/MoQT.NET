@@ -9,6 +9,8 @@ Thanks for your interest. The library is at an early stage, so please open an is
 3. Run `dotnet build`, `dotnet format` and `dotnet test`. Warnings count as errors.
 4. Open a pull request that says what changes and why. Keep it to one idea, and under about 300 changed lines.
 
+A test waits for an event, not for a time, because any time is too short on some machine. For our own limits there's `TestClock`, which a test moves by itself. `repeat.yml` runs all tests many times each night, to find those that only fail now and then.
+
 Before you add code, check whether existing code can be reshaped to do the job.
 
 Give each type a file of its own, unless it's nested in another type.
