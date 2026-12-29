@@ -650,7 +650,7 @@ public class PublicationTests
         if (streams == "01")
         {
             ITransportStream fill = await _client.AcceptStreamAsync(Cancel);
-            Assert.Equal(0x0ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(fill, count: 1))).ErrorCode);
+            Assert.Equal(0x0ul, (await Assert.ThrowsAsync<QuicException>(() => ReadToEndAsync(fill))).ErrorCode);
             Assert.Equal([0x05, 0x00], _server.LastOpened!.LastWrite); // Section "Fetch Header", with the ID of the request that asked for it.
         }
 
@@ -736,7 +736,7 @@ public class PublicationTests
 
         Assert.Equal("070004" + "01" + "09" + "0402", await ReadAsync(request, count: 7));
         ITransportStream fill = await _client.AcceptStreamAsync(Cancel);
-        await Assert.ThrowsAsync<QuicException>(() => ReadAsync(fill, count: 1));
+        await Assert.ThrowsAsync<QuicException>(() => ReadToEndAsync(fill));
         Assert.Equal([0x05, 0x02], _server.LastOpened!.LastWrite);
         Assert.False(publication.Over.IsCancellationRequested);
     }
@@ -897,6 +897,14 @@ public class PublicationTests
     {
         byte[] bytes = new byte[count];
         return Convert.ToHexStringLower(bytes.AsSpan(0, await stream.ReadAsync(bytes)));
+    }
+
+    private static async Task ReadToEndAsync(ITransportStream stream)
+    {
+        while (await stream.ReadAsync(new byte[10]) > 0)
+        {
+            // What was written before a reset can still arrive.
+        }
     }
 
     private async Task<(Publication Publication, Subscription Subscription)> SubscribeAsync(MessageParameters parameters)
