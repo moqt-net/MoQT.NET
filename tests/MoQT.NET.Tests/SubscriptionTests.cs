@@ -134,10 +134,8 @@ public class SubscriptionTests
 
         Assert.Equal("050005" + "2000" + "026e6f", await ReadHexAsync(request));
         Assert.Equal(0, await ReadAsync(request));
-        foreach (ITransportStream stream in new[] { early, await OpenAsync(Subgroup) })
-        {
-            await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(stream).WaitAsync(TimeSpan.FromSeconds(4), Cancel));
-        }
+        await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(early).WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        await AssertRefusedAsync(Subgroup);
 
         await OfferAsync("03" + "010161" + "0163" + "07" + "00"); // Now another track can have the alias.
         Assert.Equal(new(["a"], "c"), (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).Message.Track);
@@ -237,7 +235,7 @@ public class SubscriptionTests
         PublishRequest offer = await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);
         if (isAnswered)
         {
-            await SendAsync(asked, SubscribeOk); // Which it shouldn't have been by now.
+            await Record.ExceptionAsync(() => SendAsync(asked, SubscribeOk)); // Which it shouldn't have been by now, so it can be refused at once.
             await Assert.ThrowsAsync<MoqtException>(() => subscribing);
         }
 
@@ -337,18 +335,22 @@ public class SubscriptionTests
     [InlineData("30" + "08" + "03" + "00" + "01aa")] // For an answer that names their alias.
     public async Task Only_so_many_streams_can_wait(string subgroup)
     {
-        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync();
-        ITransportStream first = await OpenAsync(subgroup);
-        for (int i = 1; i < 1000; i++)
+        (MoqtSession session, Subscription subscription, _) = await SubscribeAsync(TimeSpan.FromMinutes(1));
+        ITransportStream[] streams = await Task.WhenAll(Enumerable.Range(0, 1001).Select(_ => _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel)));
+        foreach (ITransportStream stream in streams)
         {
-            await OpenAsync(subgroup);
+            await Record.ExceptionAsync(() => SendAsync(stream, subgroup)); // One too many can be refused while this is still being written.
         }
 
-        await Task.Delay(200, Cancel); // Streams can overtake each other.
-        ITransportStream last = await OpenAsync(subgroup);
+        await Task.WhenAny(streams.Select(s => s.WritingEnded)).WaitAsync(TimeSpan.FromSeconds(4), Cancel);
 
-        await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(last).WaitAsync(TimeSpan.FromSeconds(3), Cancel));
-        await SendAsync(first, "00" + "01bb");
+        int refused = 0; // Any of them, because they can overtake each other.
+        foreach (ITransportStream stream in streams)
+        {
+            refused += await Record.ExceptionAsync(() => SendAsync(stream, "00" + "01bb")) is null ? 0 : 1;
+        }
+
+        Assert.InRange(refused, 1, 2); // The control stream can count too.
         Assert.False(session.Closed.IsCompleted);
         Assert.False(subscription.Done.IsCompleted);
     }
@@ -729,9 +731,7 @@ public class SubscriptionTests
             subscription.Cancel();
         }
 
-        ITransportStream stream = await OpenAsync(bytes);
-
-        await Assert.ThrowsAsync<QuicException>(() => WriteForeverAsync(stream).WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        await AssertRefusedAsync(bytes);
         Assert.False(session.Closed.IsCompleted);
     }
 
@@ -898,6 +898,10 @@ public class SubscriptionTests
         await SendAsync(stream, bytes, endStream);
         return stream;
     }
+
+    /// <summary>The other side can refuse a stream while its first bytes are still being written, or at any later write.</summary>
+    private async Task AssertRefusedAsync(string bytes) =>
+        await Assert.ThrowsAsync<QuicException>(async () => await WriteForeverAsync(await OpenAsync(bytes)).WaitAsync(TimeSpan.FromSeconds(4), Cancel));
 
     private async Task<ITransportStream> AcceptRequestAsync(string expected)
     {
