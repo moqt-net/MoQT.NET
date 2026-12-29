@@ -2,6 +2,8 @@ using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 using MoQT.NET.AspNetCore;
 
 namespace MoQT.NET.Tests.Quic;
@@ -143,6 +145,66 @@ public sealed class MoqtServerTests : IAsyncDisposable
         await _app.DisposeAsync();
 
         await new MoqtListener(_listener!.Port, _certificate).DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(null, "", false)]
+    [InlineData(null, TestPage.Origin, true)]
+    [InlineData(null, "https://*.com", true)]
+    [InlineData(null, "*", true)]
+    [InlineData(null, "https://example.org", false)]
+    [InlineData("", TestPage.Origin, false)]
+    [InlineData(TestPage.Origin, "https://example.org", true)]
+    public async Task The_default_cors_policy_counts_if_no_websites_are_set(string? list, string policy, bool expected)
+    {
+        _builder.Services.AddMoqtServer<TestHandler>(_ => _listener = new(
+            port: 0, _certificate, new() { AllowedOrigins = list?.Split('|', StringSplitOptions.RemoveEmptyEntries) }));
+        _builder.Services.AddCors(cors => cors.AddPolicy("other", other => other.AllowAnyOrigin()));
+        if (policy.Length > 0)
+        {
+            _builder.Services.AddCors(cors => cors.AddDefaultPolicy(origins => origins.WithOrigins(policy).SetIsOriginAllowedToAllowWildcardSubdomains()));
+        }
+
+        await StartAsync(AcceptAsync);
+
+        Assert.Equal(expected, _listener!.Allows(TestPage.Origin));
+    }
+
+    [Fact]
+    public async Task Without_cors_no_page_can_connect_unless_the_application_decides_itself()
+    {
+        await StartAsync(AcceptAsync);
+        Assert.False(_listener!.Allows(TestPage.Origin));
+
+        await StopAsync();
+        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(["--urls", "http://127.0.0.1:0"]);
+        MoqtListener? own = null;
+        builder.Services.AddMoqtServer<TestHandler>(_ => own = new(port: 0, _certificate) { IsOriginAllowed = _ => true });
+        await using WebApplication app = builder.Build();
+        await app.StartAsync(Cancel);
+        Assert.True(own!.Allows(TestPage.Origin));
+    }
+
+    [Fact]
+    public async Task Refused_pages_give_one_warning_each_minute()
+    {
+        var log = new TestLog();
+        var time = new FakeTimeProvider();
+        _builder.Logging.AddProvider(log).SetMinimumLevel(LogLevel.Debug);
+        _builder.Services.AddSingleton<TimeProvider>(time);
+        await StartAsync(AcceptAsync);
+
+        Assert.Equal(LogLevel.Warning, await RefuseAsync());
+        Assert.Equal(LogLevel.Debug, await RefuseAsync());
+        time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(LogLevel.Warning, await RefuseAsync());
+
+        async Task<LogLevel> RefuseAsync()
+        {
+            TestPage page = await TestPage.ConnectAsync(_listener!, _trustedFile);
+            Assert.Equal("403", await page.AskAsync(MoqtDraft.Draft22));
+            return await log.Levels.ReadAsync(Cancel);
+        }
     }
 
     private static async Task AcceptAsync(TestHandler handler, MoqtSession session, CancellationToken stopping)
