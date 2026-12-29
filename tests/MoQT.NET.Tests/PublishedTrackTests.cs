@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Threading.Channels;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests;
@@ -59,6 +60,50 @@ public class PublishedTrackTests
         ulong[] groups = await subscription.ReadSubgroupsAsync(Cancel).Take(500).Select(group => group.Header.GroupId).ToArrayAsync(Cancel);
 
         Assert.Equal(groups.Order(), groups);
+    }
+
+    // Section "Object Datagram": END_OF_GROUP says that there is nothing more in the group.
+    [Theory]
+    [InlineData(18)]
+    [InlineData(22)]
+    public async Task An_object_can_go_to_everyone_in_a_datagram(int draft)
+    {
+        var track = new PublishedTrack(s_name);
+        await using GroupWriter group = track.StartGroup();
+        Assert.True(track.TrySendDatagram(default)); // Nobody misses it.
+        ChannelReader<ObjectDatagram>[] subscribers = [(await SubscribeAsync(track, draft)).ReadDatagrams(), (await SubscribeAsync(track, draft)).ReadDatagrams()];
+
+        Assert.True(track.TrySendDatagram(new byte[] { 1 }));
+        Assert.False(track.TrySendDatagram(new byte[2000]));
+        Assert.True(track.TrySendDatagram(new byte[] { 2 }));
+
+        foreach (ChannelReader<ObjectDatagram> subscriber in subscribers)
+        {
+            foreach (byte expected in new byte[] { 1, 2 })
+            {
+                ObjectDatagram datagram = await subscriber.ReadAsync(Cancel);
+                Assert.Equal((group.Id + (expected * 2ul), 0ul, true), (datagram.GroupId, datagram.ObjectId, datagram.EndsGroup));
+                Assert.Equal([expected], datagram.Payload.ToArray());
+            }
+        }
+
+        await track.DisposeAsync();
+        Assert.Throws<ObjectDisposedException>(() => track.TrySendDatagram(default));
+    }
+
+    // Section "Pausing Subscriptions"
+    [Fact]
+    public async Task A_subscriber_that_wants_no_datagram_doesnt_keep_the_others_from_it()
+    {
+        var track = new PublishedTrack(s_name);
+        Subscription paused = await SubscribeAsync(track);
+        ChannelReader<ObjectDatagram> other = (await SubscribeAsync(track)).ReadDatagrams();
+        await paused.UpdateAsync(new() { Forward = false });
+
+        Assert.False(track.TrySendDatagram(new byte[] { 1 }));
+
+        Assert.Equal([1], (await other.ReadAsync(Cancel)).Payload.ToArray());
+        Assert.Equal(0, paused.ReadDatagrams().Count);
     }
 
     // Section "PUBLISH": it has the largest object so far. Section "Subgroup Header": the FIRST_OBJECT bit is only for the start of a subgroup.
