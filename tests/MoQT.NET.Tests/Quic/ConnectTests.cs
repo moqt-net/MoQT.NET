@@ -11,7 +11,7 @@ public sealed class ConnectTests : IAsyncDisposable
     public ConnectTests()
     {
         File.WriteAllText(_trustedFile, _certificate.ExportCertificatePem());
-        _listener = new(port: 0, _certificate);
+        _listener = new(port: 0, _certificate, new() { AcceptsOffers = true });
     }
 
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
@@ -73,7 +73,7 @@ public sealed class ConnectTests : IAsyncDisposable
         await using (var track = new PublishedTrack(new(["a"], "b")))
         {
             Task publishing = client.PublishAsync(track, Cancel);
-            receiving = ReceiveAsync(await (await server.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new()));
+            receiving = ReceiveAsync(await (await server.ReadOffersAsync(Cancel).FirstAsync(Cancel)).TakeAsync(new()));
             await publishing;
             for (int i = 0; i < 4; i++)
             {
@@ -119,7 +119,7 @@ public sealed class ConnectTests : IAsyncDisposable
         {
             var track = new PublishedTrack(new(["a"], "b"));
             Task publishing = client.PublishAsync(track, Cancel);
-            subscription = await (await server.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new());
+            subscription = await (await server.ReadOffersAsync(Cancel).FirstAsync(Cancel)).TakeAsync(new());
             await publishing;
             reading = ReadSlowlyAsync(subscription);
             for (int i = 0; i < groups; i++)

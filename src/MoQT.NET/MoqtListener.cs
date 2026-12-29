@@ -29,7 +29,7 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
     /// <summary>Starts to listen.</summary>
     /// <param name="port">The UDP port, or 0 for any free one.</param>
     /// <param name="certificate">The server's certificate, with its private key.</param>
-    /// <param name="options">Which drafts to accept, if the defaults don't fit.</param>
+    /// <param name="options">How to accept clients, if the defaults don't fit.</param>
     /// <param name="chain">
     /// The intermediate certificates, which most authorities give out together with the server's own. Clients need them to check that one.
     /// It can contain the server's certificate too, as the usual fullchain.pem does. The root certificate isn't needed.
@@ -41,7 +41,7 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
     {
         options ??= new();
         ArgumentOutOfRangeException.ThrowIfZero(options.Drafts.Count, nameof(options));
-        _listener = new(new(IPAddress.IPv6Any, port), [.. options.Drafts], ToList(certificate, chain), () => _waiting.Count < MaxWaiting, connection => _ = StartAsync(connection));
+        _listener = new(new(IPAddress.IPv6Any, port), [.. options.Drafts], ToList(certificate, chain), () => _waiting.Count < MaxWaiting, connection => _ = StartAsync(connection, options.AcceptsOffers));
     }
 
     /// <summary>Tells about each client that connected but didn't start a session, and why. The listener goes on.</summary>
@@ -93,14 +93,14 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
         return [certificate, .. (chain ?? []).Where(other => !other.Equals(certificate)).Select(other => X509CertificateLoader.LoadCertificate(other.RawData))];
     }
 
-    private async Task StartAsync(QuicConnection connection)
+    private async Task StartAsync(QuicConnection connection, bool acceptsOffers)
     {
         _waiting[connection] = null;
         using var limit = new CancellationTokenSource(MoqtSession.StartLimit);
         try
         {
             await connection.Connected.WaitAsync(limit.Token).ConfigureAwait(false);
-            _waiting[connection] = await MoqtSession.StartAsync(connection, isServer: true, new(), limit.Token).ConfigureAwait(false);
+            _waiting[connection] = await MoqtSession.StartAsync(connection, isServer: true, new(), limit.Token, acceptsOffers).ConfigureAwait(false);
             if (!_started.Writer.TryWrite(connection))
             {
                 await connection.CloseAsync(errorCode: 0).ConfigureAwait(false); // The listener was disposed of meanwhile.

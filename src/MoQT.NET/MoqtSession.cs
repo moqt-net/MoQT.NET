@@ -31,6 +31,7 @@ public sealed class MoqtSession : IAsyncDisposable
     private readonly HashSet<ulong> _earlyRequestIds = [];
     private readonly ConcurrentDictionary<TrackName, object> _published = new(); // With whatever claimed the track.
     private readonly bool _isServer;
+    private readonly bool _acceptsOffers;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<MoqtException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<GoawayMessage> _goaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -45,10 +46,11 @@ public sealed class MoqtSession : IAsyncDisposable
     private int _datagramCount;
     private int _offerCount;
 
-    private MoqtSession(ITransportConnection connection, bool isServer)
+    private MoqtSession(ITransportConnection connection, bool isServer, bool acceptsOffers)
     {
         _connection = connection;
         _isServer = isServer;
+        _acceptsOffers = acceptsOffers;
         _subscriptions = new(connection.Draft.HasOneSubscriptionPerTrack);
         (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
         _afterPeerRequests = _nextPeerRequestId;
@@ -94,7 +96,7 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             QuicConnection connection = await QuicConnection.ConnectAsync(
                 server.IdnHost, (ushort)(server.Port < 0 ? DefaultPort : server.Port), [.. options.Drafts], options.TrustedCertificateFile, limit.Token).ConfigureAwait(false);
-            return await StartAsync(connection, isServer: false, SetupMessage.For(server), limit.Token).ConfigureAwait(false);
+            return await StartAsync(connection, isServer: false, SetupMessage.For(server), limit.Token, options.AcceptsOffers).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -107,10 +109,11 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="isServer">Whether this side accepted the connection.</param>
     /// <param name="setup">What to send. Only a client over plain QUIC names an authority and a path.</param>
     /// <param name="cancellationToken">Gives up on the session.</param>
+    /// <param name="acceptsOffers">Whether the application reads the tracks that the other side offers.</param>
     internal static async Task<MoqtSession> StartAsync(
-        ITransportConnection connection, bool isServer, SetupMessage setup, CancellationToken cancellationToken)
+        ITransportConnection connection, bool isServer, SetupMessage setup, CancellationToken cancellationToken, bool acceptsOffers = true)
     {
-        var session = new MoqtSession(connection, isServer);
+        var session = new MoqtSession(connection, isServer, acceptsOffers);
         var writer = new MessageWriter();
         setup.Write(writer);
         _ = session.RunAsync(session.OpenControlStreamAsync(writer));
@@ -158,8 +161,11 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="cancellationToken">Stops waiting. Another loop can go on after it.</param>
     public IAsyncEnumerable<SubscribeRequest> ReadRequestsAsync(CancellationToken cancellationToken = default) => _requests.Reader.ReadAllAsync(cancellationToken);
 
-    /// <summary>Waits for each track that the other side offers, until the session ends.</summary>
-    internal IAsyncEnumerable<PublishRequest> ReadOffersAsync(CancellationToken cancellationToken) => _offers.Reader.ReadAllAsync(cancellationToken);
+    /// <summary>Waits for each track that the other side offers, until the session ends. Each one needs an answer.</summary>
+    /// <param name="cancellationToken">Stops waiting. Another loop can go on after it.</param>
+    /// <exception cref="InvalidOperationException"><see cref="MoqtOptions.AcceptsOffers"/> wasn't set.</exception>
+    public IAsyncEnumerable<PublishRequest> ReadOffersAsync(CancellationToken cancellationToken = default) =>
+        _acceptsOffers ? _offers.Reader.ReadAllAsync(cancellationToken) : throw new InvalidOperationException("This session was started without AcceptsOffers.");
 
     /// <summary>Asks the other side for a track.</summary>
     /// <param name="track">The track's name.</param>
@@ -549,6 +555,11 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>Hands an offer to the application. The track's objects can already come in while that thinks about it.</summary>
     private void TakeOffer(PublishMessage message, RequestStream request)
     {
+        if (!_acceptsOffers)
+        {
+            throw new RequestException(new(RequestError.Uninterested, "This side doesn't take offers."));
+        }
+
         if (new MessageReader(message.Properties).SkipProperties())
         {
             throw new RequestException(new(RequestError.UnsupportedExtension, "The track has an unknown mandatory property."));

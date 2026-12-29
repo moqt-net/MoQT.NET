@@ -128,6 +128,35 @@ public class PublishedTrackTests
         }
     }
 
+    // The same goes for a publisher that offers a track and leaves.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Answering_an_offer_never_fails_because_the_publisher_has_left(bool accepts, bool isSessionLost)
+    {
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync();
+        using var leaving = new CancellationTokenSource();
+        Task publishing = publisher.PublishAsync(new PublishedTrack(s_name), leaving.Token);
+        PublishRequest offer = await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+        await (isSessionLost ? publisher.DisposeAsync().AsTask() : leaving.CancelAsync());
+        await Assert.ThrowsAnyAsync<Exception>(() => publishing);
+        await Task.Delay(200, Cancel);
+
+        if (accepts)
+        {
+            SubscribedTrack track = await offer.AcceptAsync(Delivery.Live(TimeSpan.FromSeconds(1)));
+            await Assert.ThrowsAnyAsync<MoqtException>(() => track.CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+        }
+        else
+        {
+            await offer.RejectAsync();
+        }
+
+        Assert.Equal(isSessionLost, subscriber.Closed.IsCompleted);
+    }
+
     [Fact]
     public async Task A_request_for_a_track_that_has_just_ended_can_still_be_rejected()
     {
@@ -333,14 +362,14 @@ public class PublishedTrackTests
         Assert.False(ending.IsCompleted);
         if (isAccepted)
         {
-            Subscription subscription = await offer.AcceptAsync(new());
+            Subscription subscription = await offer.TakeAsync(new());
             await publishing;
             Assert.Equal(["0:01"], await ReadGroupAsync(subscription));
             Assert.Equal(PublishDoneStatus.TrackEnded, (await subscription.Done.WaitAsync(TimeSpan.FromSeconds(5), Cancel))?.Status);
         }
         else
         {
-            await offer.RejectAsync(new(RequestError.Uninterested, "No."));
+            await offer.RejectAsync(RequestError.Uninterested, "No.");
             await Assert.ThrowsAsync<RequestException>(() => publishing);
         }
 
@@ -397,7 +426,7 @@ public class PublishedTrackTests
         Task writing = WriteAsync();
 
         Assert.InRange(written, groups * objects / 2, (groups * objects) - 1);
-        await (await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new() { Forward = false }); // Which drops what waits.
+        await (await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel)).TakeAsync(new() { Forward = false }); // Which drops what waits.
         await publishing;
         await writing.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
 
@@ -426,7 +455,7 @@ public class PublishedTrackTests
         (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync();
         Task publishing = publisher.PublishAsync(track, Cancel);
         PublishRequest offer = await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel);
-        Subscription? subscription = answersLate ? null : await offer.AcceptAsync(new());
+        Subscription? subscription = answersLate ? null : await offer.TakeAsync(new());
         var written = new List<ulong>();
         for (int i = 0; i < 20; i++)
         {
@@ -435,7 +464,7 @@ public class PublishedTrackTests
             written.Add(group.Id);
         }
 
-        subscription ??= await offer.AcceptAsync(new());
+        subscription ??= await offer.TakeAsync(new());
         await publishing;
         HashSet<ulong> missing = [.. written[^8..]]; // These are 8 MiB.
         int arrived = 0;
@@ -582,7 +611,7 @@ public class PublishedTrackTests
         Subscription subscription = await SubscribeAsync(track);
         (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync();
         Task publishing = publisher.PublishAsync(track, Cancel);
-        await (await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel)).RejectAsync(new(RequestError.Uninterested, "No."));
+        await (await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel)).RejectAsync(RequestError.Uninterested, "No.");
 
         Assert.Equal(RequestError.Uninterested, (await Assert.ThrowsAsync<RequestException>(() => publishing)).Error);
         await using GroupWriter group = track.StartGroup();
@@ -641,7 +670,7 @@ public class PublishedTrackTests
     private static async Task<Subscription> SubscribeAsync(PublishedTrack track, MoqtSession publisher, MoqtSession subscriber)
     {
         Task publishing = publisher.PublishAsync(track, Cancel);
-        Subscription subscription = await (await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new());
+        Subscription subscription = await (await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel)).TakeAsync(new());
         await publishing;
         return subscription;
     }
