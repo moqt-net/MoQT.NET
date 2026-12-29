@@ -90,7 +90,12 @@ public class GroupQueueTests
         Task SendAsync() => queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0), _ => { });
     }
 
-    private static QueuedObject Create(ulong id, int length) => new(id, new byte[length], Stopwatch.GetTimestamp());
+    private static QueuedObject Create(ulong id, int length)
+    {
+        var item = new QueuedObject();
+        item.Fill(id, new byte[length], Stopwatch.GetTimestamp(), uses: 1);
+        return item;
+    }
 
     private static async Task ReadAllAsync(SubgroupReader reader)
     {

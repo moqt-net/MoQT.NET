@@ -1,7 +1,7 @@
 namespace MoQT.NET.Tests;
 
 /// <summary>Hands out its bytes a few at a time, then ends. What's written to it is lost.</summary>
-internal sealed class TestStream(byte[] bytes, int atATime) : ITransportStream
+internal sealed class TestStream(byte[] bytes, int atATime, Action? onWrite = null) : ITransportStream
 {
     private int _position;
 
@@ -9,7 +9,11 @@ internal sealed class TestStream(byte[] bytes, int atATime) : ITransportStream
 
     public Task WritingEnded => throw new NotSupportedException();
 
-    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream) => ValueTask.CompletedTask;
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
+    {
+        onWrite?.Invoke();
+        return ValueTask.CompletedTask;
+    }
 
     public void Reset(ulong errorCode) => throw new NotSupportedException();
 
