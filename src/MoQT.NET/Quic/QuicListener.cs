@@ -10,7 +10,7 @@ internal sealed class QuicListener : IDisposable
 {
     private readonly Lock _configurationLock = new();
     private readonly GCHandle _self;
-    private readonly MoqtDraft[] _drafts;
+    private readonly MoqtOptions _options;
     private readonly Func<bool> _hasRoom;
     private readonly Action<QuicConnection> _onConnection;
     private QuicConfiguration _configuration;
@@ -18,14 +18,14 @@ internal sealed class QuicListener : IDisposable
     private bool _isDisposed;
 
     /// <param name="address">Where to listen. Port 0 picks a free one, and the IPv6 "any" address takes IPv4 too.</param>
-    /// <param name="drafts">The drafts to accept.</param>
+    /// <param name="options">The drafts to accept, and the limits of each connection.</param>
     /// <param name="certificates">The server's certificate with its private key, and any others that the client needs to check it.</param>
     /// <param name="hasRoom">Whether another client can connect. If not, it's refused.</param>
     /// <param name="onConnection">Gets each connection as soon as it starts, and has to close it if it never gets connected.</param>
-    public unsafe QuicListener(IPEndPoint address, MoqtDraft[] drafts, X509Certificate2Collection certificates, Func<bool> hasRoom, Action<QuicConnection> onConnection)
+    public unsafe QuicListener(IPEndPoint address, MoqtOptions options, X509Certificate2Collection certificates, Func<bool> hasRoom, Action<QuicConnection> onConnection)
     {
-        (_drafts, _hasRoom, _onConnection) = (drafts, hasRoom, onConnection);
-        _configuration = QuicConfiguration.ForServer(drafts, certificates);
+        (_options, _hasRoom, _onConnection) = (options, hasRoom, onConnection);
+        _configuration = QuicConfiguration.ForServer(options, certificates);
         _self = GCHandle.Alloc(this);
         try
         {
@@ -46,7 +46,7 @@ internal sealed class QuicListener : IDisposable
     /// <summary>Uses other certificates for the clients that connect from now on.</summary>
     public void Use(X509Certificate2Collection certificates)
     {
-        var other = QuicConfiguration.ForServer(_drafts, certificates);
+        var other = QuicConfiguration.ForServer(_options, certificates);
         lock (_configurationLock)
         {
             if (!_isDisposed)
@@ -98,7 +98,7 @@ internal sealed class QuicListener : IDisposable
         QuicConnection connection;
         lock (self._configurationLock)
         {
-            connection = QuicConnection.Accept(e->Connection, self._configuration);
+            connection = QuicConnection.Accept(e->Connection, self._configuration, self._options);
         }
 
         self._onConnection(connection);
@@ -116,9 +116,9 @@ internal sealed class QuicListener : IDisposable
             local[0] = local[1] = 0;
         }
 
-        fixed (MsQuic.Buffer* alpns = QuicConfiguration.ToAlpns(_drafts))
+        fixed (MsQuic.Buffer* alpns = QuicConfiguration.ToAlpns(_options.Drafts))
         {
-            MsQuic.ThrowIfFailed(MsQuic.Api->ListenerStart(_handle, alpns, (uint)_drafts.Length, local), $"Listening on UDP port {address.Port}, which another program may use,");
+            MsQuic.ThrowIfFailed(MsQuic.Api->ListenerStart(_handle, alpns, (uint)_options.Drafts.Count, local), $"Listening on UDP port {address.Port}, which another program may use,");
         }
 
         // Read the port back, since MsQuic may have picked it. In a socket address it always follows the family.

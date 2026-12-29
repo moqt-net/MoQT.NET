@@ -8,11 +8,8 @@ namespace MoQT.NET;
 
 /// <summary>Accepts sessions from clients, on all addresses of this machine. Take them with <c>await foreach</c>.</summary>
 /// <remarks>
-/// The other side of a session can make it hold up to 48 MiB, if the application doesn't read what arrives. So limit how many sessions you take
-/// at once, or how many each client can have.
-/// <para>
-/// A client has 10 seconds to start its session. Up to 1000 can be starting or waiting to be taken, and any others are refused.
-/// </para>
+/// The other side of a session can make it hold up to 48 MiB with the default <see cref="MoqtOptions"/>, if the application doesn't read
+/// what arrives. So limit how many sessions you take at once, or how many each client can have.
 /// <para>
 /// On Windows, the private key of a certificate can't be only in memory, as it is after reading PEM files, because Windows itself uses the key.
 /// Load the certificate from a PFX file or from the Windows certificate store.
@@ -20,11 +17,10 @@ namespace MoQT.NET;
 /// </remarks>
 public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposable
 {
-    private const int MaxWaiting = 1000;
-
     private readonly ConcurrentDictionary<QuicConnection, MoqtSession?> _waiting = new(); // With its session, once it has started.
     private readonly Channel<QuicConnection> _started = Channel.CreateUnbounded<QuicConnection>();
     private readonly QuicListener _listener;
+    private readonly MoqtOptions _options;
 
     /// <summary>Starts to listen.</summary>
     /// <param name="port">The UDP port, or 0 for any free one.</param>
@@ -35,13 +31,13 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
     /// It can contain the server's certificate too, as the usual fullchain.pem does. The root certificate isn't needed.
     /// Windows doesn't take them from here. It sends those that are in its store for intermediate certificates, so install them there.
     /// </param>
-    /// <exception cref="ArgumentException">The certificate has no private key.</exception>
+    /// <exception cref="ArgumentException">The certificate has no private key, or the options don't fit each other.</exception>
     /// <exception cref="MoqtException">The port is taken, the certificate can't be used, or MsQuic isn't installed.</exception>
     public MoqtListener(int port, X509Certificate2 certificate, MoqtOptions? options = null, X509Certificate2Collection? chain = null)
     {
-        options ??= new();
-        ArgumentOutOfRangeException.ThrowIfZero(options.Drafts.Count, nameof(options));
-        _listener = new(new(IPAddress.IPv6Any, port), [.. options.Drafts], ToList(certificate, chain), () => _waiting.Count < MaxWaiting, connection => _ = StartAsync(connection, options.AcceptsOffers));
+        _options = options ?? new();
+        _options.ThrowIfUnusable();
+        _listener = new(new(IPAddress.IPv6Any, port), _options, ToList(certificate, chain), () => _waiting.Count < _options.ListenBacklog, connection => _ = StartAsync(connection));
     }
 
     /// <summary>Tells about each client that connected but didn't start a session, and why. The listener goes on.</summary>
@@ -93,14 +89,14 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
         return [certificate, .. (chain ?? []).Where(other => !other.Equals(certificate)).Select(other => X509CertificateLoader.LoadCertificate(other.RawData))];
     }
 
-    private async Task StartAsync(QuicConnection connection, bool acceptsOffers)
+    private async Task StartAsync(QuicConnection connection)
     {
         _waiting[connection] = null;
-        using var limit = new CancellationTokenSource(MoqtSession.StartLimit);
+        using var limit = new CancellationTokenSource(_options.HandshakeTimeout);
         try
         {
             await connection.Connected.WaitAsync(limit.Token).ConfigureAwait(false);
-            _waiting[connection] = await MoqtSession.StartAsync(connection, isServer: true, new(), limit.Token, acceptsOffers).ConfigureAwait(false);
+            _waiting[connection] = await MoqtSession.StartAsync(connection, isServer: true, new(), limit.Token, _options.AcceptsOffers).ConfigureAwait(false);
             if (!_started.Writer.TryWrite(connection))
             {
                 await connection.CloseAsync(errorCode: 0).ConfigureAwait(false); // The listener was disposed of meanwhile.

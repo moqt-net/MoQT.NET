@@ -53,7 +53,7 @@ public sealed class QuicConnectionTests : IDisposable
         using TestListener listener = Listen(s_bothDrafts);
 
         QuicException error = await Assert.ThrowsAsync<QuicException>(() =>
-            QuicConnection.ConnectAsync(host, listener.Port, s_bothDrafts, trusted ? _trustedFile : null, Cancel));
+            QuicConnection.ConnectAsync(host, listener.Port, new() { TrustedCertificateFile = trusted ? _trustedFile : null }, Cancel));
         Assert.Equal(trusted, error.Message.Contains($"isn't for {host}", StringComparison.Ordinal));
 
         // The same listener takes a client that trusts the certificate and uses the right name.
@@ -62,7 +62,7 @@ public sealed class QuicConnectionTests : IDisposable
 
     [Fact]
     public async Task Connecting_to_port_0_fails() =>
-        await Assert.ThrowsAsync<QuicException>(() => QuicConnection.ConnectAsync("localhost", 0, s_bothDrafts, _trustedFile, Cancel));
+        await Assert.ThrowsAsync<QuicException>(() => QuicConnection.ConnectAsync("localhost", 0, new(), Cancel));
 
     [Fact]
     public async Task Connecting_can_be_cancelled()
@@ -72,7 +72,7 @@ public sealed class QuicConnectionTests : IDisposable
         using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            QuicConnection.ConnectAsync("127.0.0.1", port, s_bothDrafts, _trustedFile, cancelled.Token));
+            QuicConnection.ConnectAsync("127.0.0.1", port, new(), cancelled.Token));
     }
 
     // Drafts 18 and 22, section "Termination": CONNECTION_CLOSE carries the reason. 0x3 is PROTOCOL_VIOLATION.
@@ -136,7 +136,7 @@ public sealed class QuicConnectionTests : IDisposable
             Cancel);
 
         QuicException error = await Assert.ThrowsAsync<QuicException>(
-            () => QuicConnection.ConnectAsync("localhost", (ushort)listener.LocalEndPoint.Port, s_bothDrafts, _trustedFile, Cancel));
+            () => QuicConnection.ConnectAsync("localhost", (ushort)listener.LocalEndPoint.Port, new() { TrustedCertificateFile = _trustedFile }, Cancel));
 
         Assert.Contains("datagrams", error.Message, StringComparison.Ordinal);
     }
@@ -156,8 +156,8 @@ public sealed class QuicConnectionTests : IDisposable
         await Wait.UntilAsync(() => client.TrySendDatagram(largest, Timeout.InfiniteTimeSpan));
     }
 
-    private TestListener Listen(params MoqtDraft[] drafts) => new(drafts, _certificate);
+    private TestListener Listen(params MoqtDraft[] drafts) => new(new() { Drafts = drafts }, _certificate);
 
     private Task<QuicConnection> ConnectAsync(TestListener listener, MoqtDraft[] drafts) =>
-        QuicConnection.ConnectAsync("localhost", listener.Port, drafts, _trustedFile, Cancel);
+        QuicConnection.ConnectAsync("localhost", listener.Port, new() { Drafts = drafts, TrustedCertificateFile = _trustedFile }, Cancel);
 }

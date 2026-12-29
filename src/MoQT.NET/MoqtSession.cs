@@ -15,9 +15,6 @@ public sealed class MoqtSession : IAsyncDisposable
     /// </summary>
     internal const int MaxWaiting = 1000;
 
-    /// <summary>How long both sides have to start a session, from the first packet on. The drafts leave it to us.</summary>
-    internal static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(10);
-
     private const int DefaultPort = 443; // Section "MOQT URI Scheme"
     private const ulong PaddingType = 0x132B3E28;
     private const int MaxEarlyRequests = 1000;
@@ -89,20 +86,21 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>Connects to a relay or another server.</summary>
     /// <param name="server">Its address, like moqt://relay.example.com/app. The port is 443 if there is none.</param>
     /// <param name="options">How to connect, if the defaults don't fit.</param>
-    /// <param name="cancellationToken">Gives up on connecting. That also happens by itself after 10 seconds.</param>
+    /// <param name="cancellationToken">Gives up on connecting. That also happens by itself after <see cref="MoqtOptions.HandshakeTimeout"/>.</param>
+    /// <exception cref="ArgumentException">The address can't be used, or the options don't fit each other.</exception>
     /// <exception cref="MoqtException">There is no answer, or no draft that both sides know, or MsQuic isn't installed.</exception>
     public static async Task<MoqtSession> ConnectAsync(Uri server, MoqtOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(server);
         options ??= new();
         ThrowIfNoServer(server, nameof(server));
-        ArgumentOutOfRangeException.ThrowIfZero(options.Drafts.Count, nameof(options));
+        options.ThrowIfUnusable();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(StartLimit);
+        limit.CancelAfter(options.HandshakeTimeout);
         try
         {
             QuicConnection connection = await QuicConnection.ConnectAsync(
-                server.IdnHost, (ushort)(server.Port < 0 ? DefaultPort : server.Port), [.. options.Drafts], options.TrustedCertificateFile, limit.Token).ConfigureAwait(false);
+                server.IdnHost, (ushort)(server.Port < 0 ? DefaultPort : server.Port), options, limit.Token).ConfigureAwait(false);
             return await StartAsync(connection, isServer: false, SetupMessage.For(server), limit.Token, options.AcceptsOffers).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

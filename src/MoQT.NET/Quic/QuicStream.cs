@@ -18,8 +18,6 @@ internal sealed class QuicStream : ITransportStream
 {
     public const ushort DefaultPriority = 0x7FFF;
 
-    private const int MaxTakenAhead = 65_536; // Without taking any ahead, MsQuic wouldn't tell that the stream has ended.
-
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _writingEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _readingEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -38,12 +36,13 @@ internal sealed class QuicStream : ITransportStream
     private QuicException? _readError;
     private QuicException? _writeError;
     private readonly ushort _priority;
+    private readonly int _maxUnread; // Never 0, because MsQuic wouldn't tell that the stream has ended then.
     private readonly nint _connection; // Valid for as long as the stream's own handle is.
     private nint _handle;
 
-    private unsafe QuicStream(nint connection, nint accepted, bool bidirectional, ushort priority)
+    private unsafe QuicStream(nint connection, nint accepted, bool bidirectional, ushort priority, int maxUnread)
     {
-        (_connection, _priority) = (connection, priority);
+        (_connection, _priority, _maxUnread) = (connection, priority, maxUnread);
         IsBidirectional = bidirectional;
         _self = GCHandle.Alloc(this);
         delegate* unmanaged<nint, nint, MsQuic.StreamEvent*, int> handler = &OnEvent;
@@ -82,9 +81,10 @@ internal sealed class QuicStream : ITransportStream
     /// <summary>Completes when the other side has room for the stream.</summary>
     public Task Started => _started.Task;
 
-    public static QuicStream Open(nint connection, bool bidirectional, ushort priority) => new(connection, accepted: 0, bidirectional, priority);
+    public static QuicStream Open(nint connection, bool bidirectional, ushort priority, int maxUnread) =>
+        new(connection, accepted: 0, bidirectional, priority, maxUnread);
 
-    public static QuicStream Accept(nint connection, nint handle, bool bidirectional) => new(connection, handle, bidirectional, DefaultPriority);
+    public static QuicStream Accept(nint connection, nint handle, bool bidirectional, int maxUnread) => new(connection, handle, bidirectional, DefaultPriority, maxUnread);
 
     /// <summary>Ends both directions at once. Its last event follows, whatever state the stream is in.</summary>
     public void Abort() => Shutdown(MsQuic.AbortNow, errorCode: 0);
@@ -233,7 +233,7 @@ internal sealed class QuicStream : ITransportStream
     /// Whether the other side has to wait before it can send more. A stream that has ended stays open until all of it is read,
     /// because the other side could open any number of short ones otherwise.
     /// </summary>
-    private bool HasTooMuch() => _unread.Length > (_readToEnd ? 0 : MaxTakenAhead);
+    private bool HasTooMuch() => _unread.Length > (_readToEnd ? 0 : _maxUnread);
 
     /// <summary>Lets the other side go on once enough has been read.</summary>
     private unsafe void TellTaken()

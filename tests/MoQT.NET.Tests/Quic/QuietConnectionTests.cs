@@ -13,9 +13,9 @@ public class QuietConnectionTests
         using X509Certificate2 certificate = TestCertificate.Create();
         string trustedFile = Path.GetTempFileName();
         File.WriteAllText(trustedFile, certificate.ExportCertificatePem());
-        using var listener = new TestListener([MoqtDraft.Draft22], certificate);
+        using var listener = new TestListener(new(), certificate);
         await using QuicConnection client = await QuicConnection.ConnectAsync(
-            "localhost", listener.Port, [MoqtDraft.Draft22], trustedFile, TestContext.Current.CancellationToken);
+            "localhost", listener.Port, new() { TrustedCertificateFile = trustedFile }, TestContext.Current.CancellationToken);
 
         await Assert.ThrowsAsync<TimeoutException>(() => client.Closed.WaitAsync(TimeSpan.FromSeconds(35), TestContext.Current.CancellationToken));
 

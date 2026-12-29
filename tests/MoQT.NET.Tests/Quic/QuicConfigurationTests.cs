@@ -6,12 +6,12 @@ namespace MoQT.NET.Tests.Quic;
 
 public class QuicConfigurationTests
 {
-    private static readonly MoqtDraft[] s_drafts = [MoqtDraft.Draft18, MoqtDraft.Draft22];
+    private static readonly MoqtOptions s_options = new() { Drafts = [MoqtDraft.Draft18, MoqtDraft.Draft22] };
 
     // Draft 18, section "MOQT URI Scheme", and draft 22, section "Dereferencing a MOQT URI": the client offers its ALPNs in preference order.
     [Fact]
     public unsafe void The_newest_draft_is_offered_first() =>
-        Assert.Equal(["moqt-22", "moqt-18"], QuicConfiguration.ToAlpns(s_drafts).Select(alpn => Encoding.ASCII.GetString(alpn.Data, (int)alpn.Length)));
+        Assert.Equal(["moqt-22", "moqt-18"], QuicConfiguration.ToAlpns(s_options.Drafts).Select(alpn => Encoding.ASCII.GetString(alpn.Data, (int)alpn.Length)));
 
     [Theory]
     [InlineData(true)]
@@ -21,10 +21,34 @@ public class QuicConfigurationTests
         using X509Certificate2 full = TestCertificate.Create();
         using X509Certificate2 certificate = hasPrivateKey ? full : X509CertificateLoader.LoadCertificate(full.RawData);
 
-        Exception? error = Record.Exception(() => QuicConfiguration.ForServer(s_drafts, [certificate]).Dispose());
+        Exception? error = Record.Exception(() => QuicConfiguration.ForServer(s_options, [certificate]).Dispose());
 
         Assert.Equal(hasPrivateKey, error is null);
         Assert.True(error is null or QuicException);
+    }
+
+    [Fact]
+    public void Defaults_and_other_settings_reach_MsQuic()
+    {
+        MsQuic.Settings defaults = Read(new());
+        Assert.Equal((10_000ul, 30_000ul, 10_000u), (defaults.HandshakeIdleTimeout, defaults.IdleTimeout, defaults.KeepAliveInterval));
+        Assert.Equal((256, 256, 16u << 20), (defaults.PeerBidirectionalStreams, defaults.PeerUnidirectionalStreams, defaults.ConnectionWindow));
+
+        MsQuic.Settings others = Read(new()
+        {
+            HandshakeTimeout = TimeSpan.FromSeconds(20),
+            IdleTimeout = TimeSpan.FromDays(24),
+            KeepAliveInterval = TimeSpan.FromMilliseconds(1),
+            MaxInboundBidirectionalStreams = 1,
+            MaxInboundUnidirectionalStreams = 65_535,
+            MaxUnreadBytes = int.MaxValue,
+        });
+        Assert.Equal((20_000ul, 2_073_600_000ul, 1u), (others.HandshakeIdleTimeout, others.IdleTimeout, others.KeepAliveInterval));
+        Assert.Equal((1, 65_535, (uint)int.MaxValue), (others.PeerBidirectionalStreams, others.PeerUnidirectionalStreams, others.ConnectionWindow));
+
+        TimeSpan none = Timeout.InfiniteTimeSpan;
+        MsQuic.Settings unlimited = Read(new() { HandshakeTimeout = none, IdleTimeout = none, KeepAliveInterval = none });
+        Assert.Equal((0ul, 0ul, 0u), (unlimited.HandshakeIdleTimeout, unlimited.IdleTimeout, unlimited.KeepAliveInterval)); // Which is how MsQuic says it.
     }
 
     // Windows does the TLS part in another process, so that process needs the key.
@@ -34,9 +58,19 @@ public class QuicConfigurationTests
         using X509Certificate2 stored = TestCertificate.Create();
         using X509Certificate2 inMemory = X509CertificateLoader.LoadPkcs12(stored.Export(X509ContentType.Pkcs12), password: null, X509KeyStorageFlags.EphemeralKeySet | X509KeyStorageFlags.Exportable);
 
-        Exception? error = Record.Exception(() => QuicConfiguration.ForServer(s_drafts, [inMemory]).Dispose());
+        Exception? error = Record.Exception(() => QuicConfiguration.ForServer(s_options, [inMemory]).Dispose());
 
         Assert.Equal(OperatingSystem.IsWindows(), error is QuicException && error.Message.Contains("PFX", StringComparison.Ordinal));
         Assert.Equal(OperatingSystem.IsWindows(), error is not null);
+    }
+
+    private static unsafe MsQuic.Settings Read(MoqtOptions options)
+    {
+        const uint ConfigurationSettings = 0x03000000;
+        using var configuration = QuicConfiguration.ForClient(options);
+        MsQuic.Settings settings;
+        uint length = (uint)sizeof(MsQuic.Settings);
+        MsQuic.ThrowIfFailed(MsQuic.Api->GetParam(configuration.Handle, ConfigurationSettings, &length, &settings), "Reading the settings");
+        return settings;
     }
 }

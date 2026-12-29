@@ -17,7 +17,8 @@ namespace Microsoft.Extensions.DependencyInjection;
 /// What was written last still arrives then, if nothing has used the track before the server started. So add the server before other services
 /// that start with the application and use a track, and don't ask for a track before <c>app.Run()</c>.
 /// <para>
-/// Nothing limits how many sessions a server takes, and each of them can hold up to 48 MiB. A handler can close a session by returning at once.
+/// Nothing limits how many sessions a server takes, and each of them can hold up to 48 MiB with the default
+/// <see cref="MoqtOptions"/>, where <see cref="MoqtOptions.MaxUnreadBytes"/> says how that adds up. A handler can close a session by returning at once.
 /// </para>
 /// </remarks>
 public static class MoqtServiceCollectionExtensions
