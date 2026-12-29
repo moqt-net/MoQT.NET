@@ -240,7 +240,7 @@ public sealed class ConnectTests : IAsyncDisposable
         var published = new PublishedTrack(new(["a"], "b"));
         Task<SubscribedTrack> subscribing = client.SubscribeAsync(published.Name, cancellationToken: Cancel);
         SubscribeRequest request = await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
-        await published.AddSubscriberAsync((_, properties, _) => request.AcceptAsync(new(), properties), Cancel);
+        await request.AcceptAsync(published);
         return (client, server, published, await subscribing);
     }
 

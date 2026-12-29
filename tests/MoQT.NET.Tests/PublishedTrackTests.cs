@@ -62,6 +62,87 @@ public class PublishedTrackTests
         Assert.Equal(groups.Order(), groups);
     }
 
+    // Section "Subscriptions": "A publisher MUST send exactly one SUBSCRIBE_OK or REQUEST_ERROR".
+    [Fact]
+    public async Task An_application_answers_everyone_who_asks_for_a_track()
+    {
+        (MoqtSession subscriber, MoqtSession publisher) = await ConnectAsync();
+        var published = new PublishedTrack(s_name);
+        Task answering = AnswerAsync();
+
+        SubscribedTrack track = await subscriber.SubscribeAsync(s_name, cancellationToken: Cancel);
+        RequestException refusal = await Assert.ThrowsAsync<RequestException>(() => subscriber.SubscribeAsync(new(["live"], "other"), cancellationToken: Cancel));
+        Assert.Equal(RequestError.DoesNotExist, refusal.Error);
+        Assert.Contains("no such chat", refusal.Message);
+
+        Assert.True(published.HasSubscribers);
+        await using GroupWriter group = published.StartGroup();
+        await group.WriteAsync(new byte[] { 1 }, Cancel);
+        Assert.Equal(1, (await track.FirstAsync(Cancel)).Payload.Span[0]);
+
+        await track.DisposeAsync();
+        await Task.Delay(200, Cancel);
+        Assert.False(published.HasSubscribers);
+        await subscriber.DisposeAsync();
+        await answering.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+
+        async Task AnswerAsync()
+        {
+            await foreach (SubscribeRequest request in publisher.ReadRequestsAsync(Cancel))
+            {
+                await (request.Track == s_name ? request.AcceptAsync(published) : request.RejectAsync(RequestError.DoesNotExist, "no such chat"));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => request.AcceptAsync(published));
+                await Assert.ThrowsAsync<InvalidOperationException>(() => request.RejectAsync(RequestError.DoesNotExist));
+            }
+        }
+    }
+
+    // Section "Request Cancellation and Rejection": whoever asked can leave at any time. That mustn't end the loop that serves everybody.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Answering_someone_who_has_left_does_nothing(bool accepts, bool isSessionLost)
+    {
+        (MoqtSession subscriber, MoqtSession publisher) = await ConnectAsync();
+        var published = new PublishedTrack(s_name);
+        using var leaving = new CancellationTokenSource();
+        Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(s_name, cancellationToken: leaving.Token);
+        await using IAsyncEnumerator<SubscribeRequest> requests = publisher.ReadRequestsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        Assert.True(await requests.MoveNextAsync());
+        await (isSessionLost ? subscriber.DisposeAsync().AsTask() : leaving.CancelAsync());
+        await Assert.ThrowsAnyAsync<Exception>(() => subscribing);
+        await Task.Delay(200, Cancel);
+
+        await (accepts ? requests.Current.AcceptAsync(published) : requests.Current.RejectAsync(RequestError.DoesNotExist));
+
+        await Task.Delay(200, Cancel);
+        Assert.False(published.HasSubscribers);
+        if (!isSessionLost)
+        {
+            Task<SubscribedTrack> next = subscriber.SubscribeAsync(s_name, cancellationToken: Cancel);
+            Assert.True(await requests.MoveNextAsync());
+            await requests.Current.AcceptAsync(published);
+            await next;
+        }
+    }
+
+    [Fact]
+    public async Task A_request_for_a_track_that_has_just_ended_can_still_be_rejected()
+    {
+        (MoqtSession subscriber, MoqtSession publisher) = await ConnectAsync();
+        var published = new PublishedTrack(s_name);
+        await published.DisposeAsync();
+        Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(s_name, cancellationToken: Cancel);
+        SubscribeRequest request = await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => request.AcceptAsync(published));
+        await request.RejectAsync(RequestError.DoesNotExist);
+
+        await Assert.ThrowsAsync<RequestException>(() => subscribing);
+    }
+
     // Section "Object Datagram": END_OF_GROUP says that there is nothing more in the group.
     [Theory]
     [InlineData(18)]
