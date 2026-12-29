@@ -41,6 +41,9 @@ public abstract class MoqtDraft
     /// <summary>Whether the first object of a subgroup can have delivery timeouts of its own.</summary>
     internal virtual bool HasTimeoutsOnObjects => false;
 
+    /// <summary>Whether a subscriber can say how it wants an offered track when it accepts that. Otherwise, it changes the subscription afterwards.</summary>
+    internal virtual bool HasWishesInPublishOk => false;
+
     /// <summary>Goes on from a request's ID to the track or namespace that it names. Returns false if it names none.</summary>
     internal virtual bool SkipToName(ulong requestType, ref MessageReader reader) => true;
 
