@@ -914,6 +914,60 @@ public class PublicationTests
         Assert.True(publication.Over.IsCancellationRequested);
     }
 
+    // Draft 22, section "Graceful Request Stream Closure": after PUBLISH_DONE, the subscriber "SHOULD then send a FIN", and it "MAY FIN" before that.
+    [Theory]
+    [InlineData("before")]
+    [InlineData("after")]
+    [InlineData("never")]
+    public async Task Disposing_of_a_session_waits_until_the_subscriber_ends_its_request(string whenItDoes)
+    {
+        MoqtSession session = await StartAsync();
+        session.ClosingLimit = TimeSpan.FromMilliseconds(whenItDoes == "never" ? 400 : 60_000);
+        ITransportStream request = await OpenAsync("030007" + "00" + Track + "00");
+        Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
+        if (whenItDoes == "before")
+        {
+            await request.WriteAsync(default, endStream: true);
+        }
+
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+        long start = Stopwatch.GetTimestamp();
+        Task closing = session.DisposeAsync().AsTask();
+        await ReadToEndAsync(request);
+        if (whenItDoes == "after")
+        {
+            await Task.WhenAny(closing, Task.Delay(200, Cancel));
+            Assert.False(closing.IsCompleted);
+            await request.WriteAsync(default, endStream: true);
+        }
+
+        await closing.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+        Assert.True(whenItDoes != "never" || Stopwatch.GetElapsedTime(start) > TimeSpan.FromMilliseconds(350)); // A timer can be a little early.
+    }
+
+    // An error ends the session at once, and so does the end of a session whose tracks go on.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Other_ends_of_a_session_dont_wait_for_subscribers(bool isError)
+    {
+        MoqtSession session = await StartAsync();
+        session.ClosingLimit = TimeSpan.FromMinutes(1);
+        await OpenAsync("030007" + "00" + Track + "00");
+        Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
+        if (isError)
+        {
+            await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+            await OpenAsync("3f", bidirectional: false); // A stream of an unknown type.
+        }
+        else
+        {
+            await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+        }
+
+        await session.Closed.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+    }
+
     // Applications call these, so every error has to come from the task that they return.
     [Fact]
     public async Task Errors_come_from_the_task()

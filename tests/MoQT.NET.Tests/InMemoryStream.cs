@@ -36,6 +36,8 @@ internal sealed class InMemoryStream(
 
     public Task WritingEnded => Task.WhenAny(writingEnded.Task, Task.Delay(Timeout.Infinite, ended));
 
+    public Task ReadingEnded => Task.WhenAny(readingEnded.Task, Task.Delay(Timeout.Infinite, ended));
+
     public async ValueTask<int> ReadAsync(Memory<byte> buffer)
     {
         try
