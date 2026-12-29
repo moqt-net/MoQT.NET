@@ -8,7 +8,7 @@ namespace MoQT.NET.Quic;
 /// <summary>Listens for QUIC connections.</summary>
 internal sealed class QuicListener : IDisposable
 {
-    private readonly Lock _configurationLock = new();
+    private readonly Lock _lock = new();
     private readonly GCHandle _self;
     private readonly MoqtOptions _options;
     private readonly Func<bool> _hasRoom;
@@ -47,7 +47,7 @@ internal sealed class QuicListener : IDisposable
     public void Use(X509Certificate2Collection certificates)
     {
         var other = QuicConfiguration.ForServer(_options, certificates);
-        lock (_configurationLock)
+        lock (_lock)
         {
             if (!_isDisposed)
             {
@@ -62,7 +62,7 @@ internal sealed class QuicListener : IDisposable
     /// <summary>Stops listening. Connections stay open.</summary>
     public unsafe void Dispose()
     {
-        lock (_configurationLock)
+        lock (_lock)
         {
             if (_isDisposed)
             {
@@ -90,18 +90,16 @@ internal sealed class QuicListener : IDisposable
         }
 
         var self = (QuicListener)GCHandle.FromIntPtr(context).Target!;
-        if (!self._hasRoom())
+        lock (self._lock) // MsQuic tells about new connections on several threads, and each has to see the ones before it.
         {
-            return MsQuic.Refused;
+            if (!self._hasRoom())
+            {
+                return MsQuic.Refused;
+            }
+
+            self._onConnection(QuicConnection.Accept(e->Connection, self._configuration, self._options));
         }
 
-        QuicConnection connection;
-        lock (self._configurationLock)
-        {
-            connection = QuicConnection.Accept(e->Connection, self._configuration, self._options);
-        }
-
-        self._onConnection(connection);
         return 0;
     }
 
