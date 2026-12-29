@@ -1,3 +1,5 @@
+using System.Threading.Channels;
+
 namespace MoQT.NET.Tests;
 
 // Drafts 18 and 22, section "Datagrams", unless a test names another one. The publisher is the server, and its first alias is 1.
@@ -159,8 +161,8 @@ public class DatagramTests
     [Fact]
     public async Task Receiving_objects_in_datagrams_allocates_nothing()
     {
-        var pool = new DatagramPool();
-        var subscription = new Subscription(null!, s_track, new(TrackAlias: 1, new(), []), MoqtDraft.Draft22, () => 0, new(), pool);
+        var pool = new DatagramPool(256);
+        var subscription = new Subscription(null!, s_track, new(TrackAlias: 1, new(), []), MoqtDraft.Draft22, () => 0, new(), pool, new());
         await using IAsyncEnumerator<ObjectDatagram> objects = subscription.ReadDatagrams().ReadAllAsync(Cancel).GetAsyncEnumerator(Cancel);
         byte[] sent = Convert.FromHexString(Header + "00" + "aa");
         long before = 0;
@@ -178,6 +180,24 @@ public class DatagramTests
         Allocations.AssertNoneSince(before);
     }
 
+    [Theory]
+    [InlineData(3)]
+    [InlineData(0)]
+    public async Task An_application_can_choose_how_many_wait(int count)
+    {
+        (Publication publication, Subscription subscription) = await AcceptAsync(await RequestAsync(options: new() { MaxWaitingDatagrams = count }));
+        ChannelReader<ObjectDatagram> datagrams = subscription.ReadDatagrams();
+        for (ulong id = 0; id < 10; id++)
+        {
+            Assert.True(publication.TrySend(new(0, GroupId: 1, id, Priority: null, new byte[1])));
+        }
+
+        await SendAllAsync([]);
+
+        Assert.Equal(count, datagrams.Count);
+        Assert.True(count == 0 || (datagrams.TryRead(out ObjectDatagram oldest) && oldest.ObjectId == 7));
+    }
+
     private void Send(string bytes) => Assert.True(_server.TrySendDatagram(Convert.FromHexString(bytes), Timeout.InfiniteTimeSpan));
 
     /// <summary>Also waits for the session. It takes one datagram after another, so it's done with these once it takes the last one, which is padding.</summary>
@@ -191,12 +211,11 @@ public class DatagramTests
         await Wait.UntilAsync(() => _client.Datagrams.Count == 0);
     }
 
-    private async Task<SubscribeRequest> RequestAsync(MessageParameters? parameters = null)
+    private async Task<SubscribeRequest> RequestAsync(MessageParameters? parameters = null, MoqtOptions? options = null)
     {
-        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel, options ?? new() { ReorderingTimeout = TimeSpan.FromSeconds(1) });
         MoqtSession server = await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
         _session = await connecting;
-        _session.ReorderingLimit = TimeSpan.FromSeconds(1);
         _subscribing = _session.RequestTrackAsync(s_track, parameters ?? new(), Cancel);
         return await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
     }

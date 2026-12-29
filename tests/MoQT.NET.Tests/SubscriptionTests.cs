@@ -356,23 +356,31 @@ public class SubscriptionTests
     }
 
     // The section "Subscription Amplification" has EXCESSIVE_LOAD for this, which is 0x9.
-    [Fact]
-    public async Task Only_so_many_offers_can_wait()
+    [Theory]
+    [InlineData(1000, 1000, "83e9")]
+    [InlineData(2, 0, "01")]
+    [InlineData(1, Timeout.Infinite, "00")] // Never again.
+    public async Task Only_so_many_offers_can_wait(int count, int retryAfter, string retryInterval)
     {
-        MoqtSession session = await StartAsync();
-        session.ReorderingLimit = TimeSpan.Zero;
+        MoqtSession session = await StartAsync(options: new()
+        {
+            AcceptsOffers = true,
+            MaxPendingRequests = count,
+            RetryAfter = TimeSpan.FromMilliseconds(retryAfter),
+            ReorderingTimeout = TimeSpan.Zero,
+        });
         var answers = new List<Task<string>>();
-        for (ulong i = 0; i <= 1000; i++)
+        for (ulong i = 0; i <= (ulong)count; i++)
         {
             answers.Add(ReadHexAsync(await OfferNextAsync(i)));
         }
 
         string refusal = await await Task.WhenAny(answers); // Of any of them, because streams can overtake each other.
-        Assert.StartsWith("09" + "83e9", refusal[6..]);
-        PublishRequest[] offers = await session.ReadOffersAsync(Cancel).Take(1000).ToArrayAsync(Cancel);
+        Assert.StartsWith("09" + retryInterval, refusal[6..]);
+        PublishRequest[] offers = await session.ReadOffersAsync(Cancel).Take(count).ToArrayAsync(Cancel);
         Task<PublishRequest> next = session.ReadOffersAsync(Cancel).FirstAsync(Cancel).AsTask();
         await offers[0].RejectAsync(RequestError.Uninterested, "");
-        for (ulong i = 1001; !next.IsCompleted; i++) // Nothing tells when the session has noticed the end, so it can still refuse some.
+        for (ulong i = (ulong)count + 1; !next.IsCompleted; i++) // Nothing tells when the session has noticed the end, so it can still refuse some.
         {
             Task<string> another = ReadHexAsync(await OfferNextAsync(i));
             await Task.WhenAny(next, another);
@@ -396,11 +404,11 @@ public class SubscriptionTests
     {
         var request = new RequestStream(await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel));
         byte[] tenSeconds = [0x02, 0xa7, 0x10];
-        var subscription = new Subscription(request, s_track, new(TrackAlias: 7, new(), tenSeconds), MoqtDraft.Draft22, () => 0, new(), new());
+        var subscription = new Subscription(request, s_track, new(TrackAlias: 7, new(), tenSeconds), MoqtDraft.Draft22, () => 0, new(), new(256), new() { ReorderingTimeout = TimeSpan.Zero });
 
         subscription.Cancel();
 
-        await subscription.RunAsync(TimeSpan.Zero, checkRequestId: null, noMoreStreams: Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(2), Cancel);
+        await subscription.RunAsync(checkRequestId: null, noMoreStreams: Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(2), Cancel);
     }
 
     // A live track can have a stream for each group, for as long as the subscription lasts.
@@ -675,14 +683,15 @@ public class SubscriptionTests
 
     // Section "PUBLISH_DONE": the subscriber waits "at least the larger of SUBGROUP_DELIVERY_TIMEOUT or OBJECT_DELIVERY_TIMEOUT", which are 0x6 and 0x2.
     [Theory]
-    [InlineData(null, "", true)]
-    [InlineData(null, "0283e8" + "0483e8", false)]
-    [InlineData(1000ul, "", false)]
-    [InlineData(1000ul, "0201" + "0401", true)]
-    public async Task Streams_of_a_live_track_have_longer_to_arrive(ulong? timeout, string properties, bool isOver)
+    [InlineData(null, "", 60_000, true)]
+    [InlineData(null, "0283e8" + "0483e8", 60_000, false)]
+    [InlineData(null, "0283e8" + "0483e8", 100, true)]
+    [InlineData(1000ul, "", 60_000, false)]
+    [InlineData(1000ul, "0201" + "0401", 60_000, true)]
+    public async Task Streams_of_a_live_track_have_longer_to_arrive(ulong? timeout, string properties, int drainTimeout, bool isOver)
     {
-        MoqtSession session = await StartAsync();
-        session.ReorderingLimit = TimeSpan.FromMilliseconds(50);
+        MoqtSession session = await StartAsync(
+            options: new() { ReorderingTimeout = TimeSpan.FromMilliseconds(50), DrainTimeout = TimeSpan.FromMilliseconds(drainTimeout) });
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { SubgroupDeliveryTimeout = timeout, ObjectDeliveryTimeout = timeout }, Cancel);
         ITransportStream request = await _server.AcceptStreamAsync(Cancel);
         await SendAsync(request, $"0400{2 + (properties.Length / 2):x2}0700{properties}" + "0b0003" + "020900", endStream: true);
@@ -700,7 +709,7 @@ public class SubscriptionTests
     public async Task One_stream_giving_up_leaves_the_others_waiting()
     {
         var subscriptions = new SubscriptionTable();
-        var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []), MoqtDraft.Draft22, () => 0, new(), new());
+        var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []), MoqtDraft.Draft22, () => 0, new(), new(256), new());
         ValueTask<Subscription?> first = subscriptions.FindAsync(7, TimeSpan.FromSeconds(0.05));
         ValueTask<Subscription?> second = subscriptions.FindAsync(7, TimeSpan.FromSeconds(5));
 
@@ -866,7 +875,7 @@ public class SubscriptionTests
     [Fact]
     public async Task Offers_are_turned_down_for_an_application_that_doesnt_read_them()
     {
-        Task<MoqtSession> starting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel, acceptsOffers: false);
+        Task<MoqtSession> starting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel, options: new());
         await _server.AcceptStreamAsync(Cancel);
         await OpenAsync(Setup);
         MoqtSession session = await starting;
@@ -923,8 +932,7 @@ public class SubscriptionTests
     [InlineData(60_000, 5000, new[] { 4, 3 })]
     public async Task Only_a_complete_track_waits_a_while_for_an_earlier_stream(int? timeout, int limit, int[] groups)
     {
-        MoqtSession session = await StartAsync();
-        session.ReorderingLimit = TimeSpan.FromMilliseconds(limit);
+        MoqtSession session = await StartAsync(options: new() { ReorderingTimeout = TimeSpan.FromMilliseconds(limit) });
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { ObjectDeliveryTimeout = (ulong?)timeout }, Cancel);
         await SendAsync(await _server.AcceptStreamAsync(Cancel), SubscribeOk);
         Subscription subscription = await subscribing;
@@ -977,9 +985,9 @@ public class SubscriptionTests
 
     private static async Task<int> ReadAsync(ITransportStream stream) => await stream.ReadAsync(new byte[1]);
 
-    private async Task<MoqtSession> StartAsync(bool isServer = false)
+    private async Task<MoqtSession> StartAsync(bool isServer = false, MoqtOptions? options = null)
     {
-        Task<MoqtSession> starting = MoqtSession.StartAsync(_client, isServer, new(), Cancel);
+        Task<MoqtSession> starting = MoqtSession.StartAsync(_client, isServer, new(), Cancel, options);
         await _server.AcceptStreamAsync(Cancel);
         await SendAsync(await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel), Setup);
         return await starting;
@@ -988,8 +996,7 @@ public class SubscriptionTests
     private async Task<(MoqtSession Session, Subscription Subscription, ITransportStream Request)> SubscribeAsync(
         TimeSpan? limit = null)
     {
-        MoqtSession session = await StartAsync();
-        session.ReorderingLimit = limit ?? session.ReorderingLimit;
+        MoqtSession session = await StartAsync(options: limit is { } time ? new() { ReorderingTimeout = time } : null);
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
         await SendAsync(request, SubscribeOk);

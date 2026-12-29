@@ -19,6 +19,30 @@ public class MoqtOptionsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxInboundUnidirectionalStreams = 65_536 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxUnreadBytesPerStream = 4095 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxUnreadBytes = 65_535 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { ReorderingTimeout = TimeSpan.FromTicks(-1) });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { ReorderingTimeout = Timeout.InfiniteTimeSpan });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { DrainTimeout = Timeout.InfiniteTimeSpan });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { DrainTimeout = tooLong });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { CloseTimeout = Timeout.InfiniteTimeSpan });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { CloseTimeout = tooLong });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { RetryAfter = tooLong });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxPendingRequests = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxObjectSize = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxObjectSize = int.MaxValue });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxObjectPropertiesSize = -1 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxWaitingDatagrams = -1 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxWaitingDatagrams = 65_537 });
+    }
+
+    [Fact]
+    public void The_defaults_inside_a_session_are_as_documented()
+    {
+        var options = new MoqtOptions();
+        Assert.Equal((TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(1)), (options.ReorderingTimeout, options.DrainTimeout, options.RetryAfter));
+        Assert.Equal(TimeSpan.FromSeconds(5), options.CloseTimeout);
+        Assert.Equal((1000, 256, 1000), (options.MaxPendingRequests, options.MaxWaitingDatagrams, options.MaxWaitingStreams));
+        Assert.Equal((64 << 20, 64 << 10), (options.MaxObjectSize, options.MaxObjectPropertiesSize));
+        Assert.Equal((1000, 64 << 10), (options.ListenBacklog, options.MaxUnreadBytesPerStream));
     }
 
     // RFC 9000, section 10.1.2, "Deferring Idle Timeout": what keeps a connection open has to come before the timeout.
