@@ -80,6 +80,10 @@ internal sealed class TrackSubscriber
         open.Queue.Add(item);
     }
 
+    /// <summary>Returns false if the object couldn't be sent. Before the subscriber has answered, there is nothing to send.</summary>
+    public bool TrySend(ObjectDatagram item) =>
+        !_publication.Task.IsCompletedSuccessfully || _publication.Task.Result?.TrySend(item) != false;
+
     /// <summary>From here on, the group itself waits too. Before, an application with many open groups would wait for itself.</summary>
     public void End(GroupWriter group)
     {
