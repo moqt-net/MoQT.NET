@@ -87,6 +87,27 @@ public class PublishedTrackTests
         }
     }
 
+    [Fact]
+    public async Task An_objects_memory_is_only_used_again_when_everyone_has_it()
+    {
+        var track = new PublishedTrack(s_name);
+        Subscription fast = await SubscribeAsync(track), slow = await SubscribeAsync(track);
+        GroupWriter group = track.StartGroup();
+        byte[] payload = new byte[1000]; // Which soon fills the stream of the slow one.
+        SubgroupReader? reader = null;
+        for (int i = 0; i < 200; i++)
+        {
+            Array.Fill(payload, (byte)i);
+            await group.WriteAsync(payload, Cancel);
+            reader ??= await fast.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+            Assert.True(await reader.ReadAsync());
+        }
+
+        await group.DisposeAsync();
+
+        Assert.Equal(Enumerable.Range(0, 200).Select(i => $"{i}:{i:X2}"), (await ReadGroupAsync(slow)).Select(read => read[..(read.IndexOf(':') + 3)]));
+    }
+
     [Theory]
     [InlineData("stops one group")]
     [InlineData("ends the subscription")]
@@ -321,7 +342,7 @@ public class PublishedTrackTests
     }
 
     private static async Task<string[]> ReadGroupAsync(Subscription subscription) =>
-        await ReadAsync(await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel));
+        await ReadAsync(await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel)).WaitAsync(TimeSpan.FromSeconds(5), Cancel);
 
     /// <summary>Reads each object as its number, and its bytes if it's short.</summary>
     private static async Task<string[]> ReadAsync(SubgroupReader reader)

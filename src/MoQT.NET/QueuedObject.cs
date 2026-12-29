@@ -1,7 +1,36 @@
 namespace MoQT.NET;
 
-/// <summary>A copy of an object, which waits to be sent to one or more subscribers.</summary>
-/// <param name="Id">The object's number in its group.</param>
-/// <param name="Payload">Its bytes.</param>
-/// <param name="Since">When it started to wait, as a timestamp of <see cref="System.Diagnostics.Stopwatch"/>.</param>
-internal sealed record QueuedObject(ulong Id, ReadOnlyMemory<byte> Payload, long Since);
+/// <summary>A copy of an object, which waits to be sent to one or more subscribers. Its memory is used again.</summary>
+internal sealed class QueuedObject
+{
+    private byte[] _bytes = [];
+    private int _uses;
+
+    public ulong Id { get; private set; }
+
+    public ReadOnlyMemory<byte> Payload { get; private set; }
+
+    /// <summary>When it started to wait, as a timestamp of <see cref="System.Diagnostics.Stopwatch"/>.</summary>
+    public long Since { get; private set; }
+
+    /// <summary>How much memory it keeps.</summary>
+    public int Size => _bytes.Length;
+
+    /// <param name="id">The object's number in its group.</param>
+    /// <param name="payload">What to copy.</param>
+    /// <param name="since">When it started to wait.</param>
+    /// <param name="uses">How many times <see cref="Release"/> will be called.</param>
+    public void Fill(ulong id, ReadOnlySpan<byte> payload, long since, int uses)
+    {
+        if (_bytes.Length < payload.Length)
+        {
+            _bytes = new byte[payload.Length];
+        }
+
+        payload.CopyTo(_bytes);
+        (Id, Payload, Since, _uses) = (id, _bytes.AsMemory(0, payload.Length), since, uses);
+    }
+
+    /// <summary>Returns true if nobody needs it any more.</summary>
+    public bool Release() => --_uses == 0;
+}

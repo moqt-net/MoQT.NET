@@ -12,9 +12,13 @@ namespace MoQT.NET;
 /// </remarks>
 public sealed class PublishedTrack : IAsyncDisposable
 {
+    private const int MaxIdle = 16;
+    private const int MaxIdleSize = 1 << 20; // Larger objects are rare, and their memory isn't kept.
+
     private readonly Lock _lock = new();
     private readonly Delivery _delivery;
     private readonly List<TrackSubscriber> _subscribers = [];
+    private readonly Stack<QueuedObject> _idle = new(MaxIdle);
     private ulong _nextGroup = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); // Section "Group IDs": they go up, also after a restart.
     private Location? _largest;
     private bool _isOver;
@@ -115,7 +119,8 @@ public sealed class PublishedTrack : IAsyncDisposable
                 return;
             }
 
-            var item = new QueuedObject(location.Object, payload.ToArray(), Stopwatch.GetTimestamp());
+            QueuedObject item = _idle.TryPop(out QueuedObject? idle) ? idle : new();
+            item.Fill(location.Object, payload, Stopwatch.GetTimestamp(), uses: _subscribers.Count);
             foreach (TrackSubscriber subscriber in _subscribers)
             {
                 subscriber.Add(group, item);
@@ -140,6 +145,10 @@ public sealed class PublishedTrack : IAsyncDisposable
         lock (_lock)
         {
             subscriber.OnSent(item);
+            if (item.Release() && _idle.Count < MaxIdle && item.Size <= MaxIdleSize)
+            {
+                _idle.Push(item);
+            }
         }
     }
 

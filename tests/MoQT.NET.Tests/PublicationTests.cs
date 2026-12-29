@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
 
@@ -883,6 +884,69 @@ public class PublicationTests
         ITransportStream stream = await _client.OpenStreamAsync(bidirectional, priority: 0, Cancel);
         await SendAsync(stream, bytes);
         return stream;
+    }
+
+    /// <summary>These count what all threads allocate, so nothing else can run beside them.</summary>
+    [CollectionDefinition(DisableParallelization = true)]
+    [Collection(typeof(Alone))]
+    public class Alone
+    {
+#if DEBUG
+        [Fact(Skip = "The compiler makes async methods allocate in debug builds.")]
+#else
+        [Fact]
+#endif
+        public async Task Publishing_objects_to_several_subscribers_allocates_nothing()
+        {
+            int written = 0, sent = 0;
+            var connection = new FakeConnection(() => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0, () => Interlocked.Increment(ref sent))));
+            var track = new PublishedTrack(s_track, Delivery.Live(TimeSpan.FromSeconds(30)));
+            var answer = new TaskCompletionSource();
+            Task[] subscribing = [.. Enumerable.Range(0, 3).Select(_ => track.AddSubscriberAsync(async (_, properties) =>
+            {
+                await answer.Task;
+                return new Publication(connection, new(new WaitingStream()), trackAlias: 1, new(), largest: null, properties);
+            }))];
+            GroupWriter group = track.StartGroup();
+            byte[] payload = new byte[1000];
+            await WriteAsync(16); // All of these wait at once, so that there's more memory than one object needs.
+            answer.SetResult();
+            await Task.WhenAll(subscribing);
+            WaitUntilSent();
+            await WriteOneByOneAsync(100);
+            long before = GC.GetTotalAllocatedBytes(precise: true);
+
+            await WriteOneByOneAsync(300);
+
+            Assert.InRange((GC.GetTotalAllocatedBytes(precise: true) - before) / 300, 0, 20);
+
+            async Task WriteOneByOneAsync(int count)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    await WriteAsync(1);
+                    WaitUntilSent();
+                }
+            }
+
+            async ValueTask WriteAsync(int count)
+            {
+                for (int i = 0; i < count; i++, written++)
+                {
+                    await group.WriteAsync(payload, Cancel);
+                }
+            }
+
+            void WaitUntilSent()
+            {
+                long start = Stopwatch.GetTimestamp();
+                while (Volatile.Read(ref sent) < written * 3 * 2) // To each subscriber, its fields and then its payload.
+                {
+                    Assert.True(Stopwatch.GetElapsedTime(start) < TimeSpan.FromSeconds(5));
+                    Thread.Sleep(0);
+                }
+            }
+        }
     }
 
     private sealed class FakeConnection(Func<Task<ITransportStream>> open) : ITransportConnection
