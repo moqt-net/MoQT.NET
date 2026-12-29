@@ -32,7 +32,29 @@ public class MoqtOptionsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxObjectPropertiesSize = -1 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxWaitingDatagrams = -1 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxWaitingDatagrams = 65_537 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxRequestHeadersSize = 1023 });
     }
+
+    // RFC 6454, section 6.2, "ASCII Serialization of an Origin".
+    [Theory]
+    [InlineData("https://example.com", true)]
+    [InlineData("http://localhost:5000", true)]
+    [InlineData("https://[::1]:5000", true)]
+    [InlineData("https://xn--mller-kva.example", true)]
+    [InlineData("https://m\u00fcller.example", false)]
+    [InlineData("https://example.com/", false)]
+    [InlineData("https://example.com/a", false)]
+    [InlineData("https://example.com:443", false)] // Browsers leave out the usual port.
+    [InlineData("https://Example.com", false)]
+    [InlineData("https://me@example.com", false)]
+    [InlineData("https://*.example.com", false)]
+    [InlineData("example.com", false)]
+    [InlineData("*", false)]
+    [InlineData("null", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Only_what_a_browser_sends_can_be_allowed(string? origin, bool isValid) =>
+        Assert.Equal(isValid, Record.Exception(() => new MoqtOptions { AllowedOrigins = [origin!] }) is null);
 
     [Fact]
     public void The_defaults_inside_a_session_are_as_documented()

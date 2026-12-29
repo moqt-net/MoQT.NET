@@ -12,7 +12,7 @@ public class MoqtDraftTests
     {
         var draft = MoqtDraft.FromAlpn(Encoding.ASCII.GetBytes(alpn));
 
-        Assert.Equal(number, draft.Number);
+        Assert.Equal(number, draft!.Number);
         Assert.Equal(alpn, Encoding.ASCII.GetString(draft.Alpn));
     }
 

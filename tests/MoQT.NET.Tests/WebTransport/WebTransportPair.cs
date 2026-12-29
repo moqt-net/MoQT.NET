@@ -12,14 +12,7 @@ internal static class WebTransportPair
         var accepted = new TaskCompletionSource();
         var there = new WebTransportConnection(server, options, AcceptAsync);
         var here = new WebTransportConnection(client, options, (_, _, _, _) => throw new InvalidOperationException());
-        await here.PeerSettings.WaitAsync(cancel);
-
-        ITransportStream stream = await client.OpenStreamAsync(bidirectional: true, priority: 1, cancel);
-        await stream.WriteAsync(HttpWriter.WriteFrame(HttpFrameType.Headers, HttpHeaders.Write((":method", "CONNECT"))), endStream: false);
-        var reader = new HttpReader(stream.ReadAsync);
-        var request = new HttpRequestStream(reader, (await reader.ReadFrameAsync())!.Value);
-        Assert.Equal([(":status", "200")], await request.ReadHeadersAsync(100));
-        here.Start(stream, request, id: 0, MoqtDraft.Draft22);
+        Assert.Equal("200", await AskAsync(client, here, MoqtDraft.Draft22, id: 0, (":method", "CONNECT")));
         await accepted.Task.WaitAsync(cancel);
 
         // The session sees these too, and lets them go: both control streams, and the request.
@@ -35,5 +28,28 @@ internal static class WebTransportPair
             connection.Start(stream, request, id, MoqtDraft.Draft22);
             accepted.SetResult();
         }
+    }
+
+    /// <summary>Sends a request, starts the session if that's accepted, and returns the status.</summary>
+    /// <param name="client">The connection.</param>
+    /// <param name="session">The session over it.</param>
+    /// <param name="draft">The session's draft.</param>
+    /// <param name="id">The ID that the stream of the request will have.</param>
+    /// <param name="headers">The headers of the request.</param>
+    public static async Task<string> AskAsync(ITransportConnection client, WebTransportConnection session, MoqtDraft draft, ulong id, params (string, string)[] headers)
+    {
+        CancellationToken cancel = TestContext.Current.CancellationToken;
+        await session.PeerSettings.WaitAsync(cancel);
+        ITransportStream stream = await client.OpenStreamAsync(bidirectional: true, priority: 1, cancel);
+        await stream.WriteAsync(HttpWriter.WriteFrame(HttpFrameType.Headers, HttpHeaders.Write(headers)), endStream: false);
+        var reader = new HttpReader(stream.ReadAsync);
+        var request = new HttpRequestStream(reader, (await reader.ReadFrameAsync())!.Value);
+        string status = (await request.ReadHeadersAsync(1000))!.First(header => header.Name == ":status").Value;
+        if (status == "200")
+        {
+            session.Start(stream, request, id, draft);
+        }
+
+        return status;
     }
 }
