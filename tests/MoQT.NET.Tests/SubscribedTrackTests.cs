@@ -8,6 +8,7 @@ public class SubscribedTrackTests
     private static readonly TrackName s_name = new(["live", "room-1"], "chat");
 
     private InMemoryConnection? _publisher;
+    private Subscription? _subscription;
 
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
@@ -232,12 +233,14 @@ public class SubscribedTrackTests
         Assert.True(publication.TrySend(new(0, GroupId: 2, ObjectId: 5, null, new byte[] { 2 })));
         Assert.Equal((2, 5, 2), await NextAsync());
         Assert.True(publication.TrySend(new(0, GroupId: 2, ObjectId: 6, null, default, ObjectStatus.EndOfGroup))); // It isn't data.
+        await Wait.UntilAsync(() => _subscription!.Unread.Datagrams == 1);
         await sender.WriteAsync(1, new byte[] { 3 });
         Assert.Equal((1, 1, 3), await NextAsync());
 
+        int unread = _subscription!.Unread.Datagrams; // The one without data can still wait.
         Assert.True(publication.TrySend(new(0, GroupId: 3, ObjectId: 0, null, new byte[] { 4 })));
         await sender.EndAsync();
-        await Task.Delay(200, Cancel);
+        await Wait.UntilAsync(() => _subscription.Unread.Datagrams == unread + 1);
         await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
         Assert.Equal((3, 0, 4), await NextAsync());
         Assert.False(await objects.MoveNextAsync());
@@ -275,9 +278,9 @@ public class SubscribedTrackTests
 
         await SendGroupAsync(publication, 1);
         await SendGroupAsync(publication, 2);
-        await Task.Delay(200, Cancel);
+        await Wait.UntilAsync(() => _subscription!.Unread == (2, 4));
         await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
-        await Task.Delay(200, Cancel);
+        await _subscription!.Done.WaitAsync(Cancel);
 
         int[] groups = await track.Select(item => (int)item.Group).ToArrayAsync(Cancel);
         Assert.Equal([7, 1, 7, 2, 7, 7], groups);
@@ -347,9 +350,10 @@ public class SubscribedTrackTests
     private async Task<(SubscribedTrack Track, Publication Publication, MoqtSession Publisher)> SubscribeAsync(Delivery? delivery = null)
     {
         (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft: 22);
-        Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(s_name, delivery, Cancel);
+        Task<Subscription> subscribing = subscriber.RequestTrackAsync(s_name, (delivery ?? Delivery.Complete).ToParameters(), Cancel);
         Publication publication = await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), []);
-        return (await subscribing, publication, publisher);
+        _subscription = await subscribing;
+        return (new(_subscription), publication, publisher);
     }
 
     private async Task<(MoqtSession Publisher, MoqtSession Subscriber)> ConnectAsync(int draft)
