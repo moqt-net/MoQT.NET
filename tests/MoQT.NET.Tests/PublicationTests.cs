@@ -568,7 +568,7 @@ public class PublicationTests
 #endif
     public async Task Sending_objects_of_a_live_track_allocates_nothing()
     {
-        var connection = new FakeConnection(() => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0)));
+        var connection = new FakeConnection(_ => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0)));
         var publication = new Publication(connection, new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: [0x02, 0x7f]);
         SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
         byte[] payload = new byte[100];
@@ -587,7 +587,7 @@ public class PublicationTests
     public void Sending_objects_in_datagrams_allocates_nothing()
     {
         var publication = new Publication(
-            new FakeConnection(() => throw new NotSupportedException()), new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: [0x02, 0x7f]);
+            new FakeConnection(_ => throw new NotSupportedException()), new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: [0x02, 0x7f]);
         byte[] payload = new byte[1000];
         Assert.True(publication.TrySend(new(0, GroupId: 1, ObjectId: 1000, Priority: null, payload))); // The longest one makes room for the others.
         long before = GC.GetAllocatedBytesForCurrentThread();
@@ -662,6 +662,40 @@ public class PublicationTests
         Assert.Equal("0b0003" + "02" + streams + "00", await ReadAsync(request, count: 100));
     }
 
+    // Writing to a live track never waits, so it doesn't do the work of dropping a group either.
+    [Fact]
+    public async Task Giving_up_a_group_leaves_the_work_to_other_threads()
+    {
+        var connection = new FakeConnection(new TaskCompletionSource<ITransportStream>().Task.WaitAsync); // The other side has no room for another stream.
+        var publication = new Publication(connection, new(new WaitingStream()), trackAlias: 1, new(), largest: null, properties: []);
+        var queue = new GroupQueue();
+        for (ulong id = 0; id < 100; id++)
+        {
+            var item = new QueuedObject();
+            item.Fill(id, payload: [], since: 0, uses: 1);
+            queue.Add(item);
+        }
+
+        int writer = Environment.CurrentManagedThreadId, dropped = 0;
+        bool isGivingUp = false, wasHere = false;
+        Task sending = queue.SendAsync(
+            _ => publication.OpenSubgroup(groupId: 0),
+            _ =>
+            {
+                dropped++;
+                wasHere |= Volatile.Read(ref isGivingUp) && Environment.CurrentManagedThreadId == writer;
+            });
+
+        Volatile.Write(ref isGivingUp, true);
+        queue.GiveUp();
+        Volatile.Write(ref isGivingUp, false);
+
+        queue.End();
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        Assert.Equal(100, dropped);
+        Assert.False(wasHere);
+    }
+
     // Section "PUBLISH_DONE". TOO_FAR_BEHIND is 0x5.
     [Fact]
     public async Task Only_the_first_reason_for_the_end_counts()
@@ -713,7 +747,7 @@ public class PublicationTests
     {
         int count = 0;
         var room = new SemaphoreSlim(0);
-        var connection = new FakeConnection(async () =>
+        var connection = new FakeConnection(async _ =>
         {
             Interlocked.Increment(ref count);
             await room.WaitAsync(Cancel);
@@ -768,7 +802,7 @@ public class PublicationTests
     public async Task A_stream_that_opens_too_late_isnt_used()
     {
         var isOpen = new TaskCompletionSource();
-        var connection = new FakeConnection(async () =>
+        var connection = new FakeConnection(async _ =>
         {
             await isOpen.Task; // Just too late to notice that nobody wants the stream any more.
             return await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
@@ -910,7 +944,7 @@ public class PublicationTests
         public async Task Publishing_objects_to_several_subscribers_allocates_nothing()
         {
             int written = 0, sent = 0;
-            var connection = new FakeConnection(() => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0, () => Interlocked.Increment(ref sent))));
+            var connection = new FakeConnection(_ => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0, () => Interlocked.Increment(ref sent))));
             var track = new PublishedTrack(s_track, Delivery.Live(TimeSpan.FromSeconds(30)));
             var answer = new TaskCompletionSource();
             Task[] subscribing = [.. Enumerable.Range(0, 3).Select(_ => track.AddSubscriberAsync(async (_, properties, _) =>
@@ -960,7 +994,7 @@ public class PublicationTests
         }
     }
 
-    private sealed class FakeConnection(Func<Task<ITransportStream>> open) : ITransportConnection
+    private sealed class FakeConnection(Func<CancellationToken, Task<ITransportStream>> open) : ITransportConnection
     {
         public MoqtDraft Draft => MoqtDraft.Draft22;
 
@@ -970,7 +1004,7 @@ public class PublicationTests
 
         public DatagramPool Pool => throw new NotSupportedException();
 
-        public Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken) => open();
+        public Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken) => open(cancellationToken);
 
         public Task<ITransportStream> AcceptStreamAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
 
