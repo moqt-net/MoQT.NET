@@ -168,15 +168,7 @@ public sealed class QuicConnectionTests : IDisposable
             // Which MsQuic would let go on for as long as there is memory.
         }
 
-        await WaitUntilAsync(() => client.TrySendDatagram(largest, Timeout.InfiniteTimeSpan));
-    }
-
-    private static async Task WaitUntilAsync(Func<bool> condition)
-    {
-        while (!condition())
-        {
-            await Task.Delay(1, Cancel);
-        }
+        await Wait.UntilAsync(() => client.TrySendDatagram(largest, Timeout.InfiniteTimeSpan));
     }
 
     private QuicListener Listen(params MoqtDraft[] drafts) =>

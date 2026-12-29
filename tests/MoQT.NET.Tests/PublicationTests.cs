@@ -145,7 +145,6 @@ public class PublicationTests
                 break;
             case "cancel":
                 stream.StopReading((ulong)StreamError.Cancelled);
-                await Task.Delay(50, Cancel);
                 break;
             case "end":
                 await (await publishing).EndAsync(PublishDoneStatus.TrackEnded, "");
@@ -156,8 +155,15 @@ public class PublicationTests
                 break;
         }
 
-        await OpenAsync("030007" + "04" + Track + "00");
-        await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel);
+        Task<SubscribeRequest> next = session.ReadRequestsAsync(Cancel).FirstAsync(Cancel).AsTask();
+        for (int id = 4; !next.IsCompleted; id += 2) // Nothing tells when the session has noticed the end, so it can still refuse some.
+        {
+            Task<string> refusal = ReadAsync(await OpenAsync("030007" + $"{id:x2}" + Track + "00"), count: 1);
+            await Task.WhenAny(next, refusal);
+            await Task.WhenAny(next, Task.Delay(id, Cancel));
+        }
+
+        await next;
         Assert.False(session.Closed.IsCompleted);
     }
 
@@ -534,7 +540,6 @@ public class PublicationTests
         SubgroupSender sender = publication.OpenSubgroup(groupId: 5, priority: 3, startsSubgroup: false, endsGroup: true);
         await sender.WriteAsync(2, new byte[] { 1 });
         await sender.EndAsync();
-        await Task.Delay(50, Cancel);
         Assert.False(sender.Arrived.IsCompleted);
 
         Assert.Equal("18" + "01" + "05" + "03" + "020101", await ReadAsync(await _client.AcceptStreamAsync(Cancel), count: 100));
@@ -762,7 +767,12 @@ public class PublicationTests
             await SendAsync(request, "020004" + "02" + "01" + "2300");
         }
 
-        await Task.Delay(100, Cancel);
+        byte[] answers = new byte[2 * 7]; // The second change waits after its answer, because the first fill still does.
+        for (int read = 0; read < answers.Length;)
+        {
+            read += await request.ReadAsync(answers.AsMemory(read));
+        }
+
         Assert.Equal(1, count);
         room.Release(5);
         for (int i = 0; i < 5; i++)
@@ -776,13 +786,14 @@ public class PublicationTests
     public async Task Only_so_many_requests_can_wait()
     {
         MoqtSession session = await StartAsync();
-        for (ulong i = 0; i < 1000; i++)
+        var answers = new List<Task<string>>();
+        for (ulong i = 0; i <= 1000; i++)
         {
-            await AskAsync(i);
+            answers.Add(ReadAsync(await AskAsync(i), count: 100));
         }
 
-        await Task.Delay(200, Cancel); // Streams can overtake each other.
-        Assert.Equal("09" + "83e9", (await ReadAsync(await AskAsync(1000), count: 100))[6..12]); // It can try again after a second.
+        string refusal = await await Task.WhenAny(answers); // Of any of them, because streams can overtake each other.
+        Assert.Equal("09" + "83e9", refusal[6..12]); // It can try again after a second.
         await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
         await AskAsync(1001);
         Assert.Equal(1000, await session.ReadRequestsAsync(Cancel).Take(1000).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));

@@ -242,7 +242,6 @@ public class PublishedTrackTests
         await giveUp.CancelAsync();
         Assert.Equal(!isLive, await Record.ExceptionAsync(() => cancelled) is OperationCanceledException);
         Task writing = group.WriteAsync(new byte[] { 5 }, Cancel).AsTask();
-        await Task.Delay(100, Cancel);
         Assert.Equal(isLive, writing.IsCompleted);
 
         if (isLive)

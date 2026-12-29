@@ -26,7 +26,7 @@ public class GroupQueueTests
         Task sending = queue.SendAsync(Open, sent.Add);
         queue.Add(objects[1]);
         queue.Add(objects[2]);
-        await Task.Delay(50, Cancel);
+        await Wait.UntilAsync(() => sent.Count == 3);
         Assert.False(sending.IsCompleted);
 
         queue.End();
@@ -34,11 +34,10 @@ public class GroupQueueTests
 
         if (hasSubscriber)
         {
-            await Task.Delay(50, Cancel);
-            Assert.False(sending.IsCompleted); // Not before everything has arrived.
             SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
             foreach (QueuedObject item in objects)
             {
+                Assert.False(sending.IsCompleted); // Not before everything has arrived.
                 Assert.True(await reader.ReadAsync());
                 Assert.Equal((item.Id, (ulong)item.Payload.Length), (reader.ObjectId, reader.PayloadLength));
             }
