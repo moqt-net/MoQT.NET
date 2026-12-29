@@ -188,7 +188,7 @@ public class DatagramTests
             await moving;
         }
 
-        Assert.Equal(0, (GC.GetAllocatedBytesForCurrentThread() - before) / 1000);
+        Allocations.AssertNoneSince(before);
     }
 
     private void Send(string bytes) => Assert.True(_server.TrySendDatagram(Convert.FromHexString(bytes), Timeout.InfiniteTimeSpan));
