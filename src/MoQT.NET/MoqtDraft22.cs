@@ -3,10 +3,10 @@ namespace MoQT.NET;
 internal sealed class MoqtDraft22() : MoqtDraft(22)
 {
     // Section "Delivery Timeouts and Data Reliability"
-    public override bool HasTimeoutsOnObjects => true;
+    internal override bool HasTimeoutsOnObjects => true;
 
     /// <summary>Section "LOCATION FILTER Parameter": the filter's type, then its fields.</summary>
-    public override void WriteFilter(MessageWriter writer, LocationFilter filter)
+    internal override void WriteFilter(MessageWriter writer, LocationFilter filter)
     {
         writer.WriteNumber((ulong)filter.Type);
         if (filter.Type == LocationFilterType.RelativeStart)
@@ -17,7 +17,7 @@ internal sealed class MoqtDraft22() : MoqtDraft(22)
         filter.WriteFields(writer);
     }
 
-    public override LocationFilter ReadFilter(ref MessageReader reader)
+    internal override LocationFilter ReadFilter(ref MessageReader reader)
     {
         ulong number = reader.ReadNumber();
         var type = (LocationFilterType)number;
@@ -30,7 +30,7 @@ internal sealed class MoqtDraft22() : MoqtDraft(22)
     }
 
     // Sections "SUBSCRIBE", "SUBSCRIBE_OK", "PUBLISH" and "REQUEST_OK".
-    public override ReadOnlySpan<ParameterType> ParametersOf(ParameterScope scope) => scope switch
+    internal override ReadOnlySpan<ParameterType> ParametersOf(ParameterScope scope) => scope switch
     {
         ParameterScope.Subscribe =>
         [
@@ -59,5 +59,5 @@ internal sealed class MoqtDraft22() : MoqtDraft(22)
     };
 
     // Section "PUBLISH": the parameters are "the publisher's initial settings for the subscription".
-    public override MessageParameters ChooseWishes(MessageParameters offer, MessageParameters answer) => offer;
+    internal override MessageParameters ChooseWishes(MessageParameters offer, MessageParameters answer) => offer;
 }

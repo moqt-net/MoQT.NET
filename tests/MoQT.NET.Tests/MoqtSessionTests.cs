@@ -222,10 +222,11 @@ public class MoqtSessionTests
     {
         var fault = new InvalidOperationException();
 
-        Exception reason = await Assert.ThrowsAnyAsync<Exception>(
+        MoqtException reason = await Assert.ThrowsAnyAsync<MoqtException>(
             () => MoqtSession.StartAsync(new FaultyConnection(_client, fault), isServer: false, new(), Cancel));
 
-        Assert.Same(fault, reason);
+        Assert.Same(fault, reason.InnerException);
+        Assert.Equal(0x1ul, reason.ErrorCode);
         Assert.Equal(0x1ul, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
     }
 

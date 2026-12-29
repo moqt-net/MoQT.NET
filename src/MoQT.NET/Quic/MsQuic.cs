@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace MoQT.NET.Quic;
@@ -46,6 +47,20 @@ internal static unsafe class MsQuic
 
     /// <summary>MsQuic's worker threads, shared by every connection in the process.</summary>
     public static readonly nint Registration = OpenRegistration();
+
+    /// <summary>Loads MsQuic, and says what to do if it isn't there. Whoever needs it first calls this.</summary>
+    public static void Load()
+    {
+        try
+        {
+            RuntimeHelpers.RunClassConstructor(typeof(MsQuic).TypeHandle);
+        }
+        catch (TypeInitializationException e)
+        {
+            throw new QuicException(
+                "MsQuic 2 doesn't load. On Linux and macOS, install libmsquic. On Windows, msquic.dll comes with .NET.", inner: e.InnerException);
+        }
+    }
 
     public static void ThrowIfFailed(int status, string action)
     {

@@ -17,6 +17,7 @@ internal sealed unsafe class QuicConfiguration : IDisposable
 
     private QuicConfiguration(MoqtDraft[] drafts, MsQuic.CredentialConfig credential)
     {
+        MsQuic.Load();
         nint handle;
         MsQuic.Settings settings = new()
         {
