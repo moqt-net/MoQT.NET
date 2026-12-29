@@ -31,7 +31,7 @@ internal sealed class InMemoryConnection : ITransportConnection
     public static (InMemoryConnection Client, InMemoryConnection Server) CreatePair(MoqtDraft? draft = null)
     {
         draft ??= MoqtDraft.Draft22;
-        var ended = new CancellationTokenSource();
+        var ended = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken); // If the test takes too long, nothing waits any more.
         var client = new InMemoryConnection(ended, draft);
         var server = new InMemoryConnection(ended, draft) { _peer = client };
         client._peer = server;
