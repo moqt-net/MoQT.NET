@@ -157,6 +157,31 @@ public class PublishedTrackTests
         Assert.Equal(isSessionLost, subscriber.Closed.IsCompleted);
     }
 
+    // Section "GOAWAY": it "does not impact subscription state", but there are no new requests. GOING_AWAY is 0x6.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_offer_that_came_before_a_goodbye_can_still_be_accepted(bool isFromPublisher)
+    {
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync();
+        await using var track = new PublishedTrack(s_name);
+        Task publishing = publisher.PublishAsync(track, Cancel);
+        PublishRequest offer = await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+        (MoqtSession leaving, MoqtSession told) = isFromPublisher ? (publisher, subscriber) : (subscriber, publisher);
+
+        Task goodbye = leaving.GoAwayAsync();
+        await told.GoingAway.WaitAsync(Cancel);
+
+        await using SubscribedTrack subscribed = await offer.AcceptAsync();
+        await publishing;
+        await track.StartGroup().WriteAsync(new byte[] { 1 }, Cancel);
+        Assert.Equal(1, (await subscribed.FirstAsync(Cancel)).Payload.Span[0]);
+        Assert.Equal(RequestError.GoingAway, (await Assert.ThrowsAsync<RequestException>(() => told.SubscribeAsync(new(["a"], "b"), cancellationToken: Cancel))).Error);
+        Assert.False(goodbye.IsCompleted);
+        await told.DisposeAsync();
+        await goodbye.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+    }
+
     [Fact]
     public async Task A_request_for_a_track_that_has_just_ended_can_still_be_rejected()
     {

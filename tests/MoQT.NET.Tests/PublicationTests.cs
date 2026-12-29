@@ -206,10 +206,10 @@ public class PublicationTests
 
     // Section "GOAWAY". In draft 18 it says which requests it's too late for, and later ones "MUST be rejected". GOING_AWAY is 0x6.
     [Theory]
-    [InlineData(22, "00", "10000b" + "08" + "6d6f71743a2f2f62" + "9388")]
-    [InlineData(18, "00", "10000c" + "08" + "6d6f71743a2f2f62" + "9388" + "02")]
-    [InlineData(18, "04", "10000c" + "08" + "6d6f71743a2f2f62" + "9388" + "06")]
-    [InlineData(18, null, "10000c" + "08" + "6d6f71743a2f2f62" + "9388" + "00")]
+    [InlineData(22, "00", "10000d" + "0a" + "6d6f71743a2f2f622f78" + "9388")]
+    [InlineData(18, "00", "10000e" + "0a" + "6d6f71743a2f2f622f78" + "9388" + "02")]
+    [InlineData(18, "04", "10000e" + "0a" + "6d6f71743a2f2f622f78" + "9388" + "06")]
+    [InlineData(18, null, "10000e" + "0a" + "6d6f71743a2f2f622f78" + "9388" + "00")]
     public async Task A_server_can_send_its_client_to_a_new_session(int draft, string? requestId, string goaway)
     {
         (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
@@ -222,7 +222,7 @@ public class PublicationTests
             await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
         }
 
-        _ = session.GoAwayAsync("moqt://b", TimeSpan.FromMilliseconds(5000));
+        _ = session.GoAwayAsync(TimeSpan.FromSeconds(5), new("moqt://b/x"));
 
         Assert.Equal(goaway, await ReadAsync(control, count: 100));
     }
@@ -231,7 +231,7 @@ public class PublicationTests
     public async Task Requests_that_come_after_a_goaway_are_turned_down()
     {
         MoqtSession session = await StartAsync();
-        _ = session.GoAwayAsync("", TimeSpan.Zero);
+        _ = session.GoAwayAsync();
 
         ITransportStream request = await OpenAsync("030007" + "00" + Track + "00");
 
