@@ -114,9 +114,10 @@ internal sealed class QuicListener : IDisposable
             local[0] = local[1] = 0;
         }
 
-        fixed (MsQuic.Buffer* alpns = QuicConfiguration.ToAlpns(_options.Drafts))
+        MsQuic.Buffer[] names = QuicConfiguration.ToAlpns(_options.Drafts, isServer: true);
+        fixed (MsQuic.Buffer* alpns = names)
         {
-            MsQuic.ThrowIfFailed(MsQuic.Api->ListenerStart(_handle, alpns, (uint)_options.Drafts.Count, local), $"Listening on UDP port {address.Port}, which another program may use,");
+            MsQuic.ThrowIfFailed(MsQuic.Api->ListenerStart(_handle, alpns, (uint)names.Length, local), $"Listening on UDP port {address.Port}, which another program may use,");
         }
 
         // Read the port back, since MsQuic may have picked it. In a socket address it always follows the family.

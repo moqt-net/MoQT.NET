@@ -34,7 +34,7 @@ internal static class WebTransportHandshake
 
         async Task AnswerAsync(WebTransportConnection connection, ITransportStream stream, HttpRequestStream request, ulong id)
         {
-            if (await request.ReadHeadersAsync(HttpConnection.MaxFrameLength).ConfigureAwait(false) is not { } headers)
+            if (await request.ReadHeadersAsync(options.MaxRequestHeadersSize).ConfigureAwait(false) is not { } headers)
             {
                 return;
             }

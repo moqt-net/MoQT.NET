@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Channels;
+using MoQT.NET.WebTransport;
 
 namespace MoQT.NET.Quic;
 
@@ -53,8 +54,11 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     /// <summary>Completes when both sides can send, or fails if they never can.</summary>
     public Task Connected => _connected.Task;
 
-    /// <summary>The draft both sides agreed on.</summary>
+    /// <summary>The draft both sides agreed on. There is none yet if <see cref="IsHttp"/>.</summary>
     public MoqtDraft Draft { get; private set; } = null!; // Set before it's connected.
+
+    /// <summary>Whether the client speaks HTTP/3, as browsers do. Set before it's connected.</summary>
+    public bool IsHttp { get; private set; }
 
     /// <summary>How many bytes a datagram can hold now. It changes with the network path.</summary>
     public int MaxDatagramSize { get; private set; }
@@ -260,7 +264,8 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
             return;
         }
 
-        Draft = MoqtDraft.FromAlpn(alpn);
+        IsHttp = alpn.SequenceEqual(HttpConnection.Alpn);
+        Draft = MoqtDraft.FromAlpn(alpn)!;
         if (MaxDatagramSize == 0 && TakesDatagrams())
         {
             MaxDatagramSize = SmallestPath; // MsQuic only tells a server once it has found out more about the path.

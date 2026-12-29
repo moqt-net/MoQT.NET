@@ -3,13 +3,17 @@ using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
+using MoQT.NET.WebTransport;
 
 namespace MoQT.NET;
 
 /// <summary>Accepts sessions from clients, on all addresses of this machine. Take them with <c>await foreach</c>.</summary>
 /// <remarks>
+/// Clients can use plain QUIC or, like browsers, WebTransport. Web pages can only connect from the websites in <see cref="MoqtOptions.AllowedOrigins"/>.
+/// <para>
 /// The other side of a session can make it hold up to 48 MiB with the default <see cref="MoqtOptions"/>, if the application doesn't read
 /// what arrives. So limit how many sessions you take at once, or how many each client can have.
+/// </para>
 /// <para>
 /// On Windows, the private key of a certificate can't be only in memory, as it is after reading PEM files, because Windows itself uses the key.
 /// Load the certificate from a PFX file or from the Windows certificate store.
@@ -19,6 +23,7 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
 {
     private readonly ConcurrentDictionary<QuicConnection, MoqtSession?> _waiting = new(); // With its session, once it has started.
     private readonly Channel<QuicConnection> _started = Channel.CreateUnbounded<QuicConnection>();
+    private readonly CancellationTokenSource _over = new();
     private readonly QuicListener _listener;
     private readonly MoqtOptions _options;
 
@@ -42,6 +47,16 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
 
     /// <summary>Tells about each client that connected but didn't start a session, and why. The listener goes on.</summary>
     public event EventHandler<MoqtException>? ClientFailed;
+
+    /// <summary>
+    /// Decides whether the pages of a website, like https://example.com, can connect if <see cref="MoqtOptions.AllowedOrigins"/> isn't set.
+    /// Without this, none can.
+    /// </summary>
+    /// <remarks>
+    /// It's called for each page that connects, maybe for several at the same time. If it throws, only that page is refused, and <see cref="ClientFailed"/> says why.
+    /// It can be changed at any time, and then counts for the pages that connect from then on.
+    /// </remarks>
+    public Func<string, bool>? IsOriginAllowed { get; set; }
 
     /// <summary>The UDP port.</summary>
     public int Port => _listener.Port;
@@ -72,9 +87,10 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
     {
         _listener.Dispose();
         _started.Writer.TryComplete();
-        QuicConnection[] left = [.. _waiting.Keys];
+        KeyValuePair<QuicConnection, MoqtSession?>[] left = [.. _waiting];
         _waiting.Clear();
-        await Task.WhenAll(left.Select(connection => connection.CloseAsync(errorCode: 0))).ConfigureAwait(false);
+        await _over.CancelAsync().ConfigureAwait(false); // Those that are still starting close themselves.
+        await Task.WhenAll(left.Select(one => one.Value?.CloseAsync() ?? one.Key.Closed)).ConfigureAwait(false);
     }
 
     private static X509Certificate2Collection ToList(X509Certificate2 certificate, X509Certificate2Collection? chain)
@@ -89,22 +105,43 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
         return [certificate, .. (chain ?? []).Where(other => !other.Equals(certificate)).Select(other => X509CertificateLoader.LoadCertificate(other.RawData))];
     }
 
+    /// <summary>Whether the pages of a website can connect.</summary>
+    /// <exception cref="MoqtException">The application's own check failed.</exception>
+    internal bool Allows(string origin)
+    {
+        try
+        {
+            return _options.AllowedOrigins?.Contains(origin) ?? IsOriginAllowed?.Invoke(origin) ?? false;
+        }
+        catch (Exception e)
+        {
+            throw new MoqtException($"{nameof(IsOriginAllowed)} failed, so a page was refused.", inner: e);
+        }
+    }
+
     private async Task StartAsync(QuicConnection connection)
     {
+        ITransportConnection transport = connection;
         _waiting[connection] = null;
-        using var limit = new CancellationTokenSource(_options.HandshakeTimeout);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(_over.Token);
+        limit.CancelAfter(_options.HandshakeTimeout);
         try
         {
             await connection.Connected.WaitAsync(limit.Token).ConfigureAwait(false);
-            _waiting[connection] = await MoqtSession.StartAsync(connection, isServer: true, new(), limit.Token, _options).ConfigureAwait(false);
+            if (connection.IsHttp)
+            {
+                transport = await WebTransportHandshake.AcceptAsync(connection, _options, Allows, limit.Token).ConfigureAwait(false);
+            }
+
+            _waiting[connection] = await MoqtSession.StartAsync(transport, isServer: true, new(), limit.Token, _options).ConfigureAwait(false);
             if (!_started.Writer.TryWrite(connection))
             {
-                await connection.CloseAsync(errorCode: 0).ConfigureAwait(false); // The listener was disposed of meanwhile.
+                await transport.CloseAsync(errorCode: 0).ConfigureAwait(false); // The listener was disposed of meanwhile.
             }
         }
         catch (Exception e)
         {
-            await connection.CloseAsync(errorCode: 0).ConfigureAwait(false);
+            await transport.CloseAsync(errorCode: 0).ConfigureAwait(false);
             if (_waiting.TryRemove(connection, out _))
             {
                 ClientFailed?.Invoke(this, e as MoqtException ?? new MoqtException("The client didn't start its session in time.", inner: e));
