@@ -54,9 +54,8 @@ public class SubgroupTests
         Assert.True(await reader.ReadAsync());
         Assert.Equal((3ul, 2ul, true), (reader.ObjectId, reader.PayloadLength, reader.Properties.IsEmpty));
 
-        Assert.True(await reader.ReadAsync()); // Passes over the payload that nobody read.
+        Assert.False(await reader.ReadAsync()); // Passes over the payload that nobody read, and the object that only has a status.
         Assert.Equal((4ul, ObjectStatus.EndOfTrack, 0ul), (reader.ObjectId, reader.Status, reader.PayloadLength));
-        Assert.False(await reader.ReadAsync());
         await writing;
 
         async Task WriteAsync()
@@ -215,6 +214,27 @@ public class SubgroupTests
         }
 
         Allocations.AssertNoneSince(before);
+    }
+
+    // An application can get this wrong, and must not disturb anyone else's reads by it.
+    [Fact]
+    public async Task Awaiting_a_read_twice_or_two_at_once_is_an_error()
+    {
+        var stream = new WaitingStream();
+        var reader = new SubgroupReader(new TransportReader(stream), Header(hasProperties: false));
+        ValueTask<bool> first = reader.ReadAsync();
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await reader.ReadAsync());
+        ValueTask<int> second = reader.ReadPayloadAsync(new byte[1]);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await second);
+        stream.Send([0, 1]);
+        Assert.True(await first);
+
+        ValueTask<int> next = reader.ReadPayloadAsync(new byte[1]);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await first);
+        stream.Send([0xaa]);
+
+        Assert.Equal(1, await next);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await next);
     }
 
     // The state of a read is used again by later ones, also if the read failed.

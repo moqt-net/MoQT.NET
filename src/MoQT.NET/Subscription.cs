@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
 
@@ -54,7 +55,13 @@ internal sealed class Subscription(
     public bool IsComplete { get; private set; }
 
     /// <summary>Waits for each part of the track that the other side sends, until there is no more.</summary>
-    public IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync(CancellationToken cancellationToken) => _subgroups.Reader.ReadAllAsync(cancellationToken);
+    public async IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        while (await ReadSubgroupAsync(cancellationToken).ConfigureAwait(false) is { } subgroup)
+        {
+            yield return subgroup;
+        }
+    }
 
     /// <summary>
     /// Waits for the next of these parts. Returns null if there are no more.
@@ -66,9 +73,13 @@ internal sealed class Subscription(
         {
             lock (_subgroups)
             {
-                if (_subgroups.Reader.TryRead(out _current) && !SkipCurrentIfOld())
+                if (_subgroups.Reader.TryRead(out SubgroupReader? next))
                 {
-                    return _current;
+                    _current = Timeouts.IsLive ? next : null;
+                    if (!SkipCurrentIfOld())
+                    {
+                        return next;
+                    }
                 }
             }
         }

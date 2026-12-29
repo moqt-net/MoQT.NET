@@ -108,6 +108,72 @@ public class SubscribedTrackTests
         Assert.Equal(isLive ? 0x5ul : 0x2ul, error.ErrorCode);
     }
 
+    [Theory]
+    [InlineData(18)]
+    [InlineData(22)]
+    public async Task Large_objects_can_be_read_piece_by_piece(int draft)
+    {
+        var published = new PublishedTrack(s_name);
+        SubscribedTrack track = await SubscribeAsync(published, draft: draft);
+        Task writing = WriteAsync();
+        byte[] buffer = new byte[30_000];
+        var sizes = new List<(int, ulong)>();
+
+        await foreach (SubgroupReader group in track.ReadSubgroupsAsync(Cancel))
+        {
+            while (await group.ReadAsync())
+            {
+                int size = 0;
+                while (await group.ReadPayloadAsync(buffer) is > 0 and int count)
+                {
+                    Assert.All(buffer[..count], value => Assert.Equal(7, value));
+                    size += count;
+                }
+
+                Assert.Equal((ulong)size, group.PayloadLength);
+                sizes.Add((size, group.ObjectId));
+            }
+        }
+
+        Assert.Equal([(1_000_000, 0), (3, 1), (1_000_000, 0), (3, 1)], sizes);
+        await writing;
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await track.FirstAsync(Cancel)); // That's the other way to read it.
+
+        async Task WriteAsync()
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                await using GroupWriter group = published.StartGroup();
+                await group.WriteAsync(Enumerable.Repeat((byte)7, 1_000_000).ToArray(), Cancel);
+                await group.WriteAsync(new byte[] { 7, 7, 7 }, Cancel);
+            }
+
+            await published.DisposeAsync();
+        }
+    }
+
+    // Section "Closing Subgroup Streams"
+    [Fact]
+    public async Task Only_the_reader_of_a_group_that_is_cut_off_throws()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        SubgroupSender sender = publication.OpenSubgroup(1);
+        await sender.WriteAsync(0, new byte[] { 1 });
+        await SendGroupAsync(publication, 2);
+        await using IAsyncEnumerator<SubgroupReader> groups = track.ReadSubgroupsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        Assert.True(await groups.MoveNextAsync());
+        SubgroupReader first = groups.Current;
+        Assert.True(await first.ReadAsync());
+        sender.GiveUp();
+
+        Assert.Equal(0x2ul, (await Assert.ThrowsAnyAsync<MoqtException>(async () => await first.ReadAsync())).ErrorCode);
+        Assert.True(await groups.MoveNextAsync());
+        Assert.Equal(2ul, groups.Current.Group);
+
+        await publication.EndAsync(PublishDoneStatus.TooFarBehind, "");
+        Assert.Equal(0x5ul, (await Assert.ThrowsAnyAsync<MoqtException>(async () => await groups.MoveNextAsync())).ErrorCode);
+    }
+
     // Section "Request Cancellation and Rejection"
     [Fact]
     public async Task Disposing_of_it_ends_the_subscription_and_the_loop()
