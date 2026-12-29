@@ -42,7 +42,7 @@ public sealed class MoqtSession : IAsyncDisposable
         _isServer = isServer;
         _options = options;
         _requests = Channel.CreateBounded<SubscribeRequest>(options.MaxPendingRequests);
-        _subscriptions = new(connection.Draft.HasOneSubscriptionPerTrack);
+        _subscriptions = new(options.Time, connection.Draft.HasOneSubscriptionPerTrack);
         (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
         _afterPeerRequests = _nextPeerRequestId;
         GoingAway = WaitForGoawayAsync();
@@ -136,7 +136,7 @@ public sealed class MoqtSession : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         IEnumerable<Task> ending = _publications.Where(one => one.Key.HasEnded).Select(one => one.Value);
-        await Task.WhenAll(ending).WaitAsync(_options.CloseTimeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await Task.WhenAll(ending).WaitAsync(_options.CloseTimeout, _options.Time).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         await CloseAsync().ConfigureAwait(false);
     }
 
@@ -167,7 +167,7 @@ public sealed class MoqtSession : IAsyncDisposable
 
         try
         {
-            await Closed.WaitAsync(timeout ?? Timeout.InfiniteTimeSpan).ConfigureAwait(false);
+            await Closed.WaitAsync(timeout ?? Timeout.InfiniteTimeSpan, _options.Time).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -412,7 +412,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>A stream only counts as earlier for a while after it has arrived, so that one without a header doesn't hold up the others for ever.</summary>
     private async Task WaitForAsync(Task handedOn, Task earlier)
     {
-        await handedOn.WaitAsync(_options.ReorderingTimeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await handedOn.WaitAsync(_options.ReorderingTimeout, _options.Time).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         await earlier.ConfigureAwait(false);
     }
 
@@ -648,7 +648,7 @@ public sealed class MoqtSession : IAsyncDisposable
     private Publication StartPublication(
         RequestStream request, ulong alias, MessageParameters wishes, Location? largest, byte[] properties, Action onOver)
     {
-        var publication = new Publication(_connection, request, alias, wishes, largest, properties);
+        var publication = new Publication(_connection, request, alias, wishes, largest, properties, _options.Time);
         publication.Over.UnsafeRegister(static onOver => ((Action)onOver!)(), onOver);
         _ = RunAsync(RunPublicationAsync(publication));
         return publication;

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using MoQT.NET.Quic;
 
@@ -30,7 +29,8 @@ public sealed class SubgroupReader
     /// <param name="dropped">Stops the stream when it's cancelled.</param>
     internal SubgroupReader(TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null, MoqtOptions? options = null, CancellationToken dropped = default)
     {
-        (_reader, Header, _onViolation, _maxPropertiesSize) = (reader, header, onViolation, (options ?? new()).MaxObjectPropertiesSize);
+        options ??= new();
+        (_reader, Header, _onViolation, _maxPropertiesSize, Since) = (reader, header, onViolation, options.MaxObjectPropertiesSize, options.Time.GetTimestamp());
         _cutOff = dropped.UnsafeRegister(static reader => ((TransportReader)reader!).Cancel(), reader);
         _readObject = _ => CheckAsync(ReadNextAsync());
         _readPayload = buffer => CheckAsync(ReadPartAsync(buffer));
@@ -48,7 +48,7 @@ public sealed class SubgroupReader
     internal SubgroupHeader Header { get; }
 
     /// <summary>When its header arrived.</summary>
-    internal long Since { get; } = Stopwatch.GetTimestamp();
+    internal long Since { get; }
 
     /// <inheritdoc cref="ITransportStream.ReadingEnded"/>
     internal Task Ended => _reader.Ended;

@@ -10,9 +10,10 @@ namespace MoQT.NET;
 /// <param name="wishes">What the subscriber asked for.</param>
 /// <param name="largest">The largest object that the track has had, which some filters start from.</param>
 /// <param name="properties">The track's own properties, as keys and values.</param>
+/// <param name="time">What its limits are measured with, if it isn't the system's clock.</param>
 [SuppressMessage("Design", "CA1001", Justification = "A source without a timer has nothing to dispose of.")]
 internal sealed class Publication(
-    ITransportConnection connection, RequestStream request, ulong trackAlias, MessageParameters wishes, Location? largest, byte[] properties)
+    ITransportConnection connection, RequestStream request, ulong trackAlias, MessageParameters wishes, Location? largest, byte[] properties, TimeProvider? time = null)
 {
     public const byte DefaultPriority = 128; // Sections "SUBSCRIBER PRIORITY Parameter" and "DEFAULT PUBLISHER PRIORITY"
     private const ulong FetchHeaderType = 0x5; // Section "Fetch Header"
@@ -50,6 +51,8 @@ internal sealed class Publication(
 
     /// <summary>How long the track's data can wait, if it's live.</summary>
     public DeliveryTimeouts Timeouts { get; } = new(properties, wishes);
+
+    public TimeProvider Time => time ?? TimeProvider.System;
 
     /// <summary>Whether the first object of a subgroup can have timeouts of its own.</summary>
     public bool HasTimeoutsOnObjects => connection.Draft.HasTimeoutsOnObjects;

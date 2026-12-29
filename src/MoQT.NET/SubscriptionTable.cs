@@ -1,8 +1,9 @@
 namespace MoQT.NET;
 
 /// <summary>Drafts 18 and 22, section "Track Alias": finds the subscription that a stream of objects belongs to.</summary>
+/// <param name="time">What limits are measured with.</param>
 /// <param name="hasOnePerTrack">Whether a track can only have one subscription at a time.</param>
-internal sealed class SubscriptionTable(bool hasOnePerTrack = false)
+internal sealed class SubscriptionTable(TimeProvider time, bool hasOnePerTrack = false)
 {
     private readonly Dictionary<ulong, Subscription> _subscriptions = [];
     private readonly Dictionary<CancellationTokenSource, TrackName> _requests = [];
@@ -85,7 +86,7 @@ internal sealed class SubscriptionTable(bool hasOnePerTrack = false)
                 changed = _changed.Task;
             }
 
-            timeout ??= Task.Delay(limit);
+            timeout ??= Task.Delay(limit, time);
             if (await Task.WhenAny(changed, timeout).ConfigureAwait(false) == timeout)
             {
                 return null;

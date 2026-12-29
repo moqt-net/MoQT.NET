@@ -7,6 +7,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
 {
     private readonly TaskCompletionSource _hasEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _giveUp = CancellationTokenSource.CreateLinkedTokenSource(publication.Over);
+    private ITimer? _timer; // The source's own can't have another clock.
     private ITransportStream? _stream;
     private SubgroupWriter? _writer;
     private CancellationTokenRegistration _cutOff;
@@ -53,7 +54,8 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
                 }
                 else
                 {
-                    _giveUp.CancelAfter(timeout - waited);
+                    _timer ??= publication.Time.CreateTimer(static sender => ((SubgroupSender)sender!).GiveUp(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                    _timer.Change(timeout - waited, Timeout.InfiniteTimeSpan);
                 }
             }
 
@@ -80,10 +82,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         }
         finally
         {
-            if (timeout != Timeout.InfiniteTimeSpan)
-            {
-                _giveUp.CancelAfter(Timeout.InfiniteTimeSpan); // The time until the next object doesn't count.
-            }
+            _timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); // The time until the next object doesn't count.
         }
     }
 
@@ -152,7 +151,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
 
         try
         {
-            await ArriveAsync().WaitAsync(timeout).ConfigureAwait(false);
+            await ArriveAsync().WaitAsync(timeout, publication.Time).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
@@ -161,6 +160,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
             await _hasEnded.Task.ConfigureAwait(false);
         }
 
+        _timer?.Dispose();
         _giveUp.Dispose();
     }
 

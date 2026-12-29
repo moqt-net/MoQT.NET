@@ -241,6 +241,9 @@ public sealed class MoqtOptions
         }
     } = 256;
 
+    /// <summary>What the limits inside a session are measured with. MsQuic has a clock of its own.</summary>
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
+
     /// <summary>
     /// How many streams can wait here for something. It's more than the other side can have open at once, because a stream that was reset
     /// makes room for another one over there, though it can still wait here.
