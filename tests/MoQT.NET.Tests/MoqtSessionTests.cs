@@ -1,3 +1,4 @@
+using System.Text;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
 
@@ -130,9 +131,27 @@ public class MoqtSessionTests
 
         MoqtSession session = await connecting;
         Assert.Equal(new GoawayMessage("moqt://b", Timeout: 5), await session.Goaway.WaitAsync(Cancel));
+        Assert.Equal(new Uri("moqt://b"), await session.GoingAway.WaitAsync(Cancel));
         RequestException refusal = await Assert.ThrowsAsync<RequestException>(() => session.RequestTrackAsync(new(["a"], "b"), new(), Cancel));
         Assert.Equal(0x6ul, (ulong)refusal.Error);
         Assert.False(session.Closed.IsCompleted);
+    }
+
+    // Section "GOAWAY": "If the URI is zero bytes long, the current URI is reused instead."
+    // The other side writes it, so an application mustn't get one that it can't connect to.
+    [Theory]
+    [InlineData("")]
+    [InlineData("x")]
+    [InlineData("/x")]
+    [InlineData("https://b")]
+    [InlineData("file:///x")]
+    [InlineData("moqt:///x")]
+    public async Task Without_a_usable_address_the_new_session_is_at_the_same_server(string address)
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+        await SendAsync(Setup + $"10{address.Length + 2:x4}{address.Length:x2}{Convert.ToHexString(Encoding.ASCII.GetBytes(address))}00");
+
+        Assert.Null(await (await connecting).GoingAway.WaitAsync(Cancel));
     }
 
     // Section "GOAWAY". A server can't be sent to another URI, and in draft 18 the request ID has to be one of the receiver's.
@@ -157,14 +176,14 @@ public class MoqtSessionTests
     [Theory]
     [InlineData(20, false, 0x10)]
     [InlineData(5000, true, 0x0)]
-    [InlineData(0, true, 0x0)] // "A value of 0 indicates the sender has no specific timeout".
-    public async Task A_session_ends_some_time_after_a_goaway(int milliseconds, bool closes, ulong code)
+    [InlineData(null, true, 0x0)] // "A value of 0 indicates the sender has no specific timeout".
+    public async Task A_session_ends_some_time_after_a_goaway(int? milliseconds, bool closes, ulong code)
     {
         Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
         await SendAsync(Setup);
         MoqtSession session = await connecting;
 
-        Task leaving = session.GoAwayAsync("", TimeSpan.FromMilliseconds(milliseconds));
+        Task leaving = session.GoAwayAsync(milliseconds is { } limit ? TimeSpan.FromMilliseconds(limit) : null);
         if (closes)
         {
             var reader = new TransportReader(await _server.AcceptStreamAsync(Cancel));
@@ -190,10 +209,13 @@ public class MoqtSessionTests
         Task<MoqtSession> accepting = MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
         (MoqtSession client, MoqtSession server) = (await connecting, await accepting);
 
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.GoAwayAsync("moqt://b", TimeSpan.Zero));
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => server.GoAwayAsync(new string('a', 8193), TimeSpan.Zero));
-        _ = server.GoAwayAsync(new string('a', 8192), TimeSpan.Zero);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => server.GoAwayAsync("", TimeSpan.Zero));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.GoAwayAsync(newServer: new("moqt://b")));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => server.GoAwayAsync(newServer: new("moqt://b/" + new string('a', 8184))));
+        await Assert.ThrowsAsync<ArgumentException>(() => server.GoAwayAsync(newServer: new("https://b")));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => server.GoAwayAsync(TimeSpan.Zero)); // Which would mean no limit to the other side.
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => server.GoAwayAsync(TimeSpan.FromDays(30)));
+        _ = server.GoAwayAsync(newServer: new("moqt://b/" + new string('a', 8183)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => server.GoAwayAsync());
 
         Assert.Equal(8192, (await client.Goaway.WaitAsync(Cancel)).Uri.Length);
         Assert.False(server.Goaway.IsCompleted);
