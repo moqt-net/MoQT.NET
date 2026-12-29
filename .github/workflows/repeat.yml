@@ -1,0 +1,56 @@
+name: Repeat the tests
+
+# Finds tests that only fail now and then. Nothing waits for it.
+on:
+  schedule:
+    - cron: "17 16 * * *"
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: How many times to run all tests
+        type: number
+        default: 20
+
+permissions:
+  contents: read
+
+jobs:
+  repeat:
+    name: ${{ matrix.os }}${{ matrix.busy && ', busy' || '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        busy: [false, true]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes libmsquic
+      - run: dotnet build --configuration Release
+      - name: Repeat
+        shell: bash
+        env:
+          BUSY: ${{ matrix.busy }}
+          ROUNDS: ${{ inputs.rounds || 20 }}
+        run: |
+          if [ "$BUSY" = true ]; then
+            export DOTNET_PROCESSOR_COUNT=2
+            trap 'kill $(jobs -p)' EXIT
+            for _ in $(seq "$(nproc)"); do (while :; do :; done) & done
+          fi
+          for round in $(seq "$ROUNDS"); do
+            seed=$RANDOM # Of the order of the tests. To run them in the same one, start the program below with it.
+            echo "Round $round, seed $seed"
+            if ! timeout 900 dotnet tests/MoQT.NET.Tests/bin/Release/net10.0/MoQT.NET.Tests.dll ":$seed" -noColor -diagnostics -longRunning 60 > round.txt; then
+              cat round.txt
+              { echo "Round $round failed, with the seed $seed:"; echo '```'; grep -A 3 -F '[FAIL]' round.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+          done

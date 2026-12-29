@@ -1085,9 +1085,10 @@ public class PublicationTests
             await WriteOneByOneAsync(100);
             long before = GC.GetTotalAllocatedBytes(precise: true);
 
-            await WriteOneByOneAsync(1000);
+            const int Count = 10_000; // Enough for what the rest of the process allocates meanwhile not to matter.
+            await WriteOneByOneAsync(Count);
 
-            Assert.InRange((GC.GetTotalAllocatedBytes(precise: true) - before) / 1000, 0, 20);
+            Assert.InRange((GC.GetTotalAllocatedBytes(precise: true) - before) / Count, 0, 20);
 
             async Task WriteOneByOneAsync(int count)
             {
