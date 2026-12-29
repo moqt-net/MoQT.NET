@@ -38,7 +38,7 @@ public sealed class QuicListenerTests : IDisposable
     [Fact]
     public async Task A_client_is_refused_when_there_is_no_room()
     {
-        using var full = new QuicListener(new(IPAddress.IPv6Any, 0), [MoqtDraft.Draft22], _certificate, () => false, _ => Assert.Fail("It wasn't refused."));
+        using var full = new QuicListener(new(IPAddress.IPv6Any, 0), [MoqtDraft.Draft22], [_certificate], () => false, _ => Assert.Fail("It wasn't refused."));
         CancellationToken cancel = TestContext.Current.CancellationToken;
 
         await Assert.ThrowsAsync<QuicException>(
@@ -46,5 +46,5 @@ public sealed class QuicListenerTests : IDisposable
     }
 
     private QuicListener Listen(string address, int port) =>
-        new(new IPEndPoint(IPAddress.Parse(address), port), [MoqtDraft.Draft22], _certificate, () => true, _ => { });
+        new(new IPEndPoint(IPAddress.Parse(address), port), [MoqtDraft.Draft22], [_certificate], () => true, _ => { });
 }

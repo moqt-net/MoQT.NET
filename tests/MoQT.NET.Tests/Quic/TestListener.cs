@@ -12,7 +12,7 @@ internal sealed class TestListener : IDisposable
     private readonly QuicListener _listener;
 
     public TestListener(MoqtDraft[] drafts, X509Certificate2 certificate) =>
-        _listener = new(new(IPAddress.IPv6Any, 0), drafts, certificate, () => true, connection => _connections.Writer.TryWrite(connection));
+        _listener = new(new(IPAddress.IPv6Any, 0), drafts, [certificate], () => true, connection => _connections.Writer.TryWrite(connection));
 
     public ushort Port => _listener.Port;
 

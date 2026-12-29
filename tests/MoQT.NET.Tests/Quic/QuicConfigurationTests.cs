@@ -21,7 +21,7 @@ public class QuicConfigurationTests
         using X509Certificate2 full = TestCertificate.Create();
         using X509Certificate2 certificate = hasPrivateKey ? full : X509CertificateLoader.LoadCertificate(full.RawData);
 
-        Exception? error = Record.Exception(() => QuicConfiguration.ForServer(s_drafts, certificate).Dispose());
+        Exception? error = Record.Exception(() => QuicConfiguration.ForServer(s_drafts, [certificate]).Dispose());
 
         Assert.Equal(hasPrivateKey, error is null);
         Assert.True(error is null or QuicException);
@@ -34,7 +34,7 @@ public class QuicConfigurationTests
         using X509Certificate2 stored = TestCertificate.Create();
         using X509Certificate2 inMemory = X509CertificateLoader.LoadPkcs12(stored.Export(X509ContentType.Pkcs12), password: null, X509KeyStorageFlags.EphemeralKeySet | X509KeyStorageFlags.Exportable);
 
-        Exception? error = Record.Exception(() => QuicConfiguration.ForServer(s_drafts, inMemory).Dispose());
+        Exception? error = Record.Exception(() => QuicConfiguration.ForServer(s_drafts, [inMemory]).Dispose());
 
         Assert.Equal(OperatingSystem.IsWindows(), error is QuicException && error.Message.Contains("PFX", StringComparison.Ordinal));
         Assert.Equal(OperatingSystem.IsWindows(), error is not null);
