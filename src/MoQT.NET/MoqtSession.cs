@@ -142,8 +142,9 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
-    /// <summary>Waits for each track that the other side asks for, until the session ends.</summary>
-    internal IAsyncEnumerable<SubscribeRequest> ReadRequestsAsync(CancellationToken cancellationToken) => _requests.Reader.ReadAllAsync(cancellationToken);
+    /// <summary>Waits for each track that the other side asks for, until the session ends. Each one needs an answer.</summary>
+    /// <param name="cancellationToken">Stops waiting. Another loop can go on after it.</param>
+    public IAsyncEnumerable<SubscribeRequest> ReadRequestsAsync(CancellationToken cancellationToken = default) => _requests.Reader.ReadAllAsync(cancellationToken);
 
     /// <summary>Waits for each track that the other side offers, until the session ends.</summary>
     internal IAsyncEnumerable<PublishRequest> ReadOffersAsync(CancellationToken cancellationToken) => _offers.Reader.ReadAllAsync(cancellationToken);
