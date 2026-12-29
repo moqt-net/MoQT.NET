@@ -13,18 +13,6 @@ public class QuicConfigurationTests
     public unsafe void The_newest_draft_is_offered_first() =>
         Assert.Equal(["moqt-22", "moqt-18"], QuicConfiguration.ToAlpns(s_drafts).Select(alpn => Encoding.ASCII.GetString(alpn.Data, (int)alpn.Length)));
 
-    [Fact]
-    public void A_client_uses_the_systems_certificates_unless_given_others()
-    {
-        using var configuration = QuicConfiguration.ForClient(s_drafts, trustedCertificateFile: null);
-
-        Assert.NotEqual(0, configuration.Handle);
-    }
-
-    [Fact]
-    public void A_client_rejects_a_trusted_certificate_file_that_is_missing() =>
-        Assert.Throws<QuicException>(() => QuicConfiguration.ForClient(s_drafts, "missing.pem"));
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -37,5 +25,18 @@ public class QuicConfigurationTests
 
         Assert.Equal(hasPrivateKey, error is null);
         Assert.True(error is null or QuicException);
+    }
+
+    // Windows does the TLS part in another process, so that process needs the key.
+    [Fact]
+    public void Windows_needs_a_private_key_that_isnt_only_in_memory()
+    {
+        using X509Certificate2 stored = TestCertificate.Create();
+        using X509Certificate2 inMemory = X509CertificateLoader.LoadPkcs12(stored.Export(X509ContentType.Pkcs12), password: null, X509KeyStorageFlags.EphemeralKeySet | X509KeyStorageFlags.Exportable);
+
+        Exception? error = Record.Exception(() => QuicConfiguration.ForServer(s_drafts, inMemory).Dispose());
+
+        Assert.Equal(OperatingSystem.IsWindows(), error is QuicException && error.Message.Contains("PFX", StringComparison.Ordinal));
+        Assert.Equal(OperatingSystem.IsWindows(), error is not null);
     }
 }

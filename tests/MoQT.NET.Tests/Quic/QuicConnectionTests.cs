@@ -52,8 +52,9 @@ public sealed class QuicConnectionTests : IDisposable
     {
         await using QuicListener listener = Listen(s_bothDrafts);
 
-        await Assert.ThrowsAsync<QuicException>(() =>
+        QuicException error = await Assert.ThrowsAsync<QuicException>(() =>
             QuicConnection.ConnectAsync(host, listener.Port, s_bothDrafts, trusted ? _trustedFile : null, Cancel));
+        Assert.Equal(trusted, error.Message.Contains($"isn't for {host}", StringComparison.Ordinal));
 
         // The same listener takes a client that trusts the certificate and uses the right name.
         await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
