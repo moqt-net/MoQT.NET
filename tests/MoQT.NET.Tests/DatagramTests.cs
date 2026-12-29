@@ -63,8 +63,7 @@ public class DatagramTests
     public async Task Objects_can_come_before_the_answer()
     {
         SubscribeRequest request = await RequestAsync();
-        Send(Header + "00" + "aa");
-        await Task.Delay(50, Cancel);
+        await SendAllAsync([Header + "00" + "aa"]);
 
         (_, Subscription subscription) = await AcceptAsync(request);
 
@@ -78,12 +77,7 @@ public class DatagramTests
     public async Task Only_so_many_can_come_before_the_answer()
     {
         SubscribeRequest request = await RequestAsync();
-        for (int id = 0; id < 1100; id++)
-        {
-            Send(Header + $"{0x8000 + id:x4}" + "aa");
-        }
-
-        await Task.Delay(200, Cancel);
+        await SendAllAsync(Enumerable.Range(0, 1100).Select(id => Header + $"{0x8000 + id:x4}" + "aa"));
         (_, Subscription subscription) = await AcceptAsync(request);
 
         ObjectDatagram[] objects = await subscription.ReadDatagrams().ReadAllAsync(Cancel).Take(16).ToArrayAsync(Cancel);
@@ -120,15 +114,7 @@ public class DatagramTests
         Assert.True(await objects.MoveNextAsync());
         Assert.Equal(600ul - 256, objects.Current.ObjectId);
 
-        async Task SendManyAsync(int first)
-        {
-            for (int id = first; id < first + 300; id++)
-            {
-                Send(Header + $"{0x8000 + id:x4}" + "aa");
-            }
-
-            await Task.Delay(200, Cancel);
-        }
+        Task SendManyAsync(int first) => SendAllAsync(Enumerable.Range(first, 300).Select(id => Header + $"{0x8000 + id:x4}" + "aa"));
     }
 
     [Theory]
@@ -193,6 +179,17 @@ public class DatagramTests
     }
 
     private void Send(string bytes) => Assert.True(_server.TrySendDatagram(Convert.FromHexString(bytes), Timeout.InfiniteTimeSpan));
+
+    /// <summary>Also waits for the session. It takes one datagram after another, so it's done with these once it takes the last one, which is padding.</summary>
+    private async Task SendAllAsync(IEnumerable<string> datagrams)
+    {
+        foreach (string bytes in datagrams.Append("f0132b3e29"))
+        {
+            Send(bytes);
+        }
+
+        await Wait.UntilAsync(() => _client.Datagrams.Count == 0);
+    }
 
     private async Task<SubscribeRequest> RequestAsync(MessageParameters? parameters = null)
     {

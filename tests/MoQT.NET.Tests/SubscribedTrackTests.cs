@@ -7,6 +7,8 @@ public class SubscribedTrackTests
 {
     private static readonly TrackName s_name = new(["live", "room-1"], "chat");
 
+    private InMemoryConnection? _publisher;
+
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
     // Section "PUBLISH_DONE": TRACK_ENDED is "The track is no longer being published".
@@ -89,21 +91,20 @@ public class SubscribedTrackTests
     public async Task Only_a_live_track_goes_on_after_a_group_that_is_cut_off(bool isLive)
     {
         (SubscribedTrack track, Publication publication, _) = await SubscribeAsync(isLive ? Delivery.Live(TimeSpan.FromSeconds(30)) : null);
-        Task<(string[] Objects, MoqtException Error)> reading = ReadUntilErrorAsync(track);
         SubgroupSender sender = publication.OpenSubgroup(1);
         await sender.WriteAsync(0, new byte[] { 1 });
-        await Task.Delay(200, Cancel);
+        Assert.Equal(1, (await track.FirstAsync(Cancel)).Payload.Span[0]);
+        Task<(string[] Objects, MoqtException Error)> reading = ReadUntilErrorAsync(track);
         sender.GiveUp();
         if (isLive)
         {
             await SendGroupAsync(publication, 2);
-            await Task.Delay(200, Cancel);
             await publication.EndAsync(PublishDoneStatus.TooFarBehind, "");
         }
 
         (string[] objects, MoqtException error) = await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
 
-        Assert.Equal(isLive ? ["0:01", "0:02"] : ["0:01"], objects);
+        Assert.Equal(isLive ? ["0:02"] : [], objects);
         Assert.Equal(isLive ? 0x5ul : 0x2ul, error.ErrorCode);
     }
 
@@ -113,12 +114,12 @@ public class SubscribedTrackTests
     {
         (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
         await publication.OpenSubgroup(1).WriteAsync(0, new byte[] { 1 });
+        Assert.Equal(1, (await track.FirstAsync(Cancel)).Payload.Span[0]);
         Task<List<string>> reading = ReadAllAsync(track);
-        await Task.Delay(200, Cancel);
 
         await track.DisposeAsync();
 
-        Assert.Equal(["0:01"], await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+        Assert.Empty(await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
         await publication.Ended.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
         Assert.Empty(await ReadAllAsync(track));
     }
@@ -229,7 +230,7 @@ public class SubscribedTrackTests
             await group.WriteAsync(payload, Cancel);
         }
 
-        await Task.Delay(500, Cancel); // Then the loop never has to wait, and all of it runs on this thread.
+        await Wait.UntilAsync(() => _publisher!.LastOpened!.Written >= 1100 * (2 + payload.Length)); // Then the loop never has to wait, and all of it runs on this thread.
         int count = 0;
         long sum = 0;
         long before = 0;
@@ -268,7 +269,7 @@ public class SubscribedTrackTests
         await Assert.ThrowsAsync<MoqtException>(async () => await track.FirstAsync(Cancel));
     }
 
-    private static async Task<SubscribedTrack> SubscribeAsync(PublishedTrack published, Delivery? delivery = null, int draft = 22)
+    private async Task<SubscribedTrack> SubscribeAsync(PublishedTrack published, Delivery? delivery = null, int draft = 22)
     {
         (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft);
         Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(published.Name, delivery, Cancel);
@@ -277,7 +278,7 @@ public class SubscribedTrackTests
         return await subscribing;
     }
 
-    private static async Task<(SubscribedTrack Track, Publication Publication, MoqtSession Publisher)> SubscribeAsync(Delivery? delivery = null)
+    private async Task<(SubscribedTrack Track, Publication Publication, MoqtSession Publisher)> SubscribeAsync(Delivery? delivery = null)
     {
         (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft: 22);
         Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(s_name, delivery, Cancel);
@@ -285,11 +286,11 @@ public class SubscribedTrackTests
         return (await subscribing, publication, publisher);
     }
 
-    private static async Task<(MoqtSession Publisher, MoqtSession Subscriber)> ConnectAsync(int draft)
+    private async Task<(MoqtSession Publisher, MoqtSession Subscriber)> ConnectAsync(int draft)
     {
-        (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (InMemoryConnection client, _publisher) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
         Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
-        MoqtSession accepted = await MoqtSession.StartAsync(server, isServer: true, new(), Cancel);
+        MoqtSession accepted = await MoqtSession.StartAsync(_publisher, isServer: true, new(), Cancel);
         return (accepted, await connecting);
     }
 

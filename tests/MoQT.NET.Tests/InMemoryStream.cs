@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Pipelines;
+using System.Runtime.CompilerServices;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests;
@@ -8,18 +9,28 @@ namespace MoQT.NET.Tests;
 /// <param name="writer">What the other side reads.</param>
 /// <param name="readingEnded">The other side's <paramref name="writingEnded"/>.</param>
 /// <param name="writingEnded">Completes when nothing more can be written, with the reason if it's a reset.</param>
+/// <param name="unreadHere">How many bytes this side hasn't read yet.</param>
+/// <param name="unreadThere">How many bytes the other side hasn't read yet.</param>
 /// <param name="ended">Cancelled when the connection ends.</param>
 internal sealed class InMemoryStream(
     PipeReader? reader,
     PipeWriter? writer,
     TaskCompletionSource<QuicException?> readingEnded,
     TaskCompletionSource<QuicException?> writingEnded,
+    StrongBox<long> unreadHere,
+    StrongBox<long> unreadThere,
     CancellationToken ended) : ITransportStream
 {
     private volatile bool _hasStopped;
 
     /// <summary>What was written last, which the other side can't read after a reset.</summary>
     public byte[] LastWrite { get; private set; } = [];
+
+    /// <summary>How many bytes were written here.</summary>
+    public long Written { get; private set; }
+
+    /// <summary>How many of the bytes that were written here the other side hasn't read yet.</summary>
+    public long Unread => Interlocked.Read(ref unreadThere.Value);
 
     public bool IsBidirectional => reader is not null && writer is not null;
 
@@ -44,6 +55,7 @@ internal sealed class InMemoryStream(
             ReadOnlySequence<byte> bytes = result.Buffer.Slice(0, count);
             bytes.CopyTo(buffer.Span);
             bool isLast = result.IsCompleted && count == result.Buffer.Length;
+            Interlocked.Add(ref unreadHere.Value, -count);
             reader.AdvanceTo(bytes.End); // From here on, the pipe can use them again.
             if (isLast)
             {
@@ -61,6 +73,8 @@ internal sealed class InMemoryStream(
     public async ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
     {
         LastWrite = bytes.ToArray();
+        Written += bytes.Length;
+        Interlocked.Add(ref unreadThere.Value, bytes.Length);
         try
         {
             if (endStream && !writingEnded.Task.IsCompleted)

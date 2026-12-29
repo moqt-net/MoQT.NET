@@ -41,7 +41,7 @@ public abstract class TransportTests
         ITransportStream sender = await Client.OpenStreamAsync(bidirectional: false, priority: 1, Cancel);
         Task writing = sender.WriteAsync(new byte[1_000_000], endStream: true).AsTask();
         ITransportStream receiver = await Server.AcceptStreamAsync(Cancel);
-        await Task.Delay(200, Cancel);
+        Assert.InRange(await receiver.ReadAsync(new byte[100_000]), 1, 100_000);
         Assert.False(sender.WritingEnded.IsCompleted);
 
         while (await receiver.ReadAsync(new byte[100_000]) > 0)
@@ -92,13 +92,19 @@ public abstract class TransportTests
     public async Task Resetting_a_stream_ends_a_write_that_waits()
     {
         ITransportStream sender = await Client.OpenStreamAsync(bidirectional: false, priority: 1, Cancel);
-        Task writing = WriteForeverAsync(sender);
-        await Task.Delay(100, Cancel); // By now there is no more room, because nobody reads.
-        Assert.False(writing.IsCompleted);
+        Task writing = WriteTwiceAsync();
+        await (await Server.AcceptStreamAsync(Cancel)).ReadAsync(new byte[1]);
+        Assert.False(writing.IsCompleted); // There isn't enough room, because nobody reads the rest.
 
         sender.Reset(0x2);
 
         await Assert.ThrowsAsync<QuicException>(() => writing.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+
+        async Task WriteTwiceAsync()
+        {
+            await sender.WriteAsync(new byte[10_000_000], endStream: false); // MsQuic can copy all of it at once, but then no more.
+            await sender.WriteAsync(new byte[10_000_000], endStream: false);
+        }
     }
 
     // Section "Request Cancellation and Rejection": a side that has ended its half can still cancel, by no longer reading.

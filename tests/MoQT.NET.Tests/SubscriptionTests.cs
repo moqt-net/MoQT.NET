@@ -361,19 +361,24 @@ public class SubscriptionTests
     {
         MoqtSession session = await StartAsync();
         session.ReorderingLimit = TimeSpan.Zero;
-        for (ulong i = 0; i < 1000; i++)
+        var answers = new List<Task<string>>();
+        for (ulong i = 0; i <= 1000; i++)
         {
-            await OfferNextAsync(i);
+            answers.Add(ReadHexAsync(await OfferNextAsync(i)));
         }
 
-        await Task.Delay(200, Cancel); // Streams can overtake each other.
-        ITransportStream request = await OfferNextAsync(1000);
+        string refusal = await await Task.WhenAny(answers); // Of any of them, because streams can overtake each other.
+        Assert.StartsWith("09" + "83e9", refusal[6..]);
+        PublishRequest[] offers = await session.ReadOffersAsync(Cancel).Take(1000).ToArrayAsync(Cancel);
+        Task<PublishRequest> next = session.ReadOffersAsync(Cancel).FirstAsync(Cancel).AsTask();
+        await offers[0].RejectAsync(new(RequestError.Uninterested, ""));
+        for (ulong i = 1001; !next.IsCompleted; i++) // Nothing tells when the session has noticed the end, so it can still refuse some.
+        {
+            Task<string> another = ReadHexAsync(await OfferNextAsync(i));
+            await Task.WhenAny(next, another);
+        }
 
-        Assert.StartsWith("09" + "83e9", (await ReadHexAsync(request))[6..]);
-        await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).RejectAsync(new(RequestError.Uninterested, ""));
-        await Task.Delay(200, Cancel); // Now one is over, so there is room for another.
-        await OfferNextAsync(1001);
-        Assert.Equal(1000, await session.ReadOffersAsync(Cancel).Take(1000).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        await next;
 
         async Task<ITransportStream> OfferNextAsync(ulong i)
         {
@@ -472,13 +477,14 @@ public class SubscriptionTests
         Task<MessageParameters> pausing = subscription.UpdateAsync(new() { Forward = false });
         Assert.Equal("020004" + "02" + "01" + "1000", await ReadHexAsync(request));
         Task<MessageParameters> resuming = subscription.UpdateAsync(new() { Forward = true });
-        await Task.Delay(20, Cancel);
+        Task<string> second = ReadHexAsync(request);
         Assert.False(pausing.IsCompleted);
 
         // Section "MAX_REQUEST_UPDATES": a publisher can allow as few as one at a time.
+        Assert.False(second.IsCompleted);
         await SendAsync(request, "070004" + "01" + "09" + "0402");
         Assert.Equal(new Location(4, 2), (await pausing).LargestObject);
-        Assert.Equal("020004" + "04" + "01" + "1001", await ReadHexAsync(request));
+        Assert.Equal("020004" + "04" + "01" + "1001", await second);
         await SendAsync(request, "070001" + "00");
         Assert.Null((await resuming).LargestObject);
         Assert.False(subscription.Done.IsCompleted);
@@ -627,7 +633,7 @@ public class SubscriptionTests
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         request = await _server.AcceptStreamAsync(Cancel);
         ITransportStream stream = await OpenAsync(Subgroup);
-        await Task.Delay(50, Cancel);
+        await Wait.UntilAsync(() => ((InMemoryStream)stream).Unread == 0);
         await SendAsync(request, answer);
 
         if (isNew)

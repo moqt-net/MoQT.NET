@@ -167,7 +167,12 @@ public class MoqtSessionTests
         Task leaving = session.GoAwayAsync("", TimeSpan.FromMilliseconds(milliseconds));
         if (closes)
         {
-            await Task.Delay(50, Cancel);
+            var reader = new TransportReader(await _server.AcceptStreamAsync(Cancel));
+            while (await reader.ReadNumberAsync() != GoawayMessage.Type)
+            {
+                await reader.ReadBodyAsync(); // The setup message comes first.
+            }
+
             Assert.False(leaving.IsCompleted);
             await _server.CloseAsync(0);
         }

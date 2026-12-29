@@ -110,7 +110,7 @@ public sealed class ConnectTests : IAsyncDisposable
     [InlineData(5, 20, true)]
     [InlineData(5, 20_000, true)]
     [InlineData(5, 20_000, false)] // The session ends without PUBLISH_DONE.
-    [InlineData(400, 20, true)] // Over 200 of these are still unread when the session ends.
+    [InlineData(400, 20, true)] // Most of these are still unread when the session ends.
     public async Task A_slow_subscriber_gets_everything_after_the_publisher_has_left(int groups, int size, bool endsTrack)
     {
         Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri(), new() { TrustedCertificateFile = _trustedFile }, Cancel);
@@ -133,16 +133,21 @@ public sealed class ConnectTests : IAsyncDisposable
             await (endsTrack ? track.DisposeAsync().AsTask() : Task.Delay(500, Cancel));
         }
 
-        Assert.Equal(groups, await reading.WaitAsync(TimeSpan.FromSeconds(8), Cancel));
+        Assert.Equal(groups, await reading.WaitAsync(TimeSpan.FromSeconds(30), Cancel));
         Assert.Equal(endsTrack ? PublishDoneStatus.TrackEnded : null, (await subscription.Done)?.Status);
 
         async Task<int> ReadSlowlyAsync(Subscription subscription)
         {
-            await Task.Delay(1000, Cancel);
+            const int MaxUnread = 250; // MsQuic leaves room for 256 streams that nobody has read.
             int complete = 0;
             byte[] buffer = new byte[size];
             await foreach (SubgroupReader reader in subscription.ReadSubgroupsAsync(Cancel))
             {
+                if (complete == Math.Max(0, groups - MaxUnread))
+                {
+                    await server.Closed.WaitAsync(Cancel); // The publisher has left by now.
+                }
+
                 Assert.True(await reader.ReadAsync());
                 for (int read = 0; read < size;)
                 {
@@ -151,7 +156,6 @@ public sealed class ConnectTests : IAsyncDisposable
 
                 Assert.False(await reader.ReadAsync());
                 complete++;
-                await Task.Delay(1, Cancel);
             }
 
             return complete;
