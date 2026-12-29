@@ -3,6 +3,7 @@
     <Project Path="samples/CheckRelays/CheckRelays.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/MoQT.NET.AspNetCore/MoQT.NET.AspNetCore.csproj" />
     <Project Path="src/MoQT.NET/MoQT.NET.csproj" />
   </Folder>
   <Folder Name="/tests/">
