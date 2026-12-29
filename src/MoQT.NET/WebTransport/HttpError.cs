@@ -1,8 +1,16 @@
 namespace MoQT.NET.WebTransport;
 
-/// <summary>Why this side ends an HTTP/3 connection.</summary>
+/// <summary>RFC 9114, section 8.1, "HTTP/3 Error Codes": why this side ends a connection or stops reading a stream.</summary>
 internal enum HttpError : ulong
 {
+    ClosedCriticalStream = 0x104,
+    FrameUnexpected = 0x105,
+    FrameError = 0x106,
+    ExcessiveLoad = 0x107,
+    IdError = 0x108,
+    SettingsError = 0x109,
+    MissingSettings = 0x10a,
+
     /// <summary>RFC 9204, section 6, "Error Handling": the headers can't be read.</summary>
     QpackDecompressionFailed = 0x200,
 }
