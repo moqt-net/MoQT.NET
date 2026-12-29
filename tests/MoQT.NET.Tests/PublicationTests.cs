@@ -268,9 +268,8 @@ public class PublicationTests
         Assert.Equal((3ul, 0ul, (byte?)128, true), (reader.Header.GroupId, reader.Header.SubgroupId!.Value, reader.Header.Priority, reader.Header.StartsSubgroup));
         Assert.True(await reader.ReadAsync());
         Assert.Equal([0x0e, 0x05], reader.Properties.ToArray());
-        Assert.True(await reader.ReadAsync());
-        Assert.Equal((4ul, ObjectStatus.EndOfGroup), (reader.ObjectId, reader.Status));
         Assert.False(await reader.ReadAsync());
+        Assert.Equal((4ul, ObjectStatus.EndOfGroup), (reader.ObjectId, reader.Status));
         Assert.Equal(1ul, (await subscription.Done)!.StreamCount);
     }
 
