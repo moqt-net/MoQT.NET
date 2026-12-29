@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
 
@@ -27,6 +26,7 @@ internal sealed class Subscription(
     private SubgroupReader? _current;
     private TaskCompletionSource<MessageParameters>? _update;
     private bool _readsDatagrams;
+    private Action? _onDatagram;
     private ulong _received;
     private ulong? _expected;
 
@@ -77,18 +77,17 @@ internal sealed class Subscription(
     }
 
     /// <summary>
-    /// Waits for each object that the other side sends in a datagram, until there is no more. If too many wait, the oldest are dropped.
-    /// The memory of an object is used again as soon as the next one is asked for.
+    /// Starts to read the objects that the other side sends in datagrams. If too many wait, the oldest are dropped.
+    /// Each one has to be given back with <see cref="Return"/>, so that its memory is used again.
     /// </summary>
-    public async IAsyncEnumerable<ObjectDatagram> ReadDatagramsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
+    /// <param name="onAdded">Called when there is another one.</param>
+    public ChannelReader<ObjectDatagram> ReadDatagrams(Action? onAdded = null)
     {
-        _readsDatagrams = true;
-        await foreach (ObjectDatagram datagram in _datagrams.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
-        {
-            yield return datagram;
-            pool.Return(datagram.Payload);
-        }
+        (_readsDatagrams, _onDatagram) = (true, onAdded);
+        return _datagrams.Reader;
     }
+
+    public void Return(ObjectDatagram datagram) => pool.Return(datagram.Payload);
 
     /// <summary>Takes an object that came in a datagram. Returns false if it isn't wanted any more, or if it shows that the track is malformed.</summary>
     public bool TryAdd(ObjectDatagram datagram)
@@ -104,7 +103,9 @@ internal sealed class Subscription(
             pool.Return(oldest.Payload);
         }
 
-        return _datagrams.Writer.TryWrite(datagram);
+        bool isAdded = _datagrams.Writer.TryWrite(datagram);
+        _onDatagram?.Invoke();
+        return isAdded;
     }
 
     /// <summary>Takes a stream of objects. Returns false if the subscription is over or too many streams wait already.</summary>
