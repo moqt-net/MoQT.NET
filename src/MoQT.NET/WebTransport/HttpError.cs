@@ -3,6 +3,8 @@ namespace MoQT.NET.WebTransport;
 /// <summary>RFC 9114, section 8.1, "HTTP/3 Error Codes": why this side ends a connection or stops reading a stream.</summary>
 internal enum HttpError : ulong
 {
+    NoError = 0x100,
+    StreamCreationError = 0x103,
     ClosedCriticalStream = 0x104,
     FrameUnexpected = 0x105,
     FrameError = 0x106,
