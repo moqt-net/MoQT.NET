@@ -17,13 +17,15 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     private readonly DatagramBacklog _backlog = new();
     private readonly Lock _handleLock = new();
     private readonly GCHandle _self;
+    private readonly int _maxUnreadPerStream;
     private TrustedCertificates? _trusted; // Until the server's certificate has passed the check.
     private string _host = "";
     private nint _handle;
     private QuicException? _closeReason;
 
-    private unsafe QuicConnection(nint accepted)
+    private unsafe QuicConnection(nint accepted, MoqtOptions options)
     {
+        _maxUnreadPerStream = options.MaxUnreadBytesPerStream;
         _datagrams = Channel.CreateBounded<ReadOnlyMemory<byte>>(
             new BoundedChannelOptions(MaxWaitingDatagrams) { FullMode = BoundedChannelFullMode.DropOldest }, itemDropped: Pool.Return);
         _self = GCHandle.Alloc(this);
@@ -67,15 +69,14 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
 
     /// <param name="host">The server's name, which its certificate has to match.</param>
     /// <param name="port">The server's port.</param>
-    /// <param name="drafts">The drafts to offer.</param>
-    /// <param name="trustedCertificateFile">A PEM file to trust in place of the system's certificates, or null.</param>
+    /// <param name="options">The drafts to offer, whom to trust and the connection's limits.</param>
     /// <param name="cancellationToken">Gives up on connecting.</param>
     public static async Task<QuicConnection> ConnectAsync(
-        string host, ushort port, MoqtDraft[] drafts, string? trustedCertificateFile, CancellationToken cancellationToken)
+        string host, ushort port, MoqtOptions options, CancellationToken cancellationToken)
     {
-        TrustedCertificates? trusted = trustedCertificateFile is null ? null : new(trustedCertificateFile);
-        using var configuration = QuicConfiguration.ForClient(drafts, checksCertificate: trusted is null);
-        var connection = new QuicConnection(accepted: 0) { _trusted = trusted, _host = host };
+        TrustedCertificates? trusted = options.TrustedCertificateFile is { } file ? new(file) : null;
+        using var configuration = QuicConfiguration.ForClient(options);
+        var connection = new QuicConnection(accepted: 0, options) { _trusted = trusted, _host = host };
         try
         {
             connection.Start(host, port, configuration);
@@ -90,9 +91,9 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     }
 
     /// <summary>Takes over a connection from a listener.</summary>
-    public static unsafe QuicConnection Accept(nint handle, QuicConfiguration configuration)
+    public static unsafe QuicConnection Accept(nint handle, QuicConfiguration configuration, MoqtOptions options)
     {
-        var connection = new QuicConnection(handle);
+        var connection = new QuicConnection(handle, options);
         if (MsQuic.Failed(MsQuic.Api->ConnectionSetConfiguration(handle, configuration.Handle)))
         {
             connection.Shutdown(errorCode: 0);
@@ -113,7 +114,7 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
         {
             lock (_handleLock)
             {
-                stream = QuicStream.Open(_handle, bidirectional, priority);
+                stream = QuicStream.Open(_handle, bidirectional, priority, _maxUnreadPerStream);
             }
 
             await stream.Started.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -193,7 +194,7 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
             case MsQuic.ConnectionEvent.CertificateReceived:
                 return self.Trusts(MsQuic.Buffer.ToSpan(e->Certificate), MsQuic.Buffer.ToSpan(e->OtherCertificates)) ? 0 : MsQuic.Refused;
             case MsQuic.ConnectionEvent.PeerStreamStarted:
-                self._streams.Writer.TryWrite(QuicStream.Accept(handle, e->PeerStream, bidirectional: (e->PeerStreamFlags & MsQuic.UnidirectionalStream) == 0));
+                self._streams.Writer.TryWrite(QuicStream.Accept(handle, e->PeerStream, bidirectional: (e->PeerStreamFlags & MsQuic.UnidirectionalStream) == 0, self._maxUnreadPerStream));
                 break;
             case MsQuic.ConnectionEvent.DatagramStateChanged:
                 self.MaxDatagramSize = e->MaxDatagramSize;

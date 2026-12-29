@@ -16,7 +16,7 @@ namespace MoQT.NET;
 /// It also does that when a newer group has waited for longer than the maximum age.
 /// <para>
 /// Read all the time, because what isn't read holds the publisher back.
-/// With about 250 unread groups, it can't send anything new in the whole session, also for other tracks.
+/// With about 250 unread groups, or what <see cref="MoqtOptions.MaxInboundUnidirectionalStreams"/> allows, it can't send anything new in the whole session, also for other tracks.
 /// On a live track, old groups make room for new ones, so this only happens if there are that many within the maximum age.
 /// </para>
 /// </remarks>
