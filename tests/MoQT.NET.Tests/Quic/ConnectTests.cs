@@ -1,6 +1,4 @@
-using System.Net;
 using System.Security.Cryptography.X509Certificates;
-using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests.Quic;
 
@@ -8,12 +6,12 @@ public sealed class ConnectTests : IAsyncDisposable
 {
     private readonly X509Certificate2 _certificate = TestCertificate.Create();
     private readonly string _trustedFile = Path.GetTempFileName();
-    private readonly QuicListener _listener;
+    private readonly MoqtListener _listener;
 
     public ConnectTests()
     {
         File.WriteAllText(_trustedFile, _certificate.ExportCertificatePem());
-        _listener = new(new(IPAddress.IPv6Any, 0), [MoqtDraft.Draft22, MoqtDraft.Draft18], _certificate);
+        _listener = new(port: 0, _certificate);
     }
 
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
@@ -244,6 +242,5 @@ public sealed class ConnectTests : IAsyncDisposable
         return (client, server, published, await subscribing);
     }
 
-    private async Task<MoqtSession> AcceptAsync() =>
-        await MoqtSession.StartAsync(await _listener.AcceptAsync(Cancel), isServer: true, new(), Cancel);
+    private async Task<MoqtSession> AcceptAsync() => await _listener.FirstAsync(Cancel);
 }

@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Collections.Concurrent;
-using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using MoQT.NET.Quic;
@@ -13,14 +12,14 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
 
     private readonly X509Certificate2 _certificate = TestCertificate.Create();
     private readonly string _trustedFile = Path.GetTempFileName();
-    private QuicListener _listener = null!;
+    private TestListener _listener = null!;
     private QuicConnection _client = null!;
     private QuicConnection _server = null!;
 
     public async ValueTask InitializeAsync()
     {
         File.WriteAllText(_trustedFile, _certificate.ExportCertificatePem());
-        _listener = new(new IPEndPoint(IPAddress.IPv6Any, 0), s_drafts, _certificate);
+        _listener = new(s_drafts, _certificate);
         _client = await QuicConnection.ConnectAsync("localhost", _listener.Port, s_drafts, _trustedFile, Cancel);
         _server = await _listener.AcceptAsync(Cancel);
         (Client, Server) = (_client, _server);
@@ -30,7 +29,7 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     {
         await _client.DisposeAsync();
         await _server.DisposeAsync();
-        await _listener.DisposeAsync();
+        _listener.Dispose();
         _certificate.Dispose();
         File.Delete(_trustedFile);
     }

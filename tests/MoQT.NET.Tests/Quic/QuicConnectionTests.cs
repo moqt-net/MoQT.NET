@@ -29,7 +29,7 @@ public sealed class QuicConnectionTests : IDisposable
     [InlineData(18, 18)]
     public async Task Both_sides_agree_on_the_newest_draft_they_share(int agreed, params int[] server)
     {
-        await using QuicListener listener = Listen([.. s_bothDrafts.Where(draft => server.Contains(draft.Number))]);
+        using TestListener listener = Listen([.. s_bothDrafts.Where(draft => server.Contains(draft.Number))]);
         await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
         await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
 
@@ -40,7 +40,7 @@ public sealed class QuicConnectionTests : IDisposable
     [Fact]
     public async Task Connecting_fails_without_a_shared_draft()
     {
-        await using QuicListener listener = Listen(MoqtDraft.Draft18);
+        using TestListener listener = Listen(MoqtDraft.Draft18);
 
         await Assert.ThrowsAsync<QuicException>(() => ConnectAsync(listener, [MoqtDraft.Draft22]));
     }
@@ -50,7 +50,7 @@ public sealed class QuicConnectionTests : IDisposable
     [InlineData("127.0.0.1", true)]
     public async Task Connecting_fails_when_the_certificate_is_untrusted_or_for_another_host(string host, bool trusted)
     {
-        await using QuicListener listener = Listen(s_bothDrafts);
+        using TestListener listener = Listen(s_bothDrafts);
 
         QuicException error = await Assert.ThrowsAsync<QuicException>(() =>
             QuicConnection.ConnectAsync(host, listener.Port, s_bothDrafts, trusted ? _trustedFile : null, Cancel));
@@ -79,7 +79,7 @@ public sealed class QuicConnectionTests : IDisposable
     [Fact]
     public async Task Closing_tells_the_other_side_why()
     {
-        await using QuicListener listener = Listen(s_bothDrafts);
+        using TestListener listener = Listen(s_bothDrafts);
         await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
         await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
 
@@ -89,27 +89,12 @@ public sealed class QuicConnectionTests : IDisposable
         Assert.Null((await client.Closed).ErrorCode);
     }
 
-    [Fact]
-    public async Task Disposing_a_listener_closes_only_the_connections_nobody_accepted()
-    {
-        QuicListener listener = Listen(s_bothDrafts);
-        await using QuicConnection first = await ConnectAsync(listener, s_bothDrafts);
-        await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
-        await using QuicConnection second = await ConnectAsync(listener, s_bothDrafts);
-        await using QuicConnection third = await ConnectAsync(listener, s_bothDrafts);
-
-        await listener.DisposeAsync();
-
-        await Task.WhenAll(second.Closed, third.Closed).WaitAsync(Cancel);
-        Assert.False(first.Closed.IsCompleted);
-    }
-
     // Drafts 18 and 22, section "Session establishment": "the QUIC DATAGRAM extension MUST be supported". .NET's own QUIC doesn't.
     [Fact]
     [SupportedOSPlatform("linux")]
     public async Task A_client_that_takes_no_datagrams_is_turned_away()
     {
-        await using QuicListener listener = Listen(s_bothDrafts);
+        using TestListener listener = Listen(s_bothDrafts);
         var trust = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust, RevocationMode = X509RevocationMode.NoCheck };
         trust.CustomTrustStore.Add(_certificate);
         await using System.Net.Quic.QuicConnection client = await System.Net.Quic.QuicConnection.ConnectAsync(
@@ -125,7 +110,7 @@ public sealed class QuicConnectionTests : IDisposable
 
         await Assert.ThrowsAsync<System.Net.Quic.QuicException>(async () => await client.AcceptInboundStreamAsync(Cancel));
 
-        // The next one that does take them is the first to be accepted.
+        await Assert.ThrowsAsync<QuicException>(() => listener.AcceptAsync(Cancel));
         await using QuicConnection other = await ConnectAsync(listener, s_bothDrafts);
         await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
         Assert.False(accepted.Closed.IsCompleted);
@@ -159,7 +144,7 @@ public sealed class QuicConnectionTests : IDisposable
     [Fact]
     public async Task Datagrams_that_cant_be_sent_fast_enough_are_dropped()
     {
-        await using QuicListener listener = Listen(s_bothDrafts);
+        using TestListener listener = Listen(s_bothDrafts);
         await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
         byte[] largest = new byte[client.MaxDatagramSize];
 
@@ -171,9 +156,8 @@ public sealed class QuicConnectionTests : IDisposable
         await Wait.UntilAsync(() => client.TrySendDatagram(largest, Timeout.InfiniteTimeSpan));
     }
 
-    private QuicListener Listen(params MoqtDraft[] drafts) =>
-        new(new IPEndPoint(IPAddress.IPv6Any, 0), drafts, _certificate);
+    private TestListener Listen(params MoqtDraft[] drafts) => new(drafts, _certificate);
 
-    private Task<QuicConnection> ConnectAsync(QuicListener listener, MoqtDraft[] drafts) =>
+    private Task<QuicConnection> ConnectAsync(TestListener listener, MoqtDraft[] drafts) =>
         QuicConnection.ConnectAsync("localhost", listener.Port, drafts, _trustedFile, Cancel);
 }
