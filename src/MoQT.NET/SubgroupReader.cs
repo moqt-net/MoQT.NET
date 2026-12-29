@@ -4,56 +4,77 @@ using MoQT.NET.Quic;
 
 namespace MoQT.NET;
 
-/// <summary>Reads the objects of a subgroup. Drafts 18 and 22, section "Subgroup Header".</summary>
-/// <param name="reader">The stream, after its header.</param>
-/// <param name="header">What the stream said about all its objects.</param>
-/// <param name="onViolation">Closes the session if the stream breaks a rule, or cancels the subscription if the track is malformed.</param>
-/// <param name="dropped">Stops the stream when it's cancelled.</param>
-internal sealed class SubgroupReader(
-    TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null, CancellationToken dropped = default)
+/// <summary>
+/// Reads objects of one group from their stream, straight into your own memory. A publisher can send a group in several of these, called subgroups.
+/// Only one read can run at a time, and its result can be awaited once.
+/// </summary>
+/// <remarks>Drafts 18 and 22, section "Subgroup Header".</remarks>
+public sealed class SubgroupReader
 {
     private const int MaxPropertiesLength = 65_536; // A limit of this library. The drafts have none.
 
-    private readonly CancellationTokenRegistration _cutOff = dropped.UnsafeRegister(static reader => ((TransportReader)reader!).Cancel(), reader);
+    private readonly TransportReader _reader;
+    private readonly Func<Exception, Task>? _onViolation;
+    private readonly CancellationTokenRegistration _cutOff;
+    private readonly ReadGuard _guard = new();
+    private readonly Func<Memory<byte>, ValueTask<int>> _readObject;
+    private readonly Func<Memory<byte>, ValueTask<int>> _readPayload;
     private byte[] _properties = [];
     private int _propertiesLength;
     private bool _isFirst = true;
     private ulong _payloadLeft;
 
-    public SubgroupHeader Header { get; } = header;
+    /// <param name="reader">The stream, after its header.</param>
+    /// <param name="header">What the stream said about all its objects.</param>
+    /// <param name="onViolation">Closes the session if the stream breaks a rule, or cancels the subscription if the track is malformed.</param>
+    /// <param name="dropped">Stops the stream when it's cancelled.</param>
+    internal SubgroupReader(TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null, CancellationToken dropped = default)
+    {
+        (_reader, Header, _onViolation) = (reader, header, onViolation);
+        _cutOff = dropped.UnsafeRegister(static reader => ((TransportReader)reader!).Cancel(), reader);
+        _readObject = _ => CheckAsync(ReadNextAsync());
+        _readPayload = buffer => CheckAsync(ReadPartAsync(buffer));
+    }
 
-    /// <summary>When its header arrived.</summary>
-    public long Since { get; } = Stopwatch.GetTimestamp();
+    /// <summary>The number of the group.</summary>
+    public ulong Group => Header.GroupId;
 
+    /// <summary>The place of the current object in the group, from 0.</summary>
     public ulong ObjectId { get; private set; }
 
-    public ObjectStatus Status { get; private set; }
-
-    /// <summary>Keys and values as in a message. They can be used until the next object.</summary>
-    public ReadOnlyMemory<byte> Properties => _properties.AsMemory(0, _propertiesLength);
-
-    /// <summary>What the object claims, so check it before making room for the payload.</summary>
+    /// <summary>How long the current object is. It's what the publisher claims, so check it before you make room for that much.</summary>
     public ulong PayloadLength { get; private set; }
 
-    /// <summary>Goes on to the next object, passing over what's left of the last payload. Returns false at the end of the subgroup.</summary>
-    /// <remarks>Await the result once, because later reads use its memory again.</remarks>
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<bool> ReadAsync() => await CheckAsync(ReadObjectAsync()).ConfigureAwait(false);
+    internal SubgroupHeader Header { get; }
 
-    /// <summary>Waits for a part of the payload and copies it into <paramref name="buffer"/>. Returns 0 at the end of the payload.</summary>
-    /// <remarks>Await the result once, because later reads use its memory again.</remarks>
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    public async ValueTask<int> ReadPayloadAsync(Memory<byte> buffer) => await CheckAsync(ReadPartAsync(buffer)).ConfigureAwait(false);
+    /// <summary>When its header arrived.</summary>
+    internal long Since { get; } = Stopwatch.GetTimestamp();
 
-    /// <summary>Tells the other side that the rest isn't wanted.</summary>
+    internal ObjectStatus Status { get; private set; }
+
+    /// <summary>Keys and values as in a message. They can be used until the next object.</summary>
+    internal ReadOnlyMemory<byte> Properties => _properties.AsMemory(0, _propertiesLength);
+
+    /// <summary>Goes on to the next object, passing over what's left of the last one. Returns false at the end of the subgroup.</summary>
+    /// <exception cref="MoqtException">The rest is missing, for example because the publisher has given it up.</exception>
+    /// <exception cref="InvalidOperationException">The last read hasn't been awaited yet.</exception>
+    public ValueTask<bool> ReadAsync() => _guard.StartAsync(_readObject);
+
+    /// <summary>Waits for a part of the current object and copies it into <paramref name="buffer"/>. Returns 0 at the end of the object.</summary>
+    /// <param name="buffer">Room for at least a byte. It doesn't have to hold the whole object.</param>
+    /// <exception cref="MoqtException">The rest is missing, for example because the publisher has given it up.</exception>
+    /// <exception cref="InvalidOperationException">The last read hasn't been awaited yet.</exception>
+    public ValueTask<int> ReadPayloadAsync(Memory<byte> buffer) => _guard.StartAsync(_readPayload, buffer);
+
+    /// <summary>Tells the publisher that the rest isn't wanted. A read that waits fails.</summary>
     public void Cancel()
     {
-        reader.Cancel();
+        _reader.Cancel();
         _cutOff.Unregister();
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<T> CheckAsync<T>(ValueTask<T> reading)
+    private async ValueTask<int> CheckAsync(ValueTask<int> reading)
     {
         try
         {
@@ -64,19 +85,34 @@ internal sealed class SubgroupReader(
             _cutOff.Unregister();
             throw;
         }
-        catch (Exception e) when (onViolation is not null && e is SessionException or MalformedTrackException)
+        catch (Exception e) when (_onViolation is not null && e is SessionException or MalformedTrackException)
         {
-            await onViolation(e).ConfigureAwait(false);
+            await _onViolation(e).ConfigureAwait(false);
             throw;
         }
+    }
+
+    /// <summary>Section "Object Status": the other ones say something about the group or the track, and aren't data. Returns 0 at the end.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<int> ReadNextAsync()
+    {
+        while (await ReadObjectAsync().ConfigureAwait(false))
+        {
+            if (Status == ObjectStatus.Normal)
+            {
+                return 1;
+            }
+        }
+
+        return 0;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<bool> ReadObjectAsync()
     {
-        await reader.SkipAsync(_payloadLeft).ConfigureAwait(false);
+        await _reader.SkipAsync(_payloadLeft).ConfigureAwait(false);
         _payloadLeft = 0;
-        if (await reader.ReadNumberAsync().ConfigureAwait(false) is not { } delta)
+        if (await _reader.ReadNumberAsync().ConfigureAwait(false) is not { } delta)
         {
             _cutOff.Unregister(); // The subscription can go on for long after this.
             return false;
@@ -94,8 +130,8 @@ internal sealed class SubgroupReader(
             await ReadPropertiesAsync().ConfigureAwait(false);
         }
 
-        PayloadLength = _payloadLeft = await reader.ReadFieldAsync().ConfigureAwait(false);
-        Status = PayloadLength > 0 ? ObjectStatus.Normal : (ObjectStatus)await reader.ReadFieldAsync().ConfigureAwait(false);
+        PayloadLength = _payloadLeft = await _reader.ReadFieldAsync().ConfigureAwait(false);
+        Status = PayloadLength > 0 ? ObjectStatus.Normal : (ObjectStatus)await _reader.ReadFieldAsync().ConfigureAwait(false);
         if (Status is not (ObjectStatus.Normal or ObjectStatus.EndOfGroup or ObjectStatus.EndOfTrack)
             || (Status != ObjectStatus.Normal && _propertiesLength > 0))
         {
@@ -114,7 +150,7 @@ internal sealed class SubgroupReader(
         }
 
         ArgumentOutOfRangeException.ThrowIfZero(buffer.Length);
-        int count = await reader.ReadSomeAsync(buffer[..(int)Math.Min((ulong)buffer.Length, _payloadLeft)]).ConfigureAwait(false);
+        int count = await _reader.ReadSomeAsync(buffer[..(int)Math.Min((ulong)buffer.Length, _payloadLeft)]).ConfigureAwait(false);
         _payloadLeft -= (ulong)count;
         return count;
     }
@@ -122,14 +158,14 @@ internal sealed class SubgroupReader(
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     private async ValueTask ReadPropertiesAsync()
     {
-        ulong length = await reader.ReadFieldAsync().ConfigureAwait(false);
+        ulong length = await _reader.ReadFieldAsync().ConfigureAwait(false);
         if (length > MaxPropertiesLength)
         {
             throw new SessionException(SessionError.InternalError, $"An object has more than {MaxPropertiesLength} bytes of properties.");
         }
 
         _propertiesLength = (int)length;
-        ReadOnlyMemory<byte> properties = await reader.ReadBytesAsync(_propertiesLength).ConfigureAwait(false);
+        ReadOnlyMemory<byte> properties = await _reader.ReadBytesAsync(_propertiesLength).ConfigureAwait(false);
         if (new MessageReader(properties.Span).SkipProperties())
         {
             throw new MalformedTrackException("An object has a property that only a track can have."); // Section "Mandatory Track Properties"

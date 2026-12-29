@@ -34,6 +34,7 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
     private SubgroupReader? _group;
     private byte[] _buffer = [];
     private bool _isReading;
+    private bool? _readsSubgroups;
     private bool _isDisposed;
 
     internal SubscribedTrack(Subscription subscription)
@@ -53,11 +54,7 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
     /// </exception>
     public async IAsyncEnumerator<MoqtObject> GetAsyncEnumerator(CancellationToken cancellationToken = default)
     {
-        if (Interlocked.Exchange(ref _isReading, true))
-        {
-            throw new InvalidOperationException("Another loop is reading the track.");
-        }
-
+        StartReading(subgroups: false);
         using CancellationTokenRegistration cancelling = cancellationToken.UnsafeRegister(static onNews => ((Action)onNews!)(), _onNews);
         try
         {
@@ -107,12 +104,54 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
         }
     }
 
+    /// <summary>
+    /// Reads the track without having each object in memory as a whole, which suits large ones. It's the other way to read it, and a track can only be
+    /// read in one of them. The objects in datagrams aren't here.
+    /// </summary>
+    /// <remarks>
+    /// These come in the same order as in the other loop, and you can read several at once. Read each to its end or cancel it, because what's left
+    /// of it holds the publisher back. If one can't be read to its end, only that reader throws, and this loop goes on.
+    /// </remarks>
+    /// <param name="cancellationToken">Stops the loop, but not the readers that it has returned. Another loop can go on after it.</param>
+    /// <exception cref="MoqtException">The subscription has ended before the track.</exception>
+    public async IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync([EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        StartReading(subgroups: true);
+        try
+        {
+            await foreach (SubgroupReader subgroup in _subscription.ReadSubgroupsAsync(cancellationToken).ConfigureAwait(false))
+            {
+                yield return subgroup;
+            }
+
+            await ThrowIfBrokenAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _isReading = false;
+        }
+    }
+
     /// <summary>Ends the subscription. What hasn't been read is dropped, and a loop that still runs ends.</summary>
     public async ValueTask DisposeAsync()
     {
         _isDisposed = true;
         _subscription.Cancel();
         await _subscription.Done.ConfigureAwait(false);
+    }
+
+    private void StartReading(bool subgroups)
+    {
+        if (Interlocked.Exchange(ref _isReading, true))
+        {
+            throw new InvalidOperationException("Another loop is reading the track.");
+        }
+
+        if ((_readsSubgroups ??= subgroups) != subgroups)
+        {
+            _isReading = false;
+            throw new InvalidOperationException("The track is being read in the other way.");
+        }
     }
 
     /// <summary>Whether the next object from a stream is there. If not, <see cref="_news"/> tells when it is.</summary>
@@ -159,15 +198,9 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
     {
         try
         {
-            while (await group.ReadAsync().ConfigureAwait(false))
-            {
-                if (group.Status == ObjectStatus.Normal)
-                {
-                    return new(group.Header.GroupId, group.ObjectId, await ReadPayloadAsync(group).ConfigureAwait(false));
-                }
-            }
-
-            return null;
+            return await group.ReadAsync().ConfigureAwait(false)
+                ? new(group.Group, group.ObjectId, await ReadPayloadAsync(group).ConfigureAwait(false))
+                : null;
         }
         catch (QuicException e)
         {
