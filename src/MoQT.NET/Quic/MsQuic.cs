@@ -291,6 +291,7 @@ internal static unsafe class MsQuic
     [StructLayout(LayoutKind.Explicit, Size = 144)]
     public struct Settings
     {
+        public const ulong KeepAliveIntervalSet = 0x10000;
         public const ulong PeerStreamCountsSet = 0xC0000;
         public const ulong DatagramReceiveSet = 0x8000000;
         public const ulong StreamMultiReceiveSet = 0x40000000000;
@@ -299,6 +300,9 @@ internal static unsafe class MsQuic
 
         [FieldOffset(0)]
         public ulong IsSet;
+
+        [FieldOffset(88)]
+        public uint KeepAliveInterval; // In milliseconds.
 
         [FieldOffset(94)]
         public ushort PeerBidirectionalStreams;
