@@ -12,6 +12,7 @@ internal enum HttpError : ulong
     IdError = 0x108,
     SettingsError = 0x109,
     MissingSettings = 0x10a,
+    RequestRejected = 0x10b,
     MessageError = 0x10e,
 
     /// <summary>RFC 9204, section 6, "Error Handling": the headers can't be read.</summary>

@@ -35,6 +35,9 @@ internal sealed class WebTransportConnection : ITransportConnection
     /// <inheritdoc cref="HttpConnection.PeerSettings"/>
     public Task<IReadOnlyDictionary<HttpSetting, ulong>> PeerSettings => _http.PeerSettings;
 
+    /// <summary>Completes when the session has ended, or can't start any more, with the reason. It never fails.</summary>
+    public Task<QuicException> Closed => _closed.Task;
+
     public MoqtDraft Draft { get; private set; } = null!;
 
     public int MaxDatagramSize => _connection.MaxDatagramSize - _datagramHeader.Length;
