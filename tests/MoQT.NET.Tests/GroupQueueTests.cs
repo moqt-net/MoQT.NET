@@ -19,7 +19,7 @@ public class GroupQueueTests
     {
         (Publication publication, Subscription subscription) = await SubscribeAsync();
         var queue = new GroupQueue();
-        QueuedObject[] objects = [Create(id: 2, length: 1), Create(id: 3, length: 0), Create(id: 4, length: 1)];
+        QueuedObject[] objects = [Create(id: 2, length: 1), Create(id: 3, length: 0), Create(id: 4, length: 10_000)]; // Too much to be read ahead.
         var opened = new List<QueuedObject>();
         var sent = new List<QueuedObject>();
         queue.Add(objects[0]);
@@ -35,9 +35,9 @@ public class GroupQueueTests
         if (hasSubscriber)
         {
             SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+            Assert.False(sending.IsCompleted); // Not before everything has arrived.
             foreach (QueuedObject item in objects)
             {
-                Assert.False(sending.IsCompleted); // Not before everything has arrived.
                 Assert.True(await reader.ReadAsync());
                 Assert.Equal((item.Id, (ulong)item.Payload.Length), (reader.ObjectId, reader.PayloadLength));
             }
