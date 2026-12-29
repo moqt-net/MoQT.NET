@@ -14,6 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../src/MoQT.NET.AspNetCore/MoQT.NET.AspNetCore.csproj" />
     <ProjectReference Include="../../src/MoQT.NET/MoQT.NET.csproj" />
   </ItemGroup>
 
