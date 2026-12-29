@@ -20,6 +20,7 @@ internal sealed class TrackSubscriber
     private readonly PublishedTrack _track;
     private readonly CancellationTokenSource _asking;
     private readonly Timer _timer;
+    private GroupQueue? _lastGroup;
     private TaskCompletionSource? _room;
     private long _waiting;
     private long _taken;
@@ -66,7 +67,7 @@ internal sealed class TrackSubscriber
     {
         if (!_groups.TryGetValue(group, out (GroupQueue Queue, Task) open))
         {
-            var queue = new GroupQueue();
+            GroupQueue queue = _lastGroup = new(_lastGroup?.Started);
             open = _groups[group] = (queue, SendAsync(group, queue));
         }
 

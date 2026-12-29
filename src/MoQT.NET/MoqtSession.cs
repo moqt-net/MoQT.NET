@@ -331,11 +331,14 @@ public sealed class MoqtSession : IAsyncDisposable
     {
         try
         {
+            Task earlier = Task.CompletedTask;
             while (true)
             {
                 ITransportStream stream = await _connection.AcceptStreamAsync(CancellationToken.None).ConfigureAwait(false);
                 Interlocked.Increment(ref _streamCount);
-                _ = RunAsync(ReadStreamAsync(stream));
+                var handedOn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _ = RunAsync(ReadStreamAsync(stream, earlier, handedOn));
+                earlier = WaitForAsync(handedOn.Task, earlier);
             }
         }
         finally
@@ -344,13 +347,24 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
-    private async Task ReadStreamAsync(ITransportStream stream)
+    /// <summary>A stream only counts as earlier for a while after it has arrived, so that one without a header doesn't hold up the others for ever.</summary>
+    private async Task WaitForAsync(Task handedOn, Task earlier)
+    {
+        await handedOn.WaitAsync(ReorderingLimit).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await earlier.ConfigureAwait(false);
+    }
+
+    /// <summary>Finds out what a stream is for.</summary>
+    /// <param name="stream">The stream.</param>
+    /// <param name="earlier">Completes when all streams before this one have been handed on, or have had enough time for it.</param>
+    /// <param name="handedOn">Completed here when this one has, or doesn't have objects.</param>
+    private async Task ReadStreamAsync(ITransportStream stream, Task earlier, TaskCompletionSource handedOn)
     {
         try
         {
             if (_streamCount - 1 <= MaxWaiting)
             {
-                await ReadStreamAsync(stream, new TransportReader(stream)).ConfigureAwait(false);
+                await ReadStreamAsync(stream, new TransportReader(stream), earlier, handedOn).ConfigureAwait(false);
                 return;
             }
 
@@ -366,6 +380,7 @@ public sealed class MoqtSession : IAsyncDisposable
         }
         finally
         {
+            handedOn.TrySetResult();
             FinishStream();
         }
     }
@@ -378,17 +393,23 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
-    private async Task ReadStreamAsync(ITransportStream stream, TransportReader reader)
+    private async Task ReadStreamAsync(ITransportStream stream, TransportReader reader, Task earlier, TaskCompletionSource handedOn)
     {
+        if (stream.IsBidirectional)
+        {
+            handedOn.SetResult();
+        }
+
         ulong? type = await reader.ReadNumberAsync().ConfigureAwait(false);
         if (type == SetupMessage.Type && !stream.IsBidirectional)
         {
+            handedOn.SetResult();
             await ReadControlStreamAsync(reader).ConfigureAwait(false);
         }
         else if (type is { } known && SubgroupHeader.IsType(known) && !stream.IsBidirectional)
         {
             await _peerSetup.Task.ConfigureAwait(false); // Objects can arrive before the control stream.
-            await ReadSubgroupAsync(reader, known).ConfigureAwait(false);
+            await ReadSubgroupAsync(reader, known, earlier).ConfigureAwait(false);
         }
         else if (type is { } request && RequestStream.IsType(request) && stream.IsBidirectional)
         {
@@ -405,10 +426,16 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
-    private async Task ReadSubgroupAsync(TransportReader reader, ulong type)
+    private async Task ReadSubgroupAsync(TransportReader reader, ulong type, Task earlier)
     {
         SubgroupHeader header = await SubgroupHeader.ReadAsync(reader, type).ConfigureAwait(false);
         Subscription? subscription = await _subscriptions.FindAsync(header.TrackAlias, ReorderingLimit).ConfigureAwait(false);
+        if (subscription?.Timeouts.IsLive == false)
+        {
+            // The network can change the order of the streams. On a live track, waiting for a lost packet would be worse than that.
+            await earlier.ConfigureAwait(false);
+        }
+
         if (subscription?.TryAdd(new SubgroupReader(reader, header, error => StopAsync(subscription, error), subscription.Dropped)) != true)
         {
             reader.Cancel();
