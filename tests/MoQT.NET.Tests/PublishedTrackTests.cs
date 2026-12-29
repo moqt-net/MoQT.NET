@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests;
 
@@ -269,6 +270,79 @@ public class PublishedTrackTests
                     written++;
                 }
             }
+        }
+    }
+
+    // Section "Delivery Timeouts and Data Reliability": publishers "can, at their discretion, discontinue forwarding Objects before either timeout occurs".
+    // DELIVERY_TIMEOUT is 0x2.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // The offer has no answer yet.
+    public async Task A_live_track_gives_up_its_oldest_groups_when_too_much_waits(bool answersLate)
+    {
+        var track = new PublishedTrack(s_name, Delivery.Live(TimeSpan.FromSeconds(30)));
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync();
+        Task publishing = publisher.PublishAsync(track, Cancel);
+        PublishRequest offer = await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+        Subscription? subscription = answersLate ? null : await offer.AcceptAsync(new());
+        var written = new List<ulong>();
+        for (int i = 0; i < 20; i++)
+        {
+            await using GroupWriter group = track.StartGroup();
+            await group.WriteAsync(new byte[1 << 20], Cancel);
+            written.Add(group.Id);
+        }
+
+        subscription ??= await offer.AcceptAsync(new());
+        await publishing;
+        HashSet<ulong> missing = [.. written[^8..]]; // These are 8 MiB.
+        int arrived = 0;
+        await foreach (SubgroupReader reader in subscription.ReadSubgroupsAsync(Cancel))
+        {
+            try
+            {
+                Assert.Equal(["0:00000000"], await ReadAsync(reader).WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+                arrived++;
+                missing.Remove(reader.Header.GroupId);
+                if (missing.Count == 0)
+                {
+                    break;
+                }
+            }
+            catch (QuicException e)
+            {
+                Assert.Equal(0x2ul, e.ErrorCode);
+            }
+        }
+
+        Assert.Empty(missing);
+        Assert.InRange(arrived, 8, written.Count - 1); // On a busy machine, a few of the others arrive before they are given up.
+    }
+
+    [Fact]
+    public async Task What_comes_after_a_group_that_was_given_up_arrives()
+    {
+        var track = new PublishedTrack(s_name, Delivery.Live(TimeSpan.FromSeconds(30)));
+        Subscription subscription = await SubscribeAsync(track);
+        GroupWriter group = track.StartGroup();
+        for (int i = 0; i < 20; i++)
+        {
+            await group.WriteAsync(new byte[1 << 20], Cancel);
+        }
+
+        GroupWriter next = track.StartGroup();
+        await next.WriteAsync(new byte[] { 1 }, Cancel);
+        await next.DisposeAsync();
+
+        await foreach (SubgroupReader reader in subscription.ReadSubgroupsAsync(Cancel))
+        {
+            if (reader.Header.GroupId == next.Id)
+            {
+                Assert.Equal(["0:01"], await ReadAsync(reader));
+                break;
+            }
+
+            Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(reader))).ErrorCode);
         }
     }
 

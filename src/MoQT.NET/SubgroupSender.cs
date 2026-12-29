@@ -68,7 +68,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
             if (_writer is null)
             {
                 _stream = await publication.OpenStreamAsync(header.Priority!.Value, _giveUp.Token).ConfigureAwait(false);
-                _cutOff = _giveUp.Token.UnsafeRegister(static sender => ((SubgroupSender)sender!).GiveUp(), this);
+                _cutOff = _giveUp.Token.UnsafeRegister(static sender => ((SubgroupSender)sender!).Reset(), this);
                 _writer = new(_stream, header, onPartSent);
             }
 
@@ -96,6 +96,22 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     /// If the first object still waits then, a timeout in its own properties isn't known yet, and the track's counts.
     /// </remarks>
     public void StartEnding(TimeSpan waited = default) => _ending ??= CutOffAsync(waited);
+
+    /// <summary>
+    /// Doesn't send any more of the subgroup, as if it had waited for too long. Any thread can call this.
+    /// If all of it is written and only has to be acknowledged, it isn't reset, because it can still arrive.
+    /// </summary>
+    public void GiveUp()
+    {
+        try
+        {
+            _ = _giveUp.CancelAsync(); // Otherwise, whatever waits for the token would go on right here, on the thread of the application that writes.
+        }
+        catch (ObjectDisposedException)
+        {
+            // Everything has arrived.
+        }
+    }
 
     /// <summary>Tells the subscriber whether it has every object of the subgroup from the first one it wanted.</summary>
     public async ValueTask EndAsync()
@@ -154,7 +170,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         await (_stream?.WritingEnded ?? Task.CompletedTask).ConfigureAwait(false);
     }
 
-    private void GiveUp() =>
+    private void Reset() =>
         _stream?.Reset((ulong)(publication.Over.IsCancellationRequested ? StreamError.Cancelled : StreamError.DeliveryTimeout));
 
     /// <summary>Section "Closing Subgroup Streams": a stream that leaves out an object after its first one has to be reset.</summary>

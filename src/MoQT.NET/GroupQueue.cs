@@ -8,8 +8,15 @@ internal sealed class GroupQueue
 {
     private readonly Lock _lock = new();
     private readonly Channel<QueuedObject> _objects = Channel.CreateUnbounded<QueuedObject>(new() { SingleReader = true });
+    private readonly TaskCompletionSource _givenUp = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SubgroupSender? _sender;
     private long? _ended;
+
+    /// <summary>Completes if the rest of the group doesn't have to be sent.</summary>
+    public Task GivenUp => _givenUp.Task;
+
+    /// <summary>How much of the subscriber's room it takes. The track's lock protects this.</summary>
+    public long Cost { get; set; }
 
     /// <summary>Queues an object. Nothing can be added after <see cref="End"/>.</summary>
     public void Add(QueuedObject item) => _objects.Writer.TryWrite(item);
@@ -25,6 +32,16 @@ internal sealed class GroupQueue
                 _sender?.StartEnding();
                 _objects.Writer.Complete(); // Last, because SendAsync ends the subgroup as soon as it sees this.
             }
+        }
+    }
+
+    /// <summary>Drops what waits, and what still comes.</summary>
+    public void GiveUp()
+    {
+        lock (_lock)
+        {
+            _givenUp.TrySetResult();
+            _sender?.GiveUp();
         }
     }
 
@@ -61,7 +78,7 @@ internal sealed class GroupQueue
     {
         lock (_lock)
         {
-            _sender = sender;
+            _sender = _givenUp.Task.IsCompleted ? null : sender;
             if (_ended is { } ended)
             {
                 _sender?.StartEnding(Stopwatch.GetElapsedTime(ended));

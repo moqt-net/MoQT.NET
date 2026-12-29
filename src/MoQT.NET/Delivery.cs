@@ -17,7 +17,10 @@ public sealed class Delivery
     /// </summary>
     public static Delivery Complete { get; } = new(0);
 
-    /// <summary>Data that waits for too long is skipped, so what arrives is new. This suits sound and video.</summary>
+    /// <summary>
+    /// Data that waits for too long is skipped, so what arrives is new. This suits sound and video.
+    /// A publisher also skips a subscriber's oldest group, or the rest of it, when more than 8 MiB waits for that subscriber.
+    /// </summary>
     /// <param name="maxAge">How long data can wait, from a millisecond to about 24 days.</param>
     public static Delivery Live(TimeSpan maxAge)
     {
