@@ -44,6 +44,23 @@ public class PublishedTrackTests
         }
     }
 
+    // Section "Group IDs": they go up over time, so an application expects its groups in that order.
+    [Fact]
+    public async Task Short_groups_arrive_in_the_order_in_which_they_were_written()
+    {
+        var track = new PublishedTrack(s_name);
+        Subscription subscription = await SubscribeAsync(track);
+        for (int i = 0; i < 500; i++)
+        {
+            await using GroupWriter group = track.StartGroup();
+            await group.WriteAsync(default, Cancel);
+        }
+
+        ulong[] groups = await subscription.ReadSubgroupsAsync(Cancel).Take(500).Select(group => group.Header.GroupId).ToArrayAsync(Cancel);
+
+        Assert.Equal(groups.Order(), groups);
+    }
+
     // Section "PUBLISH": it has the largest object so far. Section "Subgroup Header": the FIRST_OBJECT bit is only for the start of a subgroup.
     [Fact]
     public async Task A_late_subscriber_starts_with_the_next_object()

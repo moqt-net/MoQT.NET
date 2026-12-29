@@ -4,16 +4,21 @@ using System.Threading.Channels;
 namespace MoQT.NET;
 
 /// <summary>The objects of one group that wait for one subscriber.</summary>
-internal sealed class GroupQueue
+/// <param name="earlier">Completes when the stream of the group before this one has been started, so that this one gets a later stream.</param>
+internal sealed class GroupQueue(Task? earlier = null)
 {
     private readonly Lock _lock = new();
     private readonly Channel<QueuedObject> _objects = Channel.CreateUnbounded<QueuedObject>(new() { SingleReader = true });
     private readonly TaskCompletionSource _givenUp = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SubgroupSender? _sender;
     private long? _ended;
 
     /// <summary>Completes if the rest of the group doesn't have to be sent.</summary>
     public Task GivenUp => _givenUp.Task;
+
+    /// <summary>Completes when the group has its stream or doesn't need one. The stream may still wait for room.</summary>
+    public Task Started => _started.Task;
 
     /// <summary>How much of the subscriber's room it takes. The track's lock protects this.</summary>
     public long Cost { get; set; }
@@ -53,17 +58,24 @@ internal sealed class GroupQueue
         bool hasStarted = false;
         await foreach (QueuedObject item in _objects.Reader.ReadAllAsync().ConfigureAwait(false))
         {
-            if (!hasStarted)
+            ValueTask writing;
+            try
             {
-                Start(open(item));
-                hasStarted = true;
+                if (!hasStarted)
+                {
+                    Start(open(item));
+                    hasStarted = true;
+                    await (earlier ?? Task.CompletedTask).ConfigureAwait(false);
+                }
+
+                writing = _sender?.WriteAsync(item.Id, item.Payload, waited: Stopwatch.GetElapsedTime(item.Since)) ?? ValueTask.CompletedTask;
+            }
+            finally
+            {
+                _started.TrySetResult(); // By now, the stream has its place among the others. If this failed, they don't have to wait either.
             }
 
-            if (_sender is not null)
-            {
-                await _sender.WriteAsync(item.Id, item.Payload, waited: Stopwatch.GetElapsedTime(item.Since)).ConfigureAwait(false);
-            }
-
+            await writing.ConfigureAwait(false);
             onSent(item);
         }
 

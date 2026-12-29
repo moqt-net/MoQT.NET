@@ -812,6 +812,40 @@ public class SubscriptionTests
         await Assert.ThrowsAnyAsync<Exception>(() => rejecting);
     }
 
+    // Streams can arrive in another order than they were opened in, for example when a packet is lost. The timeout makes the track live.
+    [Theory]
+    [InlineData(null, 5000, new[] { 3, 4 })]
+    [InlineData(null, 100, new[] { 4, 3 })]
+    [InlineData(60_000, 5000, new[] { 4, 3 })]
+    public async Task Only_a_complete_track_waits_a_while_for_an_earlier_stream(int? timeout, int limit, int[] groups)
+    {
+        MoqtSession session = await StartAsync();
+        session.ReorderingLimit = TimeSpan.FromMilliseconds(limit);
+        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new() { ObjectDeliveryTimeout = (ulong?)timeout }, Cancel);
+        await SendAsync(await _server.AcceptStreamAsync(Cancel), SubscribeOk);
+        Subscription subscription = await subscribing;
+
+        ITransportStream earlier = await OpenAsync(Subgroup[..4]);
+        await OpenAsync("30" + "07" + "04" + "00");
+        await Task.Delay(500, Cancel);
+        await SendAsync(earlier, Subgroup[4..]);
+
+        Assert.Equal(groups, await subscription.ReadSubgroupsAsync(Cancel).Take(2).Select(group => (int)group.Header.GroupId).ToArrayAsync(Cancel));
+    }
+
+    [Fact]
+    public async Task A_stream_that_stops_in_its_header_holds_up_a_track_only_once()
+    {
+        (MoqtSession _, Subscription subscription, _) = await SubscribeAsync(limit: TimeSpan.FromSeconds(1));
+        await OpenAsync(Subgroup[..4]);
+        await Task.Delay(1200, Cancel);
+
+        await OpenAsync(Subgroup);
+        await OpenAsync(Subgroup);
+
+        Assert.Equal(2, await subscription.ReadSubgroupsAsync(Cancel).Take(2).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromMilliseconds(500), Cancel));
+    }
+
     private static async Task WriteForeverAsync(ITransportStream stream)
     {
         while (true)

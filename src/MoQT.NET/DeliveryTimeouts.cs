@@ -17,6 +17,9 @@ internal sealed class DeliveryTimeouts(byte[] trackProperties, MessageParameters
     /// <summary>Finds SUBGROUP_DELIVERY_TIMEOUT in them.</summary>
     public static ulong? FindForSubgroup(ReadOnlySpan<byte> properties) => new MessageReader(properties).FindNumber(PropertyType.SubgroupDeliveryTimeout);
 
+    /// <summary>Whether data can be given up at all.</summary>
+    public bool IsLive => ForDatagram() != Timeout.InfiniteTimeSpan;
+
     /// <summary>For an object, until it goes to the transport.</summary>
     /// <param name="own">What the first object of the subgroup says, which replaces the track's property, even if it's 0.</param>
     public TimeSpan ForObject(ulong? own = null) => Combine(own ?? _object, _wishedObject);
