@@ -719,7 +719,7 @@ public class SubscriptionTests
     [Fact]
     public async Task One_stream_giving_up_leaves_the_others_waiting()
     {
-        var subscriptions = new SubscriptionTable();
+        var subscriptions = new SubscriptionTable(TimeProvider.System);
         var subscription = new Subscription(null!, s_track, new(TrackAlias: 7, new(), []), MoqtDraft.Draft22, () => 0, new(), new(256), new());
         ValueTask<Subscription?> first = subscriptions.FindAsync(7, TimeSpan.FromSeconds(0.05));
         ValueTask<Subscription?> second = subscriptions.FindAsync(7, TimeSpan.FromSeconds(5));
@@ -734,7 +734,7 @@ public class SubscriptionTests
     [Fact]
     public async Task Cancelling_requests_doesnt_block_the_table()
     {
-        var subscriptions = new SubscriptionTable(hasOnePerTrack: true);
+        var subscriptions = new SubscriptionTable(TimeProvider.System, hasOnePerTrack: true);
         using var giveUp = new CancellationTokenSource();
         subscriptions.StartRequest(s_track, giveUp);
         bool isFree = false;

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 
 namespace MoQT.NET;
@@ -17,7 +16,7 @@ internal sealed class TrackSubscriber
     private readonly TaskCompletionSource<Publication?> _publication = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly PublishedTrack _track;
     private readonly CancellationTokenSource _asking;
-    private readonly Timer _timer;
+    private readonly ITimer _timer;
     private GroupQueue? _lastGroup;
     private TaskCompletionSource? _room;
     private long _waiting;
@@ -33,7 +32,7 @@ internal sealed class TrackSubscriber
     {
         _track = track;
         _asking = asking;
-        _timer = new(static self => _ = ((TrackSubscriber)self!).CheckAsync(), this, Timeout.Infinite, Timeout.Infinite);
+        _timer = track.Time.CreateTimer(static self => _ = ((TrackSubscriber)self!).CheckAsync(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>
@@ -66,7 +65,7 @@ internal sealed class TrackSubscriber
     {
         if (!_groups.TryGetValue(group, out (GroupQueue Queue, Task) open))
         {
-            GroupQueue queue = _lastGroup = new(_lastGroup?.Started);
+            GroupQueue queue = _lastGroup = new(_track.Time, _lastGroup?.Started);
             open = _groups[group] = (queue, SendAsync(group, queue));
         }
 
@@ -132,7 +131,7 @@ internal sealed class TrackSubscriber
     /// <summary>Whether it has held someone up and taken too little for too long. If it isn't that long yet, this looks again later.</summary>
     public bool IsStuck()
     {
-        TimeSpan left = _track.SubscriberTimeout - Stopwatch.GetElapsedTime(_takenSince);
+        TimeSpan left = _track.SubscriberTimeout - _track.Time.GetElapsedTime(_takenSince);
         _isTiming = HoldsUp && left > TimeSpan.Zero;
         if (_isTiming)
         {
@@ -164,7 +163,7 @@ internal sealed class TrackSubscriber
 
     private void StartTiming()
     {
-        (_taken, _takenSince) = (0, Stopwatch.GetTimestamp());
+        (_taken, _takenSince) = (0, _track.Time.GetTimestamp());
         if (!_isTiming)
         {
             _isTiming = true;

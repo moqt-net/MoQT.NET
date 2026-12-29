@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
@@ -21,7 +20,7 @@ internal sealed class Subscription(
     private readonly TaskCompletionSource _allEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _dropped = new();
     private readonly SemaphoreSlim _updating = new(1); // Section "MAX_REQUEST_UPDATES": every publisher allows at least one at a time.
-    private Timer? _skipping;
+    private ITimer? _skipping;
     private SubgroupReader? _current;
     private TaskCompletionSource<MessageParameters>? _update;
     private bool _readsDatagrams;
@@ -130,7 +129,7 @@ internal sealed class Subscription(
         lock (_subgroups)
         {
             while (Timeouts.IsLive && _subgroups.Reader.TryPeek(out SubgroupReader? oldest) && oldest.Header.GroupId < subgroup.Header.GroupId
-                && Stopwatch.GetElapsedTime(oldest.Since) > Timeouts.ForDatagram() && _subgroups.Reader.TryRead(out _))
+                && options.Time.GetElapsedTime(oldest.Since) > Timeouts.ForDatagram() && _subgroups.Reader.TryRead(out _))
             {
                 oldest.Cancel(); // An application that doesn't read would hold up the session's other tracks otherwise.
             }
@@ -236,7 +235,7 @@ internal sealed class Subscription(
         IEnumerable<TimeSpan> limits = Dropped.IsCancellationRequested ? [] : [Timeouts.ForObject(), Timeouts.ForSubgroup()];
         TimeSpan limit = limits.Append(options.ReorderingTimeout).Max();
         _ = EndRequestAsync();
-        await Task.WhenAny(Task.Delay(limit < options.DrainTimeout ? limit : options.DrainTimeout), noMoreStreams).ConfigureAwait(false);
+        await Task.WhenAny(Task.Delay(limit < options.DrainTimeout ? limit : options.DrainTimeout, options.Time), noMoreStreams).ConfigureAwait(false);
         lock (_subgroups)
         {
             _expected = _received;
@@ -319,10 +318,10 @@ internal sealed class Subscription(
             return false;
         }
 
-        TimeSpan left = Timeouts.ForDatagram() - Stopwatch.GetElapsedTime(next.Since);
+        TimeSpan left = Timeouts.ForDatagram() - options.Time.GetElapsedTime(next.Since);
         if (left > TimeSpan.Zero)
         {
-            _skipping ??= new(static self => ((Subscription)self!).LookAgain(), this, Timeout.Infinite, Timeout.Infinite);
+            _skipping ??= options.Time.CreateTimer(static self => ((Subscription)self!).LookAgain(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             _skipping.Change(left + TimeSpan.FromMilliseconds(1), Timeout.InfiniteTimeSpan);
             return false;
         }

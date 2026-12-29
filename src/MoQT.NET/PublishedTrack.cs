@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace MoQT.NET;
 
 /// <summary>
@@ -120,6 +118,9 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     } = 1 << 20;
 
+    /// <summary>What its limits are measured with.</summary>
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
+
     internal bool IsLive => _delivery.IsLive;
 
     /// <summary>Starts the next group. A subscriber can start with any group, so its objects shouldn't need those of an earlier one.</summary>
@@ -232,7 +233,7 @@ public sealed class PublishedTrack : IAsyncDisposable
             }
 
             QueuedObject item = _idle.TryPop(out QueuedObject? idle) ? idle : new();
-            item.Fill(location.Object, payload, Stopwatch.GetTimestamp(), uses: _subscribers.Count);
+            item.Fill(location.Object, payload, Time.GetTimestamp(), uses: _subscribers.Count);
             foreach (TrackSubscriber subscriber in _subscribers)
             {
                 subscriber.Add(group, item);

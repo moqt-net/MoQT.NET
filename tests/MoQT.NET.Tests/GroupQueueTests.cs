@@ -1,4 +1,4 @@
-using System.Diagnostics;
+using Microsoft.Extensions.Time.Testing;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests;
@@ -7,6 +7,7 @@ public class GroupQueueTests
 {
     private readonly InMemoryConnection _subscriber;
     private readonly InMemoryConnection _publisher;
+    private readonly FakeTimeProvider _time = new();
 
     public GroupQueueTests() => (_subscriber, _publisher) = InMemoryConnection.CreatePair();
 
@@ -18,7 +19,7 @@ public class GroupQueueTests
     public async Task What_waits_is_sent_in_order_or_dropped_without_a_subscriber(bool hasSubscriber)
     {
         (Publication publication, Subscription subscription) = await SubscribeAsync();
-        var queue = new GroupQueue();
+        var queue = new GroupQueue(_time);
         QueuedObject[] objects = [Create(id: 2, length: 1), Create(id: 3, length: 0), Create(id: 4, length: 10_000)]; // Too much to be read ahead.
         var opened = new List<QueuedObject>();
         var sent = new List<QueuedObject>();
@@ -67,18 +68,18 @@ public class GroupQueueTests
         (Publication publication, Subscription subscription) = await SubscribeAsync(
             new() { ObjectDeliveryTimeout = (ulong)objectTimeout, SubgroupDeliveryTimeout = (ulong)subgroupTimeout });
         InMemoryStream? controlStream = _publisher.LastOpened;
-        var queue = new GroupQueue();
+        var queue = new GroupQueue(_time);
         queue.Add(Create(id: 0, length: 1_000_000));
         Task sending = isOpen ? SendAsync() : Task.CompletedTask;
         queue.End();
-        await Task.Delay(700, Cancel);
+        SubgroupReader? reader = isOpen ? await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel) : null;
+        _time.Advance(TimeSpan.FromMilliseconds(700));
         sending = isOpen ? sending : SendAsync();
 
-        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await sending.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
 
-        if (isOpen)
+        if (reader is not null)
         {
-            SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
             Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAllAsync(reader))).ErrorCode);
         }
         else
@@ -89,10 +90,10 @@ public class GroupQueueTests
         Task SendAsync() => queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0), _ => { });
     }
 
-    private static QueuedObject Create(ulong id, int length)
+    private QueuedObject Create(ulong id, int length)
     {
         var item = new QueuedObject();
-        item.Fill(id, new byte[length], Stopwatch.GetTimestamp(), uses: 1);
+        item.Fill(id, new byte[length], _time.GetTimestamp(), uses: 1);
         return item;
     }
 
@@ -107,7 +108,7 @@ public class GroupQueueTests
     private async Task<(Publication Publication, Subscription Subscription)> SubscribeAsync(MessageParameters? wishes = null)
     {
         Task<MoqtSession> connecting = MoqtSession.StartAsync(_subscriber, isServer: false, new(), Cancel);
-        MoqtSession publisher = await MoqtSession.StartAsync(_publisher, isServer: true, new(), Cancel);
+        MoqtSession publisher = await MoqtSession.StartAsync(_publisher, isServer: true, new(), Cancel, new() { Time = _time });
         Task<Subscription> subscribing = (await connecting).RequestTrackAsync(new(["a"], "b"), wishes ?? new(), Cancel);
         Publication publication = await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
         return (publication, await subscribing);

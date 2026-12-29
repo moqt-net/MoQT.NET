@@ -1,11 +1,11 @@
-using System.Diagnostics;
 using System.Threading.Channels;
 
 namespace MoQT.NET;
 
 /// <summary>The objects of one group that wait for one subscriber.</summary>
+/// <param name="time">What the track's limits are measured with.</param>
 /// <param name="earlier">Completes when the stream of the group before this one has been started, so that this one gets a later stream.</param>
-internal sealed class GroupQueue(Task? earlier = null)
+internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
 {
     private readonly Lock _lock = new();
     private readonly Channel<QueuedObject> _objects = Channel.CreateUnbounded<QueuedObject>(new() { SingleReader = true });
@@ -33,7 +33,7 @@ internal sealed class GroupQueue(Task? earlier = null)
         {
             if (_ended is null)
             {
-                _ended = Stopwatch.GetTimestamp();
+                _ended = time.GetTimestamp();
                 _sender?.StartEnding();
                 _objects.Writer.Complete(); // Last, because SendAsync ends the subgroup as soon as it sees this.
             }
@@ -68,7 +68,7 @@ internal sealed class GroupQueue(Task? earlier = null)
                     await (earlier ?? Task.CompletedTask).ConfigureAwait(false);
                 }
 
-                writing = _sender?.WriteAsync(item.Id, item.Payload, waited: Stopwatch.GetElapsedTime(item.Since)) ?? ValueTask.CompletedTask;
+                writing = _sender?.WriteAsync(item.Id, item.Payload, waited: time.GetElapsedTime(item.Since)) ?? ValueTask.CompletedTask;
             }
             finally
             {
@@ -93,7 +93,7 @@ internal sealed class GroupQueue(Task? earlier = null)
             _sender = _givenUp.Task.IsCompleted ? null : sender;
             if (_ended is { } ended)
             {
-                _sender?.StartEnding(Stopwatch.GetElapsedTime(ended));
+                _sender?.StartEnding(time.GetElapsedTime(ended));
             }
         }
     }
