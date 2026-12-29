@@ -56,14 +56,16 @@ internal sealed unsafe class QuicConfiguration : IDisposable
     public static QuicConfiguration ForClient(MoqtDraft[] drafts, bool checksCertificate) =>
         new(drafts, new() { Flags = ClientFlag | (checksCertificate ? 0 : NoValidationFlag | IndicateCertificateFlag | PortableCertificatesFlag) });
 
-    public static QuicConfiguration ForServer(MoqtDraft[] drafts, X509Certificate2 certificate)
+    /// <param name="drafts">The drafts to accept.</param>
+    /// <param name="certificates">The server's certificate with its private key, and any others that the client needs to check it.</param>
+    public static QuicConfiguration ForServer(MoqtDraft[] drafts, X509Certificate2Collection certificates)
     {
         if (OperatingSystem.IsWindows())
         {
-            return ForServerOnWindows(drafts, certificate);
+            return ForServerOnWindows(drafts, certificates[0]);
         }
 
-        byte[] exported = Export(certificate);
+        byte[] exported = Export(certificates);
         fixed (byte* data = exported)
         {
             MsQuic.Pkcs12 pkcs12 = new() { Data = data, Length = (uint)exported.Length };
@@ -95,11 +97,11 @@ internal sealed unsafe class QuicConfiguration : IDisposable
         }
     }
 
-    private static byte[] Export(X509Certificate2 certificate)
+    private static byte[] Export(X509Certificate2Collection certificates)
     {
         try
         {
-            return certificate.Export(X509ContentType.Pkcs12);
+            return certificates.Export(X509ContentType.Pkcs12)!;
         }
         catch (CryptographicException e)
         {

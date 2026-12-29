@@ -97,6 +97,32 @@ public sealed class MoqtListenerTests : IAsyncDisposable
         Assert.False(before.Closed.IsCompleted);
     }
 
+    // Most certificates come from an authority like Let's Encrypt, whose root the client trusts, but not the intermediate one between them.
+    [Fact]
+    public async Task A_client_gets_the_intermediate_certificates_too()
+    {
+        using X509Certificate2 root = TestCertificate.CreateAuthority("root");
+        using X509Certificate2 intermediate = TestCertificate.CreateAuthority("intermediate", root);
+        using X509Certificate2 own = TestCertificate.Create(intermediate);
+        await File.WriteAllTextAsync(_trustedFile, root.ExportCertificatePem(), Cancel);
+        await using var listener = new MoqtListener(port: 0, own);
+        await Assert.ThrowsAnyAsync<MoqtException>(() => ConnectAsync(listener.Port));
+
+        using X509Store? store = OperatingSystem.IsWindows() ? new(StoreName.CertificateAuthority, StoreLocation.CurrentUser, OpenFlags.ReadWrite) : null;
+        using X509Certificate2 installed = X509CertificateLoader.LoadCertificate(intermediate.RawData);
+        store?.Add(installed); // Which is where Windows takes them from.
+        try
+        {
+            listener.UseCertificate(own, [own, intermediate]);
+
+            await using MoqtSession session = await ConnectAsync(listener.Port);
+        }
+        finally
+        {
+            store?.Remove(installed);
+        }
+    }
+
     // A server can renew its certificate at the moment it shuts down. Freeing something twice would end the whole process here.
     [Fact]
     public async Task A_new_certificate_comes_too_late_for_a_listener_that_is_over()

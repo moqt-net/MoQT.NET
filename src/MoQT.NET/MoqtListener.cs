@@ -30,13 +30,18 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
     /// <param name="port">The UDP port, or 0 for any free one.</param>
     /// <param name="certificate">The server's certificate, with its private key.</param>
     /// <param name="options">Which drafts to accept, if the defaults don't fit.</param>
+    /// <param name="chain">
+    /// The intermediate certificates, which most authorities give out together with the server's own. Clients need them to check that one.
+    /// It can contain the server's certificate too, as the usual fullchain.pem does. The root certificate isn't needed.
+    /// Windows doesn't take them from here. It sends those that are in its store for intermediate certificates, so install them there.
+    /// </param>
     /// <exception cref="ArgumentException">The certificate has no private key.</exception>
     /// <exception cref="MoqtException">The port is taken, the certificate can't be used, or MsQuic isn't installed.</exception>
-    public MoqtListener(int port, X509Certificate2 certificate, MoqtOptions? options = null)
+    public MoqtListener(int port, X509Certificate2 certificate, MoqtOptions? options = null, X509Certificate2Collection? chain = null)
     {
         options ??= new();
         ArgumentOutOfRangeException.ThrowIfZero(options.Drafts.Count, nameof(options));
-        _listener = new(new(IPAddress.IPv6Any, port), [.. options.Drafts], Check(certificate), () => _waiting.Count < MaxWaiting, connection => _ = StartAsync(connection));
+        _listener = new(new(IPAddress.IPv6Any, port), [.. options.Drafts], ToList(certificate, chain), () => _waiting.Count < MaxWaiting, connection => _ = StartAsync(connection));
     }
 
     /// <summary>Tells about each client that connected but didn't start a session, and why. The listener goes on.</summary>
@@ -60,10 +65,11 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
 
     /// <summary>Uses another certificate for new clients, for example because the old one is about to expire. Open sessions aren't affected.</summary>
     /// <param name="certificate">The new certificate, with its private key. On Windows, that can't be only in memory.</param>
+    /// <param name="chain">The intermediate certificates that belong to it. On Windows, they have to be installed too.</param>
     /// <exception cref="ArgumentException">The certificate has no private key.</exception>
     /// <exception cref="MoqtException">The certificate can't be used. The listener goes on with the old one.</exception>
     /// <exception cref="ObjectDisposedException">The listener is over.</exception>
-    public void UseCertificate(X509Certificate2 certificate) => _listener.Use(Check(certificate));
+    public void UseCertificate(X509Certificate2 certificate, X509Certificate2Collection? chain = null) => _listener.Use(ToList(certificate, chain));
 
     /// <summary>Stops listening, and closes the sessions that nobody has taken yet. The others stay open.</summary>
     public async ValueTask DisposeAsync()
@@ -75,10 +81,16 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
         await Task.WhenAll(left.Select(connection => connection.CloseAsync(errorCode: 0))).ConfigureAwait(false);
     }
 
-    private static X509Certificate2 Check(X509Certificate2 certificate)
+    private static X509Certificate2Collection ToList(X509Certificate2 certificate, X509Certificate2Collection? chain)
     {
         ArgumentNullException.ThrowIfNull(certificate);
-        return certificate.HasPrivateKey ? certificate : throw new ArgumentException("The certificate has no private key.", nameof(certificate));
+        if (!certificate.HasPrivateKey)
+        {
+            throw new ArgumentException("The certificate has no private key.", nameof(certificate));
+        }
+
+        // The others go without their private keys, if they have any, because MsQuic would take the first key for the server's.
+        return [certificate, .. (chain ?? []).Where(other => !other.Equals(certificate)).Select(other => X509CertificateLoader.LoadCertificate(other.RawData))];
     }
 
     private async Task StartAsync(QuicConnection connection)
