@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Threading.Channels;
+using Microsoft.Extensions.Time.Testing;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests;
@@ -12,6 +13,7 @@ public class PublicationTests
 
     private static readonly TrackName s_track = new(["a"], "b");
 
+    private readonly FakeTimeProvider _time = new();
     private InMemoryConnection _client;
     private InMemoryConnection _server;
 
@@ -387,11 +389,12 @@ public class PublicationTests
 
         Task writing = sender.WriteAsync(0, new byte[100_000]).AsTask(); // More than there is room for.
         ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
-        await Task.WhenAny(writing, Task.Delay(isLive ? 4000 : 100, Cancel));
+        Assert.False(writing.IsCompleted);
+        _time.Advance(TimeSpan.FromSeconds(1));
 
-        Assert.Equal(isLive, writing.IsCompletedSuccessfully);
         if (isLive)
         {
+            await writing.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
             Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1))).ErrorCode);
             await sender.WriteAsync(1, new byte[] { 1 }); // The section also says not to go on with the subgroup on a new stream.
             await sender.EndAsync();
@@ -401,12 +404,8 @@ public class PublicationTests
         }
         else
         {
-            for (int left = 100_000; left > 0;)
-            {
-                left -= await stream.ReadAsync(new byte[left]);
-            }
-
-            await writing.WaitAsync(TimeSpan.FromSeconds(4), Cancel);
+            await ReadExactlyAsync(stream, 100_000);
+            await writing.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
         }
     }
 
@@ -426,14 +425,16 @@ public class PublicationTests
 
         if (isLate)
         {
-            await Task.Delay(1000, Cancel);
+            _time.Advance(TimeSpan.FromSeconds(1));
+            await sender.Arrived.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
             Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1))).ErrorCode);
         }
         else
         {
             Assert.EndsWith("01", await ReadAsync(stream, count: 100));
             Assert.Equal("", await ReadAsync(stream, count: 1));
-            await Task.Delay(500, Cancel);
+            await sender.Arrived.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+            _time.Advance(TimeSpan.FromSeconds(1));
             Assert.Equal("", await ReadAsync(stream, count: 1));
         }
     }
@@ -456,9 +457,15 @@ public class PublicationTests
         await sender.WriteAsync(0, new byte[] { 1 }, properties: Convert.FromHexString(first));
 
         Task writing = sender.WriteAsync(1, new byte[100_000], properties: Convert.FromHexString(second)).AsTask();
-        await Task.WhenAny(writing, Task.Delay(isLive ? 4000 : 600, Cancel));
+        Assert.False(writing.IsCompleted);
+        _time.Advance(TimeSpan.FromSeconds(1));
 
-        Assert.Equal(isLive, writing.IsCompletedSuccessfully);
+        if (!isLive)
+        {
+            await ReadExactlyAsync(await _client.AcceptStreamAsync(Cancel), 100_000);
+        }
+
+        await writing.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
     }
 
     // Section "PUBLISH_DONE": streams are closed before it goes out, and the sender can still "enforce the subgroup delivery timeout" after it.
@@ -476,9 +483,10 @@ public class PublicationTests
         await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
 
         Assert.Equal("0b0003" + "020100", await ReadAsync(request, count: 100));
-        await Task.Delay(1000, Cancel);
+        _time.Advance(TimeSpan.FromSeconds(1));
         if (code == "02")
         {
+            await sender.Arrived.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
             Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1))).ErrorCode);
         }
         else
@@ -524,10 +532,11 @@ public class PublicationTests
         ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
 
         sender.StartEnding(TimeSpan.FromMilliseconds(waited));
+        _time.Advance(TimeSpan.FromMilliseconds(500 - waited));
 
-        await writing.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await writing.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
         await sender.EndAsync();
-        await sender.Arrived.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        await sender.Arrived.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
         Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1))).ErrorCode);
     }
 
@@ -556,7 +565,7 @@ public class PublicationTests
         SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
 
         await sender.WriteAsync(0, new byte[] { 1 });
-        await Task.Delay(500, Cancel);
+        _time.Advance(TimeSpan.FromSeconds(1));
         await sender.WriteAsync(1, new byte[] { 2 });
         await sender.EndAsync();
 
@@ -672,7 +681,7 @@ public class PublicationTests
     {
         var connection = new FakeConnection(new TaskCompletionSource<ITransportStream>().Task.WaitAsync); // The other side has no room for another stream.
         var publication = new Publication(connection, new(new WaitingStream()), trackAlias: 1, new(), largest: null, properties: []);
-        var queue = new GroupQueue();
+        var queue = new GroupQueue(TimeProvider.System);
         for (ulong id = 0; id < 100; id++)
         {
             var item = new QueuedObject();
@@ -921,7 +930,7 @@ public class PublicationTests
     [InlineData("never")]
     public async Task Disposing_of_a_session_waits_until_the_subscriber_ends_its_request(string whenItDoes)
     {
-        MoqtSession session = await StartAsync(new() { CloseTimeout = TimeSpan.FromMilliseconds(whenItDoes == "never" ? 400 : 60_000) });
+        MoqtSession session = await StartAsync();
         ITransportStream request = await OpenAsync("030007" + "00" + Track + "00");
         Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
         if (whenItDoes == "before")
@@ -930,18 +939,24 @@ public class PublicationTests
         }
 
         await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
-        long start = Stopwatch.GetTimestamp();
         Task closing = session.DisposeAsync().AsTask();
         await ReadToEndAsync(request);
+        if (whenItDoes != "before")
+        {
+            _time.Advance(TimeSpan.FromSeconds(4.9));
+            Assert.False(closing.IsCompleted);
+        }
+
         if (whenItDoes == "after")
         {
-            await Task.WhenAny(closing, Task.Delay(200, Cancel));
-            Assert.False(closing.IsCompleted);
             await request.WriteAsync(default, endStream: true);
+        }
+        else
+        {
+            _time.Advance(TimeSpan.FromSeconds(0.1));
         }
 
         await closing.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
-        Assert.True(whenItDoes != "never" || Stopwatch.GetElapsedTime(start) > TimeSpan.FromMilliseconds(350)); // A timer can be a little early.
     }
 
     // An error ends the session at once, and so does the end of a session whose tracks go on.
@@ -950,7 +965,7 @@ public class PublicationTests
     [InlineData(false)]
     public async Task Other_ends_of_a_session_dont_wait_for_subscribers(bool isError)
     {
-        MoqtSession session = await StartAsync(new() { CloseTimeout = TimeSpan.FromMinutes(1) });
+        MoqtSession session = await StartAsync();
         await OpenAsync("030007" + "00" + Track + "00");
         Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
         if (isError)
@@ -992,6 +1007,14 @@ public class PublicationTests
         return Convert.ToHexStringLower(bytes.AsSpan(0, await stream.ReadAsync(bytes)));
     }
 
+    private static async Task ReadExactlyAsync(ITransportStream stream, int count)
+    {
+        while (count > 0)
+        {
+            count -= await stream.ReadAsync(new byte[count]);
+        }
+    }
+
     private static async Task ReadToEndAsync(ITransportStream stream)
     {
         while (await stream.ReadAsync(new byte[10]) > 0)
@@ -1019,10 +1042,10 @@ public class PublicationTests
         return (publication, request);
     }
 
-    private async Task<MoqtSession> StartAsync(MoqtOptions? options = null)
+    private async Task<MoqtSession> StartAsync()
     {
         await OpenAsync(Setup, bidirectional: false);
-        return await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel, options);
+        return await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel, new() { Time = _time });
     }
 
     private async Task<ITransportStream> OpenAsync(string bytes, bool bidirectional = true)
