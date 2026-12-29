@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography.X509Certificates;
 using MoQT.NET.Quic;
@@ -43,6 +44,27 @@ public sealed class QuicListenerTests : IDisposable
 
         await Assert.ThrowsAsync<QuicException>(
             () => QuicConnection.ConnectAsync("localhost", full.Port, new(), cancel).WaitAsync(TimeSpan.FromSeconds(5), cancel));
+    }
+
+    // MsQuic tells about new connections on several threads.
+    [Fact]
+    public async Task Clients_that_come_together_cant_pass_the_limit()
+    {
+        var accepted = new ConcurrentBag<QuicConnection>();
+        using var listener = new QuicListener(new(IPAddress.IPv6Any, 0), new(), [_certificate], HasRoom, accepted.Add);
+        CancellationToken cancel = TestContext.Current.CancellationToken;
+
+        await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => // They all fail, because none trusts the certificate.
+            Assert.ThrowsAsync<QuicException>(() => QuicConnection.ConnectAsync("localhost", listener.Port, new(), cancel))));
+
+        await Assert.Single(accepted).DisposeAsync();
+
+        bool HasRoom()
+        {
+            bool isFirst = accepted.IsEmpty;
+            Thread.Sleep(10); // Only makes it more likely that they meet.
+            return isFirst;
+        }
     }
 
     private QuicListener Listen(string address, int port) =>
