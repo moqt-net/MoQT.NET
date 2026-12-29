@@ -22,6 +22,7 @@ internal sealed class QuicStream : ITransportStream
 
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _writingEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _readingEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Lock _lock = new();
     private readonly GCHandle _self;
     private readonly QuicOperation _read = new();
@@ -75,6 +76,8 @@ internal sealed class QuicStream : ITransportStream
     public bool IsBidirectional { get; }
 
     public Task WritingEnded => _writingEnded.Task;
+
+    public Task ReadingEnded => _readingEnded.Task;
 
     /// <summary>Completes when the other side has room for the stream.</summary>
     public Task Started => _started.Task;
@@ -155,6 +158,7 @@ internal sealed class QuicStream : ITransportStream
                     break;
                 case MsQuic.StreamEvent.PeerSendShutdown:
                     self._readToEnd = true;
+                    self._readingEnded.TrySetResult();
                     self._read.Finish(0);
                     break;
                 case MsQuic.StreamEvent.PeerSendAborted:
@@ -199,6 +203,11 @@ internal sealed class QuicStream : ITransportStream
         }
 
         _readToEnd = received->IsLast;
+        if (_readToEnd)
+        {
+            _readingEnded.TrySetResult();
+        }
+
         if (read > 0 || _readToEnd)
         {
             _read.Finish(read);
@@ -323,6 +332,7 @@ internal sealed class QuicStream : ITransportStream
         _started.TrySetException(ended);
         _ = _started.Task.Exception; // Seen, even if nobody is waiting for the stream to start.
         _readError ??= ended; // What has arrived can still be read.
+        _readingEnded.TrySetResult();
         _read.Fail(_readError);
         EndWriting(ended);
         _write.Fail(_writeError!);
@@ -332,6 +342,7 @@ internal sealed class QuicStream : ITransportStream
     {
         DropUnread();
         _readError ??= reason;
+        _readingEnded.TrySetResult();
         _read.Fail(_readError);
     }
 

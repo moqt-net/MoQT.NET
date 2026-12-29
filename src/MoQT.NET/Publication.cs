@@ -33,6 +33,18 @@ internal sealed class Publication(
     /// <summary>Completes when the subscriber knows that the subscription has ended, or no longer listens.</summary>
     public Task Ended => request.Ended;
 
+    /// <summary>Whether this side has ended the subscription. The subscriber may not know that yet.</summary>
+    public bool HasEnded
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _hasEnded;
+            }
+        }
+    }
+
     /// <summary>Completes if the subscriber asks for the subscription to be moved.</summary>
     public Task<GoawayMessage> Goaway => request.Goaway;
 

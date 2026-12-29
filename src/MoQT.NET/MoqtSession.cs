@@ -30,6 +30,7 @@ public sealed class MoqtSession : IAsyncDisposable
     private readonly Channel<PublishRequest> _offers = Channel.CreateUnbounded<PublishRequest>(); // Offers are counted until they're over.
     private readonly HashSet<ulong> _earlyRequestIds = [];
     private readonly ConcurrentDictionary<TrackName, object> _published = new(); // With whatever claimed the track.
+    private readonly ConcurrentDictionary<Publication, Task> _publications = new(); // Each until both sides have ended it.
     private readonly bool _isServer;
     private readonly bool _acceptsOffers;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -81,6 +82,9 @@ public sealed class MoqtSession : IAsyncDisposable
 
     /// <summary>How long to wait for a message that streams of objects have overtaken, or for streams that a message has.</summary>
     internal TimeSpan ReorderingLimit { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>How long disposing of the session waits for subscribers that don't say whether they have the end of a track.</summary>
+    internal TimeSpan ClosingLimit { get; set; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Connects to a relay or another server.</summary>
     /// <param name="server">Its address, like moqt://relay.example.com/app. The port is 443 if there is none.</param>
@@ -135,8 +139,21 @@ public sealed class MoqtSession : IAsyncDisposable
         return session._peerSetup.Task.IsCompleted ? session : throw await session.Closed.ConfigureAwait(false);
     }
 
-    /// <summary>Ends the session. Whatever isn't sent by now is lost.</summary>
-    public async ValueTask DisposeAsync() => await CloseAsync().ConfigureAwait(false);
+    /// <summary>
+    /// Ends the session. Whatever isn't sent by now is lost.
+    /// If tracks have ended, this first waits until their subscribers have all of them, but for 5 seconds at most.
+    /// A subscriber whose application reads more slowly than that can lose the end of a track.
+    /// </summary>
+    /// <remarks>
+    /// Draft 22, section "Graceful Request Stream Closure": after PUBLISH_DONE, the subscriber "SHOULD then send a FIN".
+    /// Before that, closing the connection could drop what its transport has acknowledged but not handed on.
+    /// </remarks>
+    public async ValueTask DisposeAsync()
+    {
+        IEnumerable<Task> ending = _publications.Where(one => one.Key.HasEnded).Select(one => one.Value);
+        await Task.WhenAll(ending).WaitAsync(ClosingLimit).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await CloseAsync().ConfigureAwait(false);
+    }
 
     internal async Task CloseAsync() => await EndAsync(new QuicException("The session was closed.", errorCode: 0) { IsLocal = true }).ConfigureAwait(false);
 
@@ -648,8 +665,20 @@ public sealed class MoqtSession : IAsyncDisposable
     {
         var publication = new Publication(_connection, request, alias, wishes, largest, properties);
         publication.Over.UnsafeRegister(static onOver => ((Action)onOver!)(), onOver);
-        _ = RunAsync(publication.RunAsync(CheckRequestId));
+        _ = RunAsync(RunPublicationAsync(publication));
         return publication;
+    }
+
+    private async Task RunPublicationAsync(Publication publication)
+    {
+        try
+        {
+            await (_publications[publication] = publication.RunAsync(CheckRequestId)).ConfigureAwait(false);
+        }
+        finally
+        {
+            _publications.TryRemove(publication, out _);
+        }
     }
 
     /// <summary>Makes sure that this side sends a track only once, if the draft says so. Fails with a <see cref="RequestException"/> otherwise.</summary>

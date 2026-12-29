@@ -41,6 +41,11 @@ static async Task<bool> SendAsync(Uri relay, MoqtDraft[] offer)
 
         string message = await RepeatUntilReceivedAsync(publication, subscription, timeout.Token).WaitAsync(timeout.Token);
         Report($"\"{message}\" received");
+
+        // Section "Graceful Request Stream Closure": this only takes long if the relay doesn't end its request too.
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+        await publisher.DisposeAsync();
+        Report("publisher closed");
         Console.WriteLine("done");
         return true;
     }
