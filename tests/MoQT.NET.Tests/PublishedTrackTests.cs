@@ -81,8 +81,7 @@ public class PublishedTrackTests
         Assert.Equal(1, (await track.FirstAsync(Cancel)).Payload.Span[0]);
 
         await track.DisposeAsync();
-        await Task.Delay(200, Cancel);
-        Assert.False(published.HasSubscribers);
+        await Wait.UntilAsync(() => !published.HasSubscribers);
         await subscriber.DisposeAsync();
         await answering.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
 
@@ -113,12 +112,11 @@ public class PublishedTrackTests
         Assert.True(await requests.MoveNextAsync());
         await (isSessionLost ? subscriber.DisposeAsync().AsTask() : leaving.CancelAsync());
         await Assert.ThrowsAnyAsync<Exception>(() => subscribing);
-        await Task.Delay(200, Cancel);
+        await (isSessionLost ? publisher.Closed : Task.CompletedTask);
 
         await (accepts ? requests.Current.AcceptAsync(published) : requests.Current.RejectAsync(RequestError.DoesNotExist));
 
-        await Task.Delay(200, Cancel);
-        Assert.False(published.HasSubscribers);
+        await Wait.UntilAsync(() => !published.HasSubscribers);
         if (!isSessionLost)
         {
             Task<SubscribedTrack> next = subscriber.SubscribeAsync(s_name, cancellationToken: Cancel);
@@ -142,7 +140,7 @@ public class PublishedTrackTests
         PublishRequest offer = await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel);
         await (isSessionLost ? publisher.DisposeAsync().AsTask() : leaving.CancelAsync());
         await Assert.ThrowsAnyAsync<Exception>(() => publishing);
-        await Task.Delay(200, Cancel);
+        await (isSessionLost ? subscriber.Closed : Task.CompletedTask);
 
         if (accepts)
         {

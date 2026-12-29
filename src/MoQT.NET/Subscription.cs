@@ -56,6 +56,9 @@ internal sealed class Subscription(
     /// <summary>Whether it takes no more streams of objects.</summary>
     public bool IsComplete { get; private set; }
 
+    /// <summary>How many streams and datagrams wait to be read.</summary>
+    public (int Subgroups, int Datagrams) Unread => (_subgroups.Reader.Count, _datagrams.Reader.Count);
+
     /// <summary>Waits for each part of the track that the other side sends, until there is no more.</summary>
     public async IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
     {
