@@ -78,6 +78,18 @@ internal sealed class QuicStream : ITransportStream
 
     public Task ReadingEnded => _readingEnded.Task;
 
+    /// <summary>How many bytes have arrived and wait to be read.</summary>
+    public int UnreadLength
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _unread.Length;
+            }
+        }
+    }
+
     /// <summary>Completes when the other side has room for the stream.</summary>
     public Task Started => _started.Task;
 
