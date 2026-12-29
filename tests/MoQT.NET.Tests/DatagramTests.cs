@@ -199,7 +199,7 @@ public class DatagramTests
         MoqtSession server = await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
         _session = await connecting;
         _session.ReorderingLimit = TimeSpan.FromSeconds(1);
-        _subscribing = _session.SubscribeAsync(s_track, parameters ?? new(), Cancel);
+        _subscribing = _session.RequestTrackAsync(s_track, parameters ?? new(), Cancel);
         return await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
     }
 

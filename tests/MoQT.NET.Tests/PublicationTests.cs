@@ -28,7 +28,7 @@ public class PublicationTests
 
         for (ulong alias = 1; alias <= 2; alias++)
         {
-            Task<Subscription> subscribing = client.SubscribeAsync(s_track, new() { SubscriberPriority = 9 }, Cancel);
+            Task<Subscription> subscribing = client.RequestTrackAsync(s_track, new() { SubscriberPriority = 9 }, Cancel);
             SubscribeRequest request = await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
             Assert.Equal((s_track, (byte?)9), (request.Message.Track, request.Message.Parameters.SubscriberPriority));
 
@@ -911,7 +911,7 @@ public class PublicationTests
     {
         Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
         MoqtSession server = await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
-        Task<Subscription> subscribing = (await connecting).SubscribeAsync(s_track, parameters, Cancel);
+        Task<Subscription> subscribing = (await connecting).RequestTrackAsync(s_track, parameters, Cancel);
         Publication publication = await (await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
         return (publication, await subscribing);
     }
