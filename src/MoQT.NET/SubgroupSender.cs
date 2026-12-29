@@ -5,6 +5,7 @@ namespace MoQT.NET;
 /// <summary>Sends the objects of a subgroup that the subscriber wants, and leaves out the others.</summary>
 internal sealed class SubgroupSender(Publication publication, SubgroupHeader header)
 {
+    private readonly TaskCompletionSource _hasEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _giveUp = CancellationTokenSource.CreateLinkedTokenSource(publication.Over);
     private ITransportStream? _stream;
     private SubgroupWriter? _writer;
@@ -14,13 +15,18 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     private bool _hasStarted;
     private bool _hasGap;
     private bool _isRefused;
+    private Task? _ending;
+
+    /// <summary>After the end, this completes when everything has arrived or was given up.</summary>
+    public Task Arrived => _ending ?? Task.CompletedTask;
 
     /// <summary>
     /// Sends an object, as <see cref="SubgroupWriter.WriteAsync"/> does. Nothing happens if the subscriber doesn't want it.
     /// If the track is live and the object waits too long, it's given up, and so is the rest of the subgroup.
+    /// Before this call, it can have <paramref name="waited"/> already.
     /// </summary>
     public async ValueTask WriteAsync(
-        ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default)
+        ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default, TimeSpan waited = default)
     {
         if (!_hasStarted && publication.HasTimeoutsOnObjects)
         {
@@ -41,7 +47,13 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         {
             if (timeout != Timeout.InfiniteTimeSpan)
             {
-                _giveUp.CancelAfter(timeout);
+                if (waited >= timeout)
+                {
+                    _giveUp.Cancel();
+                    _giveUp.Token.ThrowIfCancellationRequested();
+                }
+
+                _giveUp.CancelAfter(timeout - waited);
             }
 
             if (_hasGap)
@@ -73,9 +85,20 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         }
     }
 
+    /// <summary>
+    /// Starts the subgroup's time, because the application has ended it. What still waits can be sent until that time is up.
+    /// It can have <paramref name="waited"/> before this call.
+    /// </summary>
+    /// <remarks>
+    /// Another thread than the one that writes can call this, but not at the same time as <see cref="EndAsync"/>.
+    /// If the first object still waits then, a timeout in its own properties isn't known yet, and the track's counts.
+    /// </remarks>
+    public void StartEnding(TimeSpan waited = default) => _ending ??= CutOffAsync(waited);
+
     /// <summary>Tells the subscriber whether it has every object of the subgroup from the first one it wanted.</summary>
     public async ValueTask EndAsync()
     {
+        StartEnding();
         if (_hasGap || _isRefused)
         {
             Cut();
@@ -85,7 +108,6 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         {
             if (_writer is not null)
             {
-                _ = CutOffAsync(_stream!, publication.Timeouts.ForSubgroup(_subgroupTimeout));
                 await _writer.EndAsync().ConfigureAwait(false);
             }
         }
@@ -95,23 +117,39 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         }
 
         await _cutOff.DisposeAsync().ConfigureAwait(false);
-        _giveUp.Dispose();
+        _hasEnded.SetResult();
     }
 
     /// <summary>
-    /// Resets a stream if the other side doesn't acknowledge all of it in time, even if the subscription has ended by then.
+    /// Resets the stream if the other side doesn't acknowledge all of it in time, even if the subscription has ended by then.
     /// Section "PUBLISH_DONE" only wants the stream closed before that message, and it is: closing it is what starts the time.
     /// </summary>
-    private static async Task CutOffAsync(ITransportStream stream, TimeSpan timeout)
+    private async Task CutOffAsync(TimeSpan waited)
     {
+        TimeSpan timeout = publication.Timeouts.ForSubgroup(_subgroupTimeout);
+        if (timeout != Timeout.InfiniteTimeSpan)
+        {
+            timeout = waited < timeout ? timeout - waited : TimeSpan.Zero;
+        }
+
         try
         {
-            await stream.WritingEnded.WaitAsync(timeout).ConfigureAwait(false);
+            await ArriveAsync().WaitAsync(timeout).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            stream.Reset((ulong)StreamError.DeliveryTimeout);
+            _giveUp.Cancel(); // What isn't written yet.
+            _stream?.Reset((ulong)StreamError.DeliveryTimeout);
+            await _hasEnded.Task.ConfigureAwait(false);
         }
+
+        _giveUp.Dispose();
+    }
+
+    private async Task ArriveAsync()
+    {
+        await _hasEnded.Task.ConfigureAwait(false);
+        await (_stream?.WritingEnded ?? Task.CompletedTask).ConfigureAwait(false);
     }
 
     private void GiveUp() =>

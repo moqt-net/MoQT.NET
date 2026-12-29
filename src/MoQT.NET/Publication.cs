@@ -44,8 +44,11 @@ internal sealed class Publication(
     /// <param name="subgroupId">Tells it from the group's other parts.</param>
     /// <param name="priority">How it compares with the rest of the track. 0 is sent first.</param>
     /// <param name="hasProperties">Whether its objects can have properties.</param>
-    public SubgroupSender OpenSubgroup(ulong groupId, ulong subgroupId = 0, byte priority = DefaultPriority, bool hasProperties = false) =>
-        new(this, new(trackAlias, groupId, subgroupId, priority, hasProperties, EndsGroup: false, StartsSubgroup: true));
+    /// <param name="startsSubgroup">Whether it starts with the first object that this part has.</param>
+    /// <param name="endsGroup">Whether it has the last object of the group.</param>
+    public SubgroupSender OpenSubgroup(
+        ulong groupId, ulong subgroupId = 0, byte priority = DefaultPriority, bool hasProperties = false, bool startsSubgroup = true, bool endsGroup = false) =>
+        new(this, new(trackAlias, groupId, subgroupId, priority, hasProperties, endsGroup, startsSubgroup));
 
     /// <summary>Sends an object in a datagram, which can get lost. Returns false if the subscriber doesn't want it or it's dropped here.</summary>
     /// <param name="datagram">The object. This fills in the alias of its track.</param>

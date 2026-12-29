@@ -42,9 +42,10 @@ internal sealed class InMemoryConnection : ITransportConnection
         var there = new Pipe();
         Pipe? back = bidirectional ? new Pipe() : null;
         TaskCompletionSource<QuicException?> thereEnded = new(TaskCreationOptions.RunContinuationsAsynchronously), backEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        LastOpened = new InMemoryStream(back?.Reader, there.Writer, backEnded, thereEnded, _ended.Token);
+        var stream = new InMemoryStream(back?.Reader, there.Writer, backEnded, thereEnded, _ended.Token);
+        LastOpened = stream;
         return _peer._accepted.Writer.TryWrite(new InMemoryStream(there.Reader, back?.Writer, thereEnded, backEnded, _ended.Token))
-            ? Task.FromResult<ITransportStream>(LastOpened)
+            ? Task.FromResult<ITransportStream>(stream)
             : Task.FromException<ITransportStream>(Closed.Result);
     }
 
