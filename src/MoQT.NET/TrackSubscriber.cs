@@ -70,7 +70,12 @@ internal sealed class TrackSubscriber
             open = _groups[group] = (queue, SendAsync(group, queue));
         }
 
-        _waiting += ObjectCost + item.Payload.Length;
+        while (_track.IsLive && _waiting >= MaxWaiting)
+        {
+            GiveUp(_groups.Where(group => group.Value.Queue.Cost > 0).MinBy(group => group.Key.Id).Value.Queue);
+        }
+
+        Take(open.Queue, ObjectCost + item.Payload.Length);
         open.Queue.Add(item);
     }
 
@@ -79,7 +84,7 @@ internal sealed class TrackSubscriber
     {
         if (_groups.TryGetValue(group, out (GroupQueue Queue, Task) open))
         {
-            _waiting += GroupCost;
+            Take(open.Queue, GroupCost);
             open.Queue.End();
         }
     }
@@ -98,12 +103,14 @@ internal sealed class TrackSubscriber
         return Task.WhenAll(_groups.Values.Select(group => group.Sending));
     }
 
-    public void OnSent(QueuedObject item) => Free(ObjectCost + item.Payload.Length);
+    public void OnSent(GroupQueue queue, QueuedObject item) => Free(queue, ObjectCost + item.Payload.Length);
 
     public void OnSent(GroupWriter group)
     {
-        _groups.Remove(group);
-        Free(GroupCost);
+        if (_groups.Remove(group, out (GroupQueue Queue, Task) sent))
+        {
+            Free(sent.Queue, GroupCost);
+        }
     }
 
     /// <summary>The subscriber has taken this many more bytes.</summary>
@@ -159,8 +166,31 @@ internal sealed class TrackSubscriber
         }
     }
 
-    private void Free(int cost)
+    /// <summary>A group that was given up doesn't take any room, because what still comes of it is dropped at once.</summary>
+    private void Take(GroupQueue queue, int cost)
     {
+        if (!queue.GivenUp.IsCompleted)
+        {
+            queue.Cost += cost;
+            _waiting += cost;
+        }
+    }
+
+    private void GiveUp(GroupQueue queue)
+    {
+        _waiting -= queue.Cost;
+        queue.Cost = 0;
+        queue.GiveUp();
+    }
+
+    private void Free(GroupQueue queue, int cost)
+    {
+        if (queue.GivenUp.IsCompleted)
+        {
+            return;
+        }
+
+        queue.Cost -= cost;
         _waiting -= cost;
         OnTaken(cost);
         if (_waiting <= MaxWaiting / 2)
@@ -184,11 +214,12 @@ internal sealed class TrackSubscriber
 
     private async Task SendAsync(GroupWriter group, GroupQueue queue)
     {
-        Publication? publication = await _publication.Task.ConfigureAwait(false);
+        await Task.WhenAny(_publication.Task, queue.GivenUp).ConfigureAwait(false);
+        Publication? publication = queue.GivenUp.IsCompleted ? null : await _publication.Task.ConfigureAwait(false);
         await queue.SendAsync(
             first => publication?.OpenSubgroup(
                 group.Id, priority: _track.Priority, startsSubgroup: first.Id == 0, endsGroup: true, onPartSent: length => _track.OnPartSent(this, length)),
-            item => _track.OnSent(this, item)).ConfigureAwait(false);
+            item => _track.OnSent(this, queue, item)).ConfigureAwait(false);
         _track.OnSent(this, group);
     }
 }

@@ -49,6 +49,8 @@ public sealed class PublishedTrack : IAsyncDisposable
     /// <summary>How long a subscriber can take too little while someone waits for it.</summary>
     internal TimeSpan TakingLimit { get; init; } = TimeSpan.FromSeconds(10);
 
+    internal bool IsLive => _delivery.IsLive;
+
     /// <summary>Starts the next group. A subscriber can start with any group, so its objects shouldn't need those of an earlier one.</summary>
     public GroupWriter StartGroup()
     {
@@ -113,7 +115,7 @@ public sealed class PublishedTrack : IAsyncDisposable
 
     internal async ValueTask WaitForRoomAsync(CancellationToken cancellationToken)
     {
-        while (!_delivery.IsLive && FindFull() is { } room)
+        while (!IsLive && FindFull() is { } room)
         {
             await room.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -161,11 +163,11 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     }
 
-    internal void OnSent(TrackSubscriber subscriber, QueuedObject item)
+    internal void OnSent(TrackSubscriber subscriber, GroupQueue queue, QueuedObject item)
     {
         lock (_lock)
         {
-            subscriber.OnSent(item);
+            subscriber.OnSent(queue, item);
             if (item.Release() && _idle.Count < MaxIdle && item.Size <= MaxIdleSize)
             {
                 _idle.Push(item);
