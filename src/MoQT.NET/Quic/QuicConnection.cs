@@ -7,14 +7,13 @@ namespace MoQT.NET.Quic;
 /// <summary>A QUIC connection. MsQuic reports everything through <see cref="OnEvent"/>, one event at a time.</summary>
 internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
 {
-    private const int MaxWaitingDatagrams = 256;
     private const int SmallestPath = 1150; // What a datagram can hold in a packet of 1200 bytes, which every path has room for.
 
     private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<QuicException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Channel<QuicStream> _streams = Channel.CreateUnbounded<QuicStream>(); // MsQuic limits how many there can be.
     private readonly Channel<ReadOnlyMemory<byte>> _datagrams;
-    private readonly DatagramBacklog _backlog = new();
+    private readonly DatagramBacklog _backlog;
     private readonly Lock _handleLock = new();
     private readonly GCHandle _self;
     private readonly int _maxUnreadPerStream;
@@ -26,8 +25,10 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     private unsafe QuicConnection(nint accepted, MoqtOptions options)
     {
         _maxUnreadPerStream = options.MaxUnreadBytesPerStream;
+        _backlog = new(options.MaxWaitingDatagrams);
+        Pool = new(options.MaxWaitingDatagrams);
         _datagrams = Channel.CreateBounded<ReadOnlyMemory<byte>>(
-            new BoundedChannelOptions(MaxWaitingDatagrams) { FullMode = BoundedChannelFullMode.DropOldest }, itemDropped: Pool.Return);
+            new BoundedChannelOptions(options.MaxWaitingDatagrams) { FullMode = BoundedChannelFullMode.DropOldest }, itemDropped: Pool.Return);
         _self = GCHandle.Alloc(this);
         delegate* unmanaged<nint, nint, MsQuic.ConnectionEvent*, int> handler = &OnEvent;
         nint context = GCHandle.ToIntPtr(_self);
@@ -62,7 +63,7 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     public ChannelReader<ReadOnlyMemory<byte>> Datagrams => _datagrams.Reader;
 
     /// <summary>Where the memory of those datagrams comes from.</summary>
-    public DatagramPool Pool { get; } = new();
+    public DatagramPool Pool { get; }
 
     /// <summary>Completes when the connection has ended, with the reason. It never fails.</summary>
     public Task<QuicException> Closed => _closed.Task;

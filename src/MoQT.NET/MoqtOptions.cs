@@ -1,6 +1,6 @@
 namespace MoQT.NET;
 
-/// <summary>How to connect to a server, or how to accept clients.</summary>
+/// <summary>How to connect to a server, or how to accept clients. Each choice is about one session, and counts for both unless it says otherwise.</summary>
 public sealed class MoqtOptions
 {
     /// <summary>The drafts that this side knows. Both sides use the newest one that they share.</summary>
@@ -127,6 +127,125 @@ public sealed class MoqtOptions
             field = value;
         }
     } = 16 << 20;
+
+    /// <summary>
+    /// How long streams and datagrams wait for a message that they have overtaken, or for streams that were opened before them. The default is 5 seconds.
+    /// After that, objects are dropped if nothing says which track they belong to. It can be 0 to about 24 days.
+    /// </summary>
+    public TimeSpan ReorderingTimeout
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value, canBeZero: true);
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// How long to wait at most for the last groups of a track that its publisher has ended. The default is a minute, and it can be 0 to about 24 days.
+    /// How long it is depends on how old the track's data can be, and it's at least <see cref="ReorderingTimeout"/>, unless this is shorter.
+    /// </summary>
+    public TimeSpan DrainTimeout
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value, canBeZero: true);
+            field = value;
+        }
+    } = TimeSpan.FromMinutes(1);
+
+    /// <summary>
+    /// How long disposing of a session waits at most for subscribers that don't say whether they have the end of a track.
+    /// The default is 5 seconds. It can be 0 to about 24 days, and with 0 they can lose the end.
+    /// </summary>
+    public TimeSpan CloseTimeout
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value, canBeZero: true);
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(5);
+
+    /// <summary>How many requests for a track can wait for the application, and how many offers can be open. Any others are refused. The default is 1000.</summary>
+    public int MaxPendingRequests
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            field = value;
+        }
+    } = 1000;
+
+    /// <summary>
+    /// When the other side can try again after <see cref="MaxPendingRequests"/> was reached. The default is a second.
+    /// It can be 0 to about 24 days, or <see cref="Timeout.InfiniteTimeSpan"/> to tell it not to.
+    /// </summary>
+    public TimeSpan RetryAfter
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value, canBeZero: true, canBeInfinite: true);
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// The largest object that a <see cref="SubscribedTrack"/> takes, in bytes, because it's in memory as a whole. A larger one counts as missing.
+    /// The default is 64 MiB, and it can be 1 byte to about 2 GiB.
+    /// </summary>
+    public int MaxObjectSize
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, Array.MaxLength);
+            field = value;
+        }
+    } = 64 << 20;
+
+    /// <summary>
+    /// How many bytes of properties an object can have, from 0 to about 2 GiB. One with more ends the session. The default is 64 KiB.
+    /// Each group that the application reads can take that much memory.
+    /// </summary>
+    public int MaxObjectPropertiesSize
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, Array.MaxLength);
+            field = value;
+        }
+    } = 64 << 10;
+
+    /// <summary>
+    /// How many datagrams can wait in each of three places, from 0 to 65,536. The default is 256. With 0, none are sent, and those that arrive are dropped.
+    /// To be sent on a connection: any others are dropped, and <see cref="PublishedTrack.TrySendDatagram"/> returns false.
+    /// To be taken off a connection, and to be read on each track: the oldest are dropped. The memory of as many is kept for the next ones.
+    /// </summary>
+    public int MaxWaitingDatagrams
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, 65_536);
+            field = value;
+        }
+    } = 256;
+
+    /// <summary>
+    /// How many streams can wait here for something. It's more than the other side can have open at once, because a stream that was reset
+    /// makes room for another one over there, though it can still wait here.
+    /// </summary>
+    internal int MaxWaitingStreams => Math.Max(1000, 3 * (MaxInboundBidirectionalStreams + MaxInboundUnidirectionalStreams) / 2);
 
     /// <summary>Checks what depends on more than one of them.</summary>
     internal void ThrowIfUnusable()

@@ -11,9 +11,8 @@ namespace MoQT.NET;
 /// <remarks>Drafts 18 and 22, section "Subgroup Header".</remarks>
 public sealed class SubgroupReader
 {
-    private const int MaxPropertiesLength = 65_536; // A limit of this library. The drafts have none.
-
     private readonly TransportReader _reader;
+    private readonly int _maxPropertiesSize;
     private readonly Func<Exception, Task>? _onViolation;
     private readonly CancellationTokenRegistration _cutOff;
     private readonly ReadGuard _guard = new();
@@ -27,10 +26,11 @@ public sealed class SubgroupReader
     /// <param name="reader">The stream, after its header.</param>
     /// <param name="header">What the stream said about all its objects.</param>
     /// <param name="onViolation">Closes the session if the stream breaks a rule, or cancels the subscription if the track is malformed.</param>
+    /// <param name="options">What the application chose.</param>
     /// <param name="dropped">Stops the stream when it's cancelled.</param>
-    internal SubgroupReader(TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null, CancellationToken dropped = default)
+    internal SubgroupReader(TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null, MoqtOptions? options = null, CancellationToken dropped = default)
     {
-        (_reader, Header, _onViolation) = (reader, header, onViolation);
+        (_reader, Header, _onViolation, _maxPropertiesSize) = (reader, header, onViolation, (options ?? new()).MaxObjectPropertiesSize);
         _cutOff = dropped.UnsafeRegister(static reader => ((TransportReader)reader!).Cancel(), reader);
         _readObject = _ => CheckAsync(ReadNextAsync());
         _readPayload = buffer => CheckAsync(ReadPartAsync(buffer));
@@ -162,9 +162,9 @@ public sealed class SubgroupReader
     private async ValueTask ReadPropertiesAsync()
     {
         ulong length = await _reader.ReadFieldAsync().ConfigureAwait(false);
-        if (length > MaxPropertiesLength)
+        if (length > (ulong)_maxPropertiesSize)
         {
-            throw new SessionException(SessionError.InternalError, $"An object has more than {MaxPropertiesLength} bytes of properties.");
+            throw new SessionException(SessionError.InternalError, $"An object has more than {_maxPropertiesSize} bytes of properties.");
         }
 
         _propertiesLength = (int)length;

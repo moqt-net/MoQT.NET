@@ -9,27 +9,19 @@ namespace MoQT.NET;
 /// <remarks>Drafts 18 and 22, section "Session initialization": each side opens a control stream, which starts with its setup message.</remarks>
 public sealed class MoqtSession : IAsyncDisposable
 {
-    /// <summary>
-    /// How many streams, datagrams, requests or offers can wait here for something. It's a limit of this library, and more than the other side can have
-    /// open at once. A stream that was reset makes room for another one over there, though it can still wait here.
-    /// </summary>
-    internal const int MaxWaiting = 1000;
-
     private const int DefaultPort = 443; // Section "MOQT URI Scheme"
     private const ulong PaddingType = 0x132B3E28;
-    private const int MaxEarlyRequests = 1000;
-
-    private static readonly TimeSpan s_retryInterval = TimeSpan.FromSeconds(1); // After too many requests. The drafts leave it to us.
+    private const int MaxEarlyDatagrams = 1000; // Which have overtaken the message that names their track. Each track only keeps some of them.
 
     private readonly ITransportConnection _connection;
     private readonly SubscriptionTable _subscriptions;
-    private readonly Channel<SubscribeRequest> _requests = Channel.CreateBounded<SubscribeRequest>(MaxWaiting);
+    private readonly Channel<SubscribeRequest> _requests;
     private readonly Channel<PublishRequest> _offers = Channel.CreateUnbounded<PublishRequest>(); // Offers are counted until they're over.
     private readonly HashSet<ulong> _earlyRequestIds = [];
     private readonly ConcurrentDictionary<TrackName, object> _published = new(); // With whatever claimed the track.
     private readonly ConcurrentDictionary<Publication, Task> _publications = new(); // Each until both sides have ended it.
     private readonly bool _isServer;
-    private readonly bool _acceptsOffers;
+    private readonly MoqtOptions _options;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<MoqtException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<GoawayMessage> _goaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -44,11 +36,12 @@ public sealed class MoqtSession : IAsyncDisposable
     private int _datagramCount;
     private int _offerCount;
 
-    private MoqtSession(ITransportConnection connection, bool isServer, bool acceptsOffers)
+    private MoqtSession(ITransportConnection connection, bool isServer, MoqtOptions options)
     {
         _connection = connection;
         _isServer = isServer;
-        _acceptsOffers = acceptsOffers;
+        _options = options;
+        _requests = Channel.CreateBounded<SubscribeRequest>(options.MaxPendingRequests);
         _subscriptions = new(connection.Draft.HasOneSubscriptionPerTrack);
         (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
         _afterPeerRequests = _nextPeerRequestId;
@@ -77,12 +70,6 @@ public sealed class MoqtSession : IAsyncDisposable
 
     internal Task<GoawayMessage> Goaway => _goaway.Task;
 
-    /// <summary>How long to wait for a message that streams of objects have overtaken, or for streams that a message has.</summary>
-    internal TimeSpan ReorderingLimit { get; set; } = TimeSpan.FromSeconds(5);
-
-    /// <summary>How long disposing of the session waits for subscribers that don't say whether they have the end of a track.</summary>
-    internal TimeSpan ClosingLimit { get; set; } = TimeSpan.FromSeconds(5);
-
     /// <summary>Connects to a relay or another server.</summary>
     /// <param name="server">Its address, like moqt://relay.example.com/app. The port is 443 if there is none.</param>
     /// <param name="options">How to connect, if the defaults don't fit.</param>
@@ -101,7 +88,7 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             QuicConnection connection = await QuicConnection.ConnectAsync(
                 server.IdnHost, (ushort)(server.Port < 0 ? DefaultPort : server.Port), options, limit.Token).ConfigureAwait(false);
-            return await StartAsync(connection, isServer: false, SetupMessage.For(server), limit.Token, options.AcceptsOffers).ConfigureAwait(false);
+            return await StartAsync(connection, isServer: false, SetupMessage.For(server), limit.Token, options).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -114,11 +101,11 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="isServer">Whether this side accepted the connection.</param>
     /// <param name="setup">What to send. Only a client over plain QUIC names an authority and a path.</param>
     /// <param name="cancellationToken">Gives up on the session.</param>
-    /// <param name="acceptsOffers">Whether the application reads the tracks that the other side offers.</param>
+    /// <param name="options">What the application chose. Without this, it also takes offers.</param>
     internal static async Task<MoqtSession> StartAsync(
-        ITransportConnection connection, bool isServer, SetupMessage setup, CancellationToken cancellationToken, bool acceptsOffers = true)
+        ITransportConnection connection, bool isServer, SetupMessage setup, CancellationToken cancellationToken, MoqtOptions? options = null)
     {
-        var session = new MoqtSession(connection, isServer, acceptsOffers);
+        var session = new MoqtSession(connection, isServer, options ?? new() { AcceptsOffers = true });
         var writer = new MessageWriter();
         setup.Write(writer);
         _ = session.RunAsync(session.OpenControlStreamAsync(writer));
@@ -139,7 +126,7 @@ public sealed class MoqtSession : IAsyncDisposable
 
     /// <summary>
     /// Ends the session. Whatever isn't sent by now is lost.
-    /// If tracks have ended, this first waits until their subscribers have all of them, but for 5 seconds at most.
+    /// If tracks have ended, this first waits until their subscribers have all of them, but for <see cref="MoqtOptions.CloseTimeout"/> at most.
     /// A subscriber whose application reads more slowly than that can lose the end of a track.
     /// </summary>
     /// <remarks>
@@ -149,7 +136,7 @@ public sealed class MoqtSession : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         IEnumerable<Task> ending = _publications.Where(one => one.Key.HasEnded).Select(one => one.Value);
-        await Task.WhenAll(ending).WaitAsync(ClosingLimit).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await Task.WhenAll(ending).WaitAsync(_options.CloseTimeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         await CloseAsync().ConfigureAwait(false);
     }
 
@@ -196,7 +183,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="cancellationToken">Stops waiting. Another loop can go on after it.</param>
     /// <exception cref="InvalidOperationException"><see cref="MoqtOptions.AcceptsOffers"/> wasn't set.</exception>
     public IAsyncEnumerable<PublishRequest> ReadOffersAsync(CancellationToken cancellationToken = default) =>
-        _acceptsOffers ? _offers.Reader.ReadAllAsync(cancellationToken) : throw new InvalidOperationException("This session was started without AcceptsOffers.");
+        _options.AcceptsOffers ? _offers.Reader.ReadAllAsync(cancellationToken) : throw new InvalidOperationException("This session was started without AcceptsOffers.");
 
     /// <summary>Asks the other side for a track.</summary>
     /// <param name="track">The track's name.</param>
@@ -232,7 +219,7 @@ public sealed class MoqtSession : IAsyncDisposable
 
         Subscription Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
-            var subscription = new Subscription(request, track, SubscribeOkMessage.Read(body.Span, _connection.Draft), _connection.Draft, NextRequestId, parameters, _connection.Pool);
+            var subscription = new Subscription(request, track, SubscribeOkMessage.Read(body.Span, _connection.Draft), _connection.Draft, NextRequestId, parameters, _connection.Pool, _options);
             if (new MessageReader(subscription.Answer.Properties).SkipProperties())
             {
                 // Section "Mandatory Track Properties"
@@ -295,8 +282,8 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
-    private static RequestException TooMany() =>
-        new(new(RequestError.ExcessiveLoad, "Too many requests are waiting.", s_retryInterval));
+    private RequestException TooMany() =>
+        new(new(RequestError.ExcessiveLoad, "Too many requests are waiting.", _options.RetryAfter == Timeout.InfiniteTimeSpan ? null : _options.RetryAfter));
 
     private async Task<Uri?> WaitForGoawayAsync() =>
         Uri.TryCreate((await Goaway.ConfigureAwait(false)).Uri, UriKind.Absolute, out Uri? server) && IsServer(server) ? server : null;
@@ -358,7 +345,7 @@ public sealed class MoqtSession : IAsyncDisposable
 
     private async Task RunSubscriptionAsync(Subscription subscription, Action<ulong>? checkRequestId)
     {
-        await subscription.RunAsync(ReorderingLimit, checkRequestId, _streamsTaken.Task).ConfigureAwait(false);
+        await subscription.RunAsync(checkRequestId, _streamsTaken.Task).ConfigureAwait(false);
         _subscriptions.Remove(subscription);
         if (checkRequestId is not null)
         {
@@ -425,7 +412,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>A stream only counts as earlier for a while after it has arrived, so that one without a header doesn't hold up the others for ever.</summary>
     private async Task WaitForAsync(Task handedOn, Task earlier)
     {
-        await handedOn.WaitAsync(ReorderingLimit).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        await handedOn.WaitAsync(_options.ReorderingTimeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         await earlier.ConfigureAwait(false);
     }
 
@@ -437,7 +424,7 @@ public sealed class MoqtSession : IAsyncDisposable
     {
         try
         {
-            if (_streamCount - 1 <= MaxWaiting)
+            if (_streamCount - 1 <= _options.MaxWaitingStreams)
             {
                 await ReadStreamAsync(stream, new TransportReader(stream), earlier, handedOn).ConfigureAwait(false);
                 return;
@@ -504,14 +491,14 @@ public sealed class MoqtSession : IAsyncDisposable
     private async Task ReadSubgroupAsync(TransportReader reader, ulong type, Task earlier)
     {
         SubgroupHeader header = await SubgroupHeader.ReadAsync(reader, type).ConfigureAwait(false);
-        Subscription? subscription = await _subscriptions.FindAsync(header.TrackAlias, ReorderingLimit).ConfigureAwait(false);
+        Subscription? subscription = await _subscriptions.FindAsync(header.TrackAlias, _options.ReorderingTimeout).ConfigureAwait(false);
         if (subscription?.Timeouts.IsLive == false)
         {
             // The network can change the order of the streams. On a live track, waiting for a lost packet would be worse than that.
             await earlier.ConfigureAwait(false);
         }
 
-        if (subscription?.TryAdd(new SubgroupReader(reader, header, error => StopAsync(subscription, error), subscription.Dropped)) != true)
+        if (subscription?.TryAdd(new SubgroupReader(reader, header, error => StopAsync(subscription, error), _options, subscription.Dropped)) != true)
         {
             reader.Cancel();
         }
@@ -535,8 +522,8 @@ public sealed class MoqtSession : IAsyncDisposable
 
     private async Task DeliverAsync(ObjectDatagram datagram)
     {
-        if (Interlocked.Increment(ref _datagramCount) > MaxWaiting
-            || (await _subscriptions.FindAsync(datagram.TrackAlias, ReorderingLimit).ConfigureAwait(false))?.TryAdd(datagram) != true)
+        if (Interlocked.Increment(ref _datagramCount) > Math.Max(MaxEarlyDatagrams, _options.MaxWaitingDatagrams)
+            || (await _subscriptions.FindAsync(datagram.TrackAlias, _options.ReorderingTimeout).ConfigureAwait(false))?.TryAdd(datagram) != true)
         {
             _connection.Pool.Return(datagram.Payload);
         }
@@ -599,7 +586,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>Hands an offer to the application. The track's objects can already come in while that thinks about it.</summary>
     private void TakeOffer(PublishMessage message, RequestStream request)
     {
-        if (!_acceptsOffers)
+        if (!_options.AcceptsOffers)
         {
             throw new RequestException(new(RequestError.Uninterested, "This side doesn't take offers."));
         }
@@ -609,13 +596,13 @@ public sealed class MoqtSession : IAsyncDisposable
             throw new RequestException(new(RequestError.UnsupportedExtension, "The track has an unknown mandatory property."));
         }
 
-        if (_offerCount >= MaxWaiting)
+        if (_offerCount >= _options.MaxPendingRequests)
         {
             throw TooMany();
         }
 
         var answer = new SubscribeOkMessage(message.TrackAlias, message.Parameters, message.Properties);
-        var subscription = new Subscription(request, message.Track, answer, _connection.Draft, NextRequestId, message.Parameters, _connection.Pool);
+        var subscription = new Subscription(request, message.Track, answer, _connection.Draft, NextRequestId, message.Parameters, _connection.Pool, _options);
         try
         {
             _subscriptions.Add(subscription);
@@ -701,7 +688,7 @@ public sealed class MoqtSession : IAsyncDisposable
             }
 
             _afterPeerRequests = Math.Max(_afterPeerRequests, id + 2);
-            if (_earlyRequestIds.Count > MaxEarlyRequests)
+            if (_earlyRequestIds.Count > _options.MaxWaitingStreams)
             {
                 _nextPeerRequestId = _earlyRequestIds.Min(); // The ones before it were cancelled too soon to be seen.
             }

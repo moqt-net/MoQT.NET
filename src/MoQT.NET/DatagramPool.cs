@@ -7,12 +7,12 @@ namespace MoQT.NET;
 /// Holds the memory of the datagrams that arrive on a connection, so that it's used again. Each connection has its own pool, so an application
 /// that keeps an object's memory for too long can only see another datagram of the same connection there.
 /// </summary>
-internal sealed class DatagramPool
+/// <param name="maxCount">How many it holds.</param>
+internal sealed class DatagramPool(int maxCount)
 {
     private const int PacketSize = 1500; // Longer datagrams are rare, and their memory isn't kept.
-    private const int MaxCount = 256;
 
-    private readonly Channel<byte[]> _free = Channel.CreateBounded<byte[]>(MaxCount);
+    private readonly Channel<byte[]> _free = Channel.CreateBounded<byte[]>(maxCount);
 
     public ReadOnlyMemory<byte> Copy(ReadOnlySpan<byte> bytes)
     {
