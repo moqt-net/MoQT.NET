@@ -297,14 +297,16 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     [InlineData(false)]
     public async Task What_has_arrived_can_be_read_after_the_other_side_closed(bool isWhole)
     {
-        byte[] sent = RandomNumberGenerator.GetBytes(80_000); // More than a stream takes ahead.
+        const int Early = 65_000;
+        byte[] sent = RandomNumberGenerator.GetBytes(Early + 1000); // With the last ones, it's more than a stream takes ahead.
         QuicStream sender = await _client.OpenStreamAsync(bidirectional: false, Cancel);
-        await sender.WriteAsync(sent.AsMemory(..20_000), endStream: false);
+        await sender.WriteAsync(sent.AsMemory(..Early), endStream: false);
         QuicStream receiver = await _server.AcceptStreamAsync(Cancel);
         byte[] received = new byte[100_000];
         int count = await receiver.ReadAsync(received.AsMemory(0, 100)); // The first bytes are read, and the rest waits.
-        await sender.WriteAsync(sent.AsMemory(20_000..), endStream: isWhole);
-        await Task.Delay(500, Cancel);
+        await Wait.UntilAsync(() => receiver.UnreadLength == Early - count);
+        await sender.WriteAsync(sent.AsMemory(Early..), endStream: isWhole); // One packet, because MsQuic holds back whatever comes after it.
+        await Wait.UntilAsync(() => receiver.UnreadLength == sent.Length - count);
         await _client.CloseAsync(errorCode: 0x3);
         await _server.Closed.WaitAsync(Cancel);
 
@@ -335,13 +337,13 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
         await sender.WriteAsync(new byte[20_000], endStream: false);
         QuicStream receiver = await _server.AcceptStreamAsync(Cancel);
         Assert.Equal(1, await receiver.ReadAsync(new byte[1]));
-        await Task.Delay(200, Cancel);
+        await Wait.UntilAsync(() => receiver.UnreadLength == 19_999);
 
         switch (something)
         {
             case "the other side resets the stream":
                 sender.Reset(0x1);
-                await Task.Delay(200, Cancel);
+                await Wait.UntilAsync(() => receiver.UnreadLength == 0);
                 break;
             case "this side stops reading":
                 receiver.StopReading(0x1);
@@ -365,6 +367,7 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     [InlineData(false)]
     public async Task A_short_stream_only_makes_room_for_another_one_once_it_has_been_read(bool endsWithBytes)
     {
+        var arriving = new List<Task>();
         for (int i = 0; i < s_defaults.MaxInboundUnidirectionalStreams; i++)
         {
             QuicStream sender = await _client.OpenStreamAsync(bidirectional: false, Cancel);
@@ -373,11 +376,14 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
             {
                 await sender.WriteAsync(ReadOnlyMemory<byte>.Empty, endStream: true);
             }
+
+            arriving.Add(sender.WritingEnded);
         }
 
-        await Task.Delay(200, Cancel);
+        await Task.WhenAll(arriving).WaitAsync(Cancel);
         Task<QuicStream> another = _client.OpenStreamAsync(bidirectional: false, Cancel);
-        await Task.Delay(200, Cancel);
+        await (await _server.OpenStreamAsync(bidirectional: false, Cancel)).WriteAsync(new byte[1], endStream: true);
+        await _client.AcceptStreamAsync(Cancel); // If the other side had made room, this side would know by now.
         Assert.False(another.IsCompleted);
 
         Assert.Equal([0], await ReadToEndAsync(await _server.AcceptStreamAsync(Cancel), bufferSize: 10));
@@ -388,12 +394,15 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     public async Task Accepting_reading_and_stopping_are_safe_while_the_connection_closes()
     {
         byte[] sent = RandomNumberGenerator.GetBytes(30_000);
+        var arriving = new List<Task>();
         for (int i = 0; i < 100; i++)
         {
-            await (await _client.OpenStreamAsync(bidirectional: false, Cancel)).WriteAsync(sent, endStream: true);
+            QuicStream sender = await _client.OpenStreamAsync(bidirectional: false, Cancel);
+            await sender.WriteAsync(sent, endStream: true);
+            arriving.Add(sender.WritingEnded);
         }
 
-        await Task.Delay(500, Cancel);
+        await Task.WhenAll(arriving).WaitAsync(Cancel);
         Task[] reading = [.. Enumerable.Range(0, 100).Select(i => Task.Run(
             async () =>
             {

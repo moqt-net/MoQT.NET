@@ -117,7 +117,7 @@ public sealed class ConnectTests : IAsyncDisposable
         Subscription subscription;
         await using (MoqtSession client = await connecting)
         {
-            var track = new PublishedTrack(new(["a"], "b"));
+            var track = new PublishedTrack(new(["a"], "b")) { MaxSubscriberBuffer = endsTrack ? 8 << 20 : 1 };
             Task publishing = client.PublishAsync(track, Cancel);
             subscription = await (await server.ReadOffersAsync(Cancel).FirstAsync(Cancel)).TakeAsync(new());
             await publishing;
@@ -128,7 +128,7 @@ public sealed class ConnectTests : IAsyncDisposable
                 await group.WriteAsync(new byte[size], Cancel);
             }
 
-            await (endsTrack ? track.DisposeAsync().AsTask() : Task.Delay(500, Cancel));
+            await (endsTrack ? track.DisposeAsync().AsTask() : track.WaitForRoomAsync(Cancel).AsTask()); // Until everything has arrived.
         }
 
         Assert.Equal(groups, await reading.WaitAsync(TimeSpan.FromSeconds(30), Cancel));
@@ -195,7 +195,9 @@ public sealed class ConnectTests : IAsyncDisposable
     [Fact]
     public async Task A_lost_connection_doesnt_look_like_the_end_of_the_track()
     {
-        (MoqtSession client, MoqtSession server, PublishedTrack published, SubscribedTrack track) = await SubscribeAsync();
+        var published = new PublishedTrack(new(["a"], "b")) { MaxSubscriberBuffer = 1 };
+        (MoqtSession client, MoqtSession server, Subscription subscription) = await SubscribeAsync(published);
+        var track = new SubscribedTrack(subscription);
         await using MoqtSession subscriber = client;
         for (int i = 0; i < 3; i++)
         {
@@ -203,7 +205,7 @@ public sealed class ConnectTests : IAsyncDisposable
             await group.WriteAsync(new byte[100], Cancel);
         }
 
-        await Task.Delay(500, Cancel);
+        await published.WaitForRoomAsync(Cancel); // Until everything has arrived.
         await server.DisposeAsync();
 
         int count = 0;
@@ -222,7 +224,8 @@ public sealed class ConnectTests : IAsyncDisposable
     [Fact]
     public async Task Any_number_of_groups_can_wait_for_a_slow_subscriber()
     {
-        (MoqtSession client, MoqtSession server, PublishedTrack published, SubscribedTrack track) = await SubscribeAsync();
+        var published = new PublishedTrack(new(["a"], "b"));
+        (MoqtSession client, MoqtSession server, Subscription subscription) = await SubscribeAsync(published);
         await using MoqtSession subscriber = client;
         await using MoqtSession publisher = server;
         for (int i = 0; i < 1000; i++)
@@ -231,9 +234,9 @@ public sealed class ConnectTests : IAsyncDisposable
             await group.WriteAsync(new byte[20], Cancel);
         }
 
-        await Task.Delay(1000, Cancel);
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups > 200); // All that there is room for, or nearly.
         Task ending = published.DisposeAsync().AsTask();
-        List<ulong> groups = await track.Select(item => item.Group).ToListAsync(Cancel);
+        List<ulong> groups = await new SubscribedTrack(subscription).Select(item => item.Group).ToListAsync(Cancel);
 
         await ending;
         Assert.Equal(1000, groups.Count);
@@ -261,16 +264,15 @@ public sealed class ConnectTests : IAsyncDisposable
 
     private Uri Uri(string rest = "") => new($"moqt://localhost:{_listener.Port}{rest}");
 
-    private async Task<(MoqtSession Client, MoqtSession Server, PublishedTrack Published, SubscribedTrack Track)> SubscribeAsync()
+    private async Task<(MoqtSession Client, MoqtSession Server, Subscription Subscription)> SubscribeAsync(PublishedTrack published)
     {
         Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri(), new() { TrustedCertificateFile = _trustedFile }, Cancel);
         MoqtSession server = await AcceptAsync();
         MoqtSession client = await connecting;
-        var published = new PublishedTrack(new(["a"], "b"));
-        Task<SubscribedTrack> subscribing = client.SubscribeAsync(published.Name, cancellationToken: Cancel);
+        Task<Subscription> subscribing = client.RequestTrackAsync(published.Name, new(), Cancel);
         SubscribeRequest request = await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
         await request.AcceptAsync(published);
-        return (client, server, published, await subscribing);
+        return (client, server, await subscribing);
     }
 
     private async Task<MoqtSession> AcceptAsync() => await _listener.FirstAsync(Cancel);

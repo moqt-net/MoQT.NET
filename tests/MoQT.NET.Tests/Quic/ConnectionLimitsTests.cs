@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography.X509Certificates;
 using MoQT.NET.Quic;
 
@@ -60,28 +61,26 @@ public sealed class ConnectionLimitsTests : IDisposable
             _ = stream.WriteAsync(new byte[Size], endStream: false).AsTask();
         }
 
+        var received = new ConcurrentQueue<QuicStream>();
+        Task accepting = AcceptAsync();
         Task<QuicStream> another = client.OpenStreamAsync(bidirectional: false, Cancel);
-        await Task.Delay(1000, Cancel);
-        Assert.False(another.IsCompleted);
-        await client.CloseAsync(errorCode: 0);
+        await (hasRoom ? Wait.UntilAsync(() => Arrived() == Streams * Size) : Task.Delay(1000, Cancel)); // Nothing tells that no more comes.
 
-        int arrived = 0;
-        await Assert.ThrowsAsync<QuicException>(async () =>
+        Assert.False(another.IsCompleted);
+        Assert.InRange(Arrived(), 1, hasRoom ? Streams * Size : Streams * Size / 2);
+        await client.CloseAsync(errorCode: 0);
+        await Assert.ThrowsAsync<QuicException>(() => another);
+        await Assert.ThrowsAsync<QuicException>(() => accepting);
+
+        int Arrived() => received.Sum(stream => stream.UnreadLength);
+
+        async Task AcceptAsync()
         {
             while (true)
             {
-                QuicStream stream = await server.AcceptStreamAsync(Cancel);
-                await Assert.ThrowsAsync<QuicException>(async () =>
-                {
-                    while (true)
-                    {
-                        arrived += await stream.ReadAsync(new byte[Size]);
-                    }
-                });
+                received.Enqueue(await server.AcceptStreamAsync(Cancel));
             }
-        });
-        Assert.InRange(arrived, hasRoom ? Streams * Size : 1, hasRoom ? Streams * Size : Streams * Size / 2);
-        await Assert.ThrowsAsync<QuicException>(() => another);
+        }
     }
 
     private Task<QuicConnection> ConnectAsync(int port) =>
