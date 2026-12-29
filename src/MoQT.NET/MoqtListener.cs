@@ -96,7 +96,7 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
         try
         {
             await connection.Connected.WaitAsync(limit.Token).ConfigureAwait(false);
-            _waiting[connection] = await MoqtSession.StartAsync(connection, isServer: true, new(), limit.Token, _options.AcceptsOffers).ConfigureAwait(false);
+            _waiting[connection] = await MoqtSession.StartAsync(connection, isServer: true, new(), limit.Token, _options).ConfigureAwait(false);
             if (!_started.Writer.TryWrite(connection))
             {
                 await connection.CloseAsync(errorCode: 0).ConfigureAwait(false); // The listener was disposed of meanwhile.

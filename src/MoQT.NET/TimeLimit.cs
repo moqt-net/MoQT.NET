@@ -6,11 +6,11 @@ namespace MoQT.NET;
 internal static class TimeLimit
 {
     /// <summary>Throws unless it's at least a millisecond and no longer than a timer takes, which is about 24 days.</summary>
-    public static void ThrowIfOutOfRange(TimeSpan value, bool canBeInfinite = false, [CallerArgumentExpression(nameof(value))] string? name = null)
+    public static void ThrowIfOutOfRange(TimeSpan value, bool canBeZero = false, bool canBeInfinite = false, [CallerArgumentExpression(nameof(value))] string? name = null)
     {
         if (!canBeInfinite || value != Timeout.InfiniteTimeSpan)
         {
-            ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.FromMilliseconds(1), name);
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.FromMilliseconds(canBeZero ? 0 : 1), name);
             ArgumentOutOfRangeException.ThrowIfGreaterThan(value, TimeSpan.FromMilliseconds(int.MaxValue), name);
         }
     }

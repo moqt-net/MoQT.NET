@@ -4,7 +4,7 @@ namespace MoQT.NET.Tests;
 
 public class DatagramPoolTests
 {
-    private readonly DatagramPool _pool = new();
+    private readonly DatagramPool _pool = new(256);
 
     // An application can keep an object's memory for too long, and mustn't see what belongs to another connection.
     [Fact]
@@ -15,7 +15,7 @@ public class DatagramPoolTests
 
         _pool.Return(first[1..]);
 
-        Assert.NotSame(ArrayOf(first), ArrayOf(new DatagramPool().Copy([4])));
+        Assert.NotSame(ArrayOf(first), ArrayOf(new DatagramPool(256).Copy([4])));
         Assert.Same(ArrayOf(first), ArrayOf(_pool.Copy([5])));
         Assert.NotSame(ArrayOf(first), ArrayOf(_pool.Copy([6])));
     }

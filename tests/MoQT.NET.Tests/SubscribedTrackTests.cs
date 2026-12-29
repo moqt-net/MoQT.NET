@@ -338,6 +338,21 @@ public class SubscribedTrackTests
         await Assert.ThrowsAsync<MoqtException>(async () => await track.FirstAsync(Cancel));
     }
 
+    [Theory]
+    [InlineData(99, false)]
+    [InlineData(100, true)]
+    public async Task An_application_can_choose_the_largest_object_that_it_takes(int limit, bool isTaken)
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync(options: new() { MaxObjectSize = limit });
+        SubgroupSender sender = publication.OpenSubgroup(1);
+        await sender.WriteAsync(0, new byte[100]);
+
+        Exception? error = await Record.ExceptionAsync(() => track.FirstAsync(Cancel).AsTask());
+
+        Assert.Equal(isTaken, error is null);
+        Assert.True(error is null or MoqtException);
+    }
+
     private async Task<SubscribedTrack> SubscribeAsync(PublishedTrack published, Delivery? delivery = null, int draft = 22)
     {
         (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft);
@@ -347,19 +362,19 @@ public class SubscribedTrackTests
         return await subscribing;
     }
 
-    private async Task<(SubscribedTrack Track, Publication Publication, MoqtSession Publisher)> SubscribeAsync(Delivery? delivery = null)
+    private async Task<(SubscribedTrack Track, Publication Publication, MoqtSession Publisher)> SubscribeAsync(Delivery? delivery = null, MoqtOptions? options = null)
     {
-        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft: 22);
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft: 22, options);
         Task<Subscription> subscribing = subscriber.RequestTrackAsync(s_name, (delivery ?? Delivery.Complete).ToParameters(), Cancel);
         Publication publication = await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), []);
         _subscription = await subscribing;
         return (new(_subscription), publication, publisher);
     }
 
-    private async Task<(MoqtSession Publisher, MoqtSession Subscriber)> ConnectAsync(int draft)
+    private async Task<(MoqtSession Publisher, MoqtSession Subscriber)> ConnectAsync(int draft, MoqtOptions? options = null)
     {
         (InMemoryConnection client, _publisher) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
-        Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel, options);
         MoqtSession accepted = await MoqtSession.StartAsync(_publisher, isServer: true, new(), Cancel);
         return (accepted, await connecting);
     }

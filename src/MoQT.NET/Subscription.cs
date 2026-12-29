@@ -9,17 +9,14 @@ namespace MoQT.NET;
 /// <summary>Drafts 18 and 22, section "Subscriptions": a track that the other side sends.</summary>
 [SuppressMessage("Design", "CA1001", Justification = "A source or a timer that isn't set and a semaphore without a wait handle have nothing to dispose of.")]
 internal sealed class Subscription(
-    RequestStream request, TrackName track, SubscribeOkMessage answer, MoqtDraft draft, Func<ulong> nextRequestId, MessageParameters wishes, DatagramPool pool)
+    RequestStream request, TrackName track, SubscribeOkMessage answer, MoqtDraft draft, Func<ulong> nextRequestId, MessageParameters wishes, DatagramPool pool, MoqtOptions options)
 {
     private const ulong StateNotify = 0x22;
-    private const int MaxDatagrams = 256;
     private const int MaxUnreadDatagrams = 16; // Until the application starts to read them, which it may never do.
 
-    private static readonly TimeSpan s_maxWait = TimeSpan.FromMinutes(1); // A limit of this library, because a publisher can name any time.
-
-    private readonly Channel<SubgroupReader> _subgroups = Channel.CreateBounded<SubgroupReader>(MoqtSession.MaxWaiting);
+    private readonly Channel<SubgroupReader> _subgroups = Channel.CreateBounded<SubgroupReader>(options.MaxWaitingStreams);
     private readonly Channel<ObjectDatagram> _datagrams = Channel.CreateBounded<ObjectDatagram>(
-        new BoundedChannelOptions(MaxDatagrams) { FullMode = BoundedChannelFullMode.DropOldest }, itemDropped: datagram => pool.Return(datagram.Payload));
+        new BoundedChannelOptions(options.MaxWaitingDatagrams) { FullMode = BoundedChannelFullMode.DropOldest }, itemDropped: datagram => pool.Return(datagram.Payload));
     private readonly TaskCompletionSource<PublishDoneMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _allEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _dropped = new();
@@ -34,6 +31,9 @@ internal sealed class Subscription(
     private ulong? _expected;
 
     public TrackName Track { get; } = track;
+
+    /// <summary>The largest object that the application takes.</summary>
+    public int MaxObjectSize => options.MaxObjectSize;
 
     /// <summary>What the publisher said about the track, with the alias that its objects name it by.</summary>
     public SubscribeOkMessage Answer { get; } = answer;
@@ -179,10 +179,9 @@ internal sealed class Subscription(
     }
 
     /// <summary>Reads what the publisher says about the subscription until it ends, and then waits a while for streams that are late.</summary>
-    /// <param name="limit">How long that is, unless the data of a live track can take longer.</param>
     /// <param name="checkRequestId">Only there if the publisher offered the track, because then it can send a REQUEST_UPDATE too.</param>
     /// <param name="noMoreStreams">Completes when the connection has ended and all its streams have been handed on.</param>
-    public async Task RunAsync(TimeSpan limit, Action<ulong>? checkRequestId, Task noMoreStreams)
+    public async Task RunAsync(Action<ulong>? checkRequestId, Task noMoreStreams)
     {
         PublishDoneMessage? done = null;
         try
@@ -234,13 +233,10 @@ internal sealed class Subscription(
         }
 
         // Section "PUBLISH_DONE": the number can be unknown or wrong, and streams that are later than this are dropped.
-        foreach (TimeSpan timeout in Dropped.IsCancellationRequested ? [] : new[] { Timeouts.ForObject(), Timeouts.ForSubgroup() })
-        {
-            limit = timeout > limit ? TimeSpan.FromTicks(Math.Min(timeout.Ticks, s_maxWait.Ticks)) : limit;
-        }
-
+        IEnumerable<TimeSpan> limits = Dropped.IsCancellationRequested ? [] : [Timeouts.ForObject(), Timeouts.ForSubgroup()];
+        TimeSpan limit = limits.Append(options.ReorderingTimeout).Max();
         _ = EndRequestAsync();
-        await Task.WhenAny(Task.Delay(limit), noMoreStreams).ConfigureAwait(false);
+        await Task.WhenAny(Task.Delay(limit < options.DrainTimeout ? limit : options.DrainTimeout), noMoreStreams).ConfigureAwait(false);
         lock (_subgroups)
         {
             _expected = _received;

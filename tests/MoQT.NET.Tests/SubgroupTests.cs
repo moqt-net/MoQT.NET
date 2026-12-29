@@ -90,12 +90,15 @@ public class SubgroupTests
         Assert.Equal(SessionError.ProtocolViolation, error.Error);
     }
 
-    [Fact]
-    public async Task Properties_have_a_limit()
+    [Theory]
+    [InlineData("00ffffffffffffffffff", 64 << 10)]
+    [InlineData("0002" + "0201" + "0100", 1)]
+    public async Task Properties_have_a_limit(string bytes, int limit)
     {
-        var reader = new TransportReader(new TestStream(Convert.FromHexString("00ffffffffffffffffff"), atATime: 100));
+        var reader = new SubgroupReader(
+            new TransportReader(new TestStream(Convert.FromHexString(bytes), atATime: 100)), Header(hasProperties: true), options: new() { MaxObjectPropertiesSize = limit });
 
-        SessionException error = await Assert.ThrowsAsync<SessionException>(async () => await new SubgroupReader(reader, Header(hasProperties: true)).ReadAsync());
+        SessionException error = await Assert.ThrowsAsync<SessionException>(async () => await reader.ReadAsync());
 
         Assert.Equal(SessionError.InternalError, error.Error);
     }

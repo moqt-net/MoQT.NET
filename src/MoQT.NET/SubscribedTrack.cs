@@ -22,7 +22,6 @@ namespace MoQT.NET;
 /// </remarks>
 public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDisposable
 {
-    private const int MaxObjectSize = 64 << 20; // A limit of this library, because an object is in memory as a whole. The drafts have none.
     private const int MinBufferSize = 4096;
 
     private readonly Subscription _subscription;
@@ -50,7 +49,7 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
     /// <summary>Reads the objects, from where the last loop stopped. Only one loop can run at a time.</summary>
     /// <param name="cancellationToken">Stops the loop. Another one can go on after it.</param>
     /// <exception cref="MoqtException">
-    /// The subscription has ended before the track, or something is missing. An object over 64 MiB counts as missing too.
+    /// The subscription has ended before the track, or something is missing. An object over <see cref="MoqtOptions.MaxObjectSize"/> counts as missing too.
     /// </exception>
     public async IAsyncEnumerator<MoqtObject> GetAsyncEnumerator(CancellationToken cancellationToken = default)
     {
@@ -223,7 +222,7 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<ReadOnlyMemory<byte>> ReadPayloadAsync(SubgroupReader group)
     {
-        if (group.PayloadLength > MaxObjectSize)
+        if (group.PayloadLength > (ulong)_subscription.MaxObjectSize)
         {
             group.Cancel();
             _group = null;
@@ -236,7 +235,7 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
         {
             if (length == _buffer.Length)
             {
-                Array.Resize(ref _buffer, Math.Min(size, Math.Max(MinBufferSize, length * 2)));
+                Array.Resize(ref _buffer, (int)Math.Min(size, Math.Max(MinBufferSize, length * 2L)));
             }
 
             length += await group.ReadPayloadAsync(_buffer.AsMemory(length)).ConfigureAwait(false);

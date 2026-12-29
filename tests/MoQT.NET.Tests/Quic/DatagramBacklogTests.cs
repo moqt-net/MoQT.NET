@@ -6,12 +6,12 @@ namespace MoQT.NET.Tests.Quic;
 // datagram queueing mechanisms that support time bounds".
 public class DatagramBacklogTests
 {
-    private readonly DatagramBacklog _backlog = new();
+    private readonly DatagramBacklog _backlog = new(maxCount: 5);
 
     [Fact]
     public void Only_so_many_can_wait()
     {
-        for (int i = 0; i < 256; i++)
+        for (int i = 0; i < 5; i++)
         {
             Assert.True(_backlog.TryAdd(now: 0, Timeout.InfiniteTimeSpan));
         }

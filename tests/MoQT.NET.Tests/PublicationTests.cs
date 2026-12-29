@@ -921,8 +921,7 @@ public class PublicationTests
     [InlineData("never")]
     public async Task Disposing_of_a_session_waits_until_the_subscriber_ends_its_request(string whenItDoes)
     {
-        MoqtSession session = await StartAsync();
-        session.ClosingLimit = TimeSpan.FromMilliseconds(whenItDoes == "never" ? 400 : 60_000);
+        MoqtSession session = await StartAsync(new() { CloseTimeout = TimeSpan.FromMilliseconds(whenItDoes == "never" ? 400 : 60_000) });
         ITransportStream request = await OpenAsync("030007" + "00" + Track + "00");
         Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
         if (whenItDoes == "before")
@@ -951,8 +950,7 @@ public class PublicationTests
     [InlineData(false)]
     public async Task Other_ends_of_a_session_dont_wait_for_subscribers(bool isError)
     {
-        MoqtSession session = await StartAsync();
-        session.ClosingLimit = TimeSpan.FromMinutes(1);
+        MoqtSession session = await StartAsync(new() { CloseTimeout = TimeSpan.FromMinutes(1) });
         await OpenAsync("030007" + "00" + Track + "00");
         Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
         if (isError)
@@ -1021,10 +1019,10 @@ public class PublicationTests
         return (publication, request);
     }
 
-    private async Task<MoqtSession> StartAsync()
+    private async Task<MoqtSession> StartAsync(MoqtOptions? options = null)
     {
         await OpenAsync(Setup, bidirectional: false);
-        return await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
+        return await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel, options);
     }
 
     private async Task<ITransportStream> OpenAsync(string bytes, bool bidirectional = true)

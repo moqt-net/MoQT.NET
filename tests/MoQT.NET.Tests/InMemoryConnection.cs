@@ -22,7 +22,7 @@ internal sealed class InMemoryConnection : ITransportConnection
 
     public ChannelReader<ReadOnlyMemory<byte>> Datagrams => _datagrams.Reader;
 
-    public DatagramPool Pool { get; } = new();
+    public DatagramPool Pool { get; } = new(256);
 
     public Task<QuicException> Closed => _closed.Task;
 
