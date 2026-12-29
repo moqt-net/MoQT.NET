@@ -3,14 +3,19 @@ namespace MoQT.NET;
 /// <summary>Writes the objects of a subgroup to a stream of its own. Drafts 18 and 22, section "Subgroup Header".</summary>
 internal sealed class SubgroupWriter
 {
+    /// <summary>A longer payload is written in parts of this length, so that it shows how far the other side is.</summary>
+    public const int MaxPartLength = 64 << 10;
+
     private readonly ITransportStream _stream;
     private readonly bool _hasProperties;
+    private readonly Action<int>? _onPartSent;
     private readonly MessageWriter _fields = new();
     private ulong? _lastId;
 
-    public SubgroupWriter(ITransportStream stream, SubgroupHeader header)
+    public SubgroupWriter(ITransportStream stream, SubgroupHeader header, Action<int>? onPartSent = null)
     {
         _stream = stream;
+        _onPartSent = onPartSent;
         _hasProperties = header.HasProperties;
         header.Write(_fields); // It goes out with the first object.
     }
@@ -42,9 +47,12 @@ internal sealed class SubgroupWriter
         }
 
         await _fields.SendAsync(_stream).ConfigureAwait(false);
-        if (!payload.IsEmpty)
+        while (!payload.IsEmpty)
         {
-            await _stream.WriteAsync(payload, endStream: false).ConfigureAwait(false);
+            int length = Math.Min(payload.Length, MaxPartLength);
+            await _stream.WriteAsync(payload[..length], endStream: false).ConfigureAwait(false);
+            payload = payload[length..];
+            _onPartSent?.Invoke(length);
         }
     }
 

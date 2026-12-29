@@ -11,7 +11,10 @@ public sealed class Delivery
 
     private Delivery(ulong maxAge) => _maxAge = maxAge;
 
-    /// <summary>This side doesn't skip anything, however long it takes. This suits chat and files.</summary>
+    /// <summary>
+    /// This side doesn't skip anything. This suits chat and files.
+    /// If a slow subscriber makes the publisher wait, it has to take 64 KiB every 10 seconds. Otherwise, its subscription is ended.
+    /// </summary>
     public static Delivery Complete { get; } = new(0);
 
     /// <summary>Data that waits for too long is skipped, so what arrives is new. This suits sound and video.</summary>

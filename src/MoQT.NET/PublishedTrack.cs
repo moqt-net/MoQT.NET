@@ -40,8 +40,14 @@ public sealed class PublishedTrack : IAsyncDisposable
     /// <summary>The track's name.</summary>
     public TrackName Name { get; }
 
-    /// <summary>0 is sent first and 255 last, compared with the other tracks of a session. Without a choice, it's 128.</summary>
+    /// <summary>
+    /// 0 is sent first and 255 last, compared with the other tracks of a session. Without a choice, it's 128.
+    /// If the others leave nothing for a complete track for 10 seconds, it can lose its subscribers, because they seem to take too little.
+    /// </summary>
     public byte Priority { get; init; } = Publication.DefaultPriority;
+
+    /// <summary>How long a subscriber can take too little while someone waits for it.</summary>
+    internal TimeSpan TakingLimit { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Starts the next group. A subscriber can start with any group, so its objects shouldn't need those of an earlier one.</summary>
     public GroupWriter StartGroup()
@@ -55,6 +61,7 @@ public sealed class PublishedTrack : IAsyncDisposable
 
     /// <summary>
     /// Ends the track for every subscriber, after all that was written has reached the other side. Its application may not have read it yet.
+    /// This doesn't wait for a subscriber that takes nothing for 10 seconds.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
@@ -69,10 +76,12 @@ public sealed class PublishedTrack : IAsyncDisposable
     }
 
     /// <summary>Adds a subscriber, which gets every object from here on.</summary>
-    /// <param name="start">Asks the subscriber or answers it, given the largest object by now and the track's properties.</param>
-    internal async Task AddSubscriberAsync(Func<Location?, byte[], Task<Publication>> start)
+    /// <param name="start">Asks the subscriber or answers it, given the largest object by now, the track's properties and when to give up.</param>
+    /// <param name="cancellationToken">Gives up on asking.</param>
+    internal async Task AddSubscriberAsync(Func<Location?, byte[], CancellationToken, Task<Publication>> start, CancellationToken cancellationToken = default)
     {
-        var subscriber = new TrackSubscriber(this);
+        using var asking = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var subscriber = new TrackSubscriber(this, asking);
         Location? largest;
         lock (_lock)
         {
@@ -84,7 +93,11 @@ public sealed class PublishedTrack : IAsyncDisposable
         Publication? publication = null;
         try
         {
-            publication = await start(largest, _delivery.ToProperties(Priority)).ConfigureAwait(false);
+            publication = await start(largest, _delivery.ToProperties(Priority), asking.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new RequestException(new(RequestError.Timeout, "There was no answer in time."));
         }
         finally
         {
@@ -140,6 +153,14 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     }
 
+    internal void OnPartSent(TrackSubscriber subscriber, int length)
+    {
+        lock (_lock)
+        {
+            subscriber.OnTaken(length);
+        }
+    }
+
     internal void OnSent(TrackSubscriber subscriber, QueuedObject item)
     {
         lock (_lock)
@@ -160,20 +181,31 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     }
 
+    internal async Task CutOffIfStuckAsync(TrackSubscriber subscriber)
+    {
+        lock (_lock)
+        {
+            if (!subscriber.IsStuck())
+            {
+                return;
+            }
+        }
+
+        await subscriber.CutOffAsync().ConfigureAwait(false);
+    }
+
     private Task? FindFull()
     {
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_isOver, this); // Which ends the waiting too.
+            Task? full = null;
             foreach (TrackSubscriber subscriber in _subscribers)
             {
-                if (subscriber.Room is { } room)
-                {
-                    return room;
-                }
+                full = subscriber.WaitForRoom() ?? full; // Asks all of them, so that the time of each one starts now.
             }
 
-            return null;
+            return full;
         }
     }
 
