@@ -387,15 +387,26 @@ public class SubscriptionTests
         }
 
         await next;
+    }
 
-        async Task<ITransportStream> OfferNextAsync(ulong i)
+    // Requests wait for the other side's setup message, and then all go on at once.
+    [Fact]
+    public async Task Offers_that_come_together_cant_pass_the_limit()
+    {
+        Task<MoqtSession> starting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel, new() { AcceptsOffers = true, MaxPendingRequests = 1 });
+        await _server.AcceptStreamAsync(Cancel);
+        var answers = new List<Task<string>>();
+        for (ulong i = 0; i < 100; i++)
         {
-            ITransportStream stream = await _server.OpenStreamAsync(bidirectional: true, priority: 0, Cancel);
-            var writer = new MessageWriter();
-            new PublishMessage(RequestId: 1 + (2 * i), s_track, TrackAlias: i, new(), Properties: []).Write(writer, MoqtDraft.Draft22);
-            await writer.SendAsync(stream, endStream: true);
-            return stream;
+            answers.Add(ReadHexAsync(await OfferNextAsync(i)));
         }
+
+        await OpenAsync(Setup);
+        MoqtSession session = await starting;
+
+        Task<PublishRequest> second = session.ReadOffersAsync(Cancel).Skip(1).FirstAsync(Cancel).AsTask();
+        await Task.WhenAny(second, Task.WhenEach(answers).Take(99).ToArrayAsync(Cancel).AsTask());
+        Assert.False(second.IsCompleted);
     }
 
     // Section "PUBLISH_DONE": "The subscriber MAY dispense with a timer if it unsubscribed".
@@ -975,6 +986,15 @@ public class SubscriptionTests
     {
         stream.StopReading(0x1);
         await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream)); // By then the other side knows.
+    }
+
+    private async Task<ITransportStream> OfferNextAsync(ulong i)
+    {
+        ITransportStream stream = await _server.OpenStreamAsync(bidirectional: true, priority: 0, Cancel);
+        var writer = new MessageWriter();
+        new PublishMessage(RequestId: 1 + (2 * i), s_track, TrackAlias: i, new(), Properties: []).Write(writer, MoqtDraft.Draft22);
+        await writer.SendAsync(stream, endStream: true);
+        return stream;
     }
 
     private static async Task<string> ReadHexAsync(ITransportStream stream)
