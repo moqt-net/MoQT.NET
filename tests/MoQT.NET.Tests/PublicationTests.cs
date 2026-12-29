@@ -662,6 +662,18 @@ public class PublicationTests
         Assert.Equal("0b0003" + "02" + streams + "00", await ReadAsync(request, count: 100));
     }
 
+    // Section "PUBLISH_DONE". TOO_FAR_BEHIND is 0x5.
+    [Fact]
+    public async Task Only_the_first_reason_for_the_end_counts()
+    {
+        (Publication publication, Subscription subscription) = await SubscribeAsync(new());
+        publication.Over.Register(() => _ = publication.EndAsync(PublishDoneStatus.TrackEnded, "")); // While the first one isn't sent yet.
+
+        await publication.EndAsync((PublishDoneStatus)0x5, "");
+
+        Assert.Equal((PublishDoneStatus)0x5, (await subscription.Done.WaitAsync(Cancel))?.Status);
+    }
+
     // Section "Closing Subgroup Streams": a FIN would say that the group is complete. CANCELLED is 0x1.
     [Fact]
     public async Task A_group_has_no_end_when_the_subscription_ends_first()
@@ -901,7 +913,7 @@ public class PublicationTests
             var connection = new FakeConnection(() => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0, () => Interlocked.Increment(ref sent))));
             var track = new PublishedTrack(s_track, Delivery.Live(TimeSpan.FromSeconds(30)));
             var answer = new TaskCompletionSource();
-            Task[] subscribing = [.. Enumerable.Range(0, 3).Select(_ => track.AddSubscriberAsync(async (_, properties) =>
+            Task[] subscribing = [.. Enumerable.Range(0, 3).Select(_ => track.AddSubscriberAsync(async (_, properties, _) =>
             {
                 await answer.Task;
                 return new Publication(connection, new(new WaitingStream()), trackAlias: 1, new(), largest: null, properties);

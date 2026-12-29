@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace MoQT.NET.Tests;
 
 // Drafts 18 and 22. The publisher is the client, and offers its track to one or two servers.
@@ -270,6 +272,93 @@ public class PublishedTrackTests
         }
     }
 
+    // Section "Delivery Timeouts and Data Reliability": it can be ended "with error `TOO_FAR_BEHIND`", which is 0x5.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1000)] // Taking a little now and then isn't enough.
+    public async Task A_subscriber_that_takes_too_little_is_cut_off(int taking)
+    {
+        var track = new PublishedTrack(s_name) { TakingLimit = TimeSpan.FromMilliseconds(400) };
+        Subscription healthy = await SubscribeAsync(track), stuck = await SubscribeAsync(track);
+        for (int i = 0; i < 5; i++)
+        {
+            await SubscribeAsync(track); // More that are stuck. All are cut off at the same time.
+        }
+
+        GroupWriter group = track.StartGroup();
+        await group.WriteAsync(new byte[9 << 20], Cancel);
+        using var stop = new CancellationTokenSource();
+        Task drinking = ReadSlowlyAsync(stuck, taking, stop.Token);
+        Task<string[]> reading = ReadGroupAsync(healthy);
+        long start = Stopwatch.GetTimestamp();
+
+        await group.WriteAsync(new byte[] { 1 }, Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+
+        Assert.InRange(Stopwatch.GetElapsedTime(start).TotalMilliseconds, 200, 1600);
+        await track.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        Assert.Equal((PublishDoneStatus)0x5, (await stuck.Done.WaitAsync(TimeSpan.FromSeconds(5), Cancel))?.Status);
+        Assert.Equal(["0:00000000", "1:01"], await reading);
+        await stop.CancelAsync();
+        await Record.ExceptionAsync(() => drinking);
+    }
+
+    [Fact]
+    public async Task A_subscriber_that_is_slow_but_steady_gets_everything()
+    {
+        var track = new PublishedTrack(s_name) { TakingLimit = TimeSpan.FromMilliseconds(400) };
+        Subscription subscription = await SubscribeAsync(track);
+        await using (GroupWriter group = track.StartGroup())
+        {
+            await group.WriteAsync(new byte[2_000_000], Cancel);
+        }
+
+        Task ending = track.DisposeAsync().AsTask();
+        await ReadSlowlyAsync(subscription, taking: 100_000, Cancel); // For a second in all.
+
+        await ending.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        Assert.Equal(PublishDoneStatus.TrackEnded, (await subscription.Done.WaitAsync(Cancel))?.Status);
+    }
+
+    [Fact]
+    public async Task A_subscriber_that_holds_nobody_up_can_take_its_time()
+    {
+        var track = new PublishedTrack(s_name) { TakingLimit = TimeSpan.FromMilliseconds(100) };
+        Subscription subscription = await SubscribeAsync(track);
+        await using (GroupWriter group = track.StartGroup())
+        {
+            await group.WriteAsync(new byte[1_000_000], Cancel);
+        }
+
+        await Task.Delay(400, Cancel);
+
+        Assert.Equal(["0:00000000"], await ReadGroupAsync(subscription));
+    }
+
+    // Section "Request Error Codes": TIMEOUT is 0x2.
+    [Theory]
+    [InlineData(9 << 20, false)]
+    [InlineData(9 << 20, true)]
+    [InlineData(0, true)]
+    public async Task An_offer_that_nobody_answers_is_withdrawn_when_it_holds_up_the_track(int written, bool isEnding)
+    {
+        var track = new PublishedTrack(s_name) { TakingLimit = TimeSpan.FromMilliseconds(200) };
+        (MoqtSession publisher, _) = await ConnectAsync();
+        Task publishing = publisher.PublishAsync(track, Cancel);
+        GroupWriter group = track.StartGroup();
+        if (written > 0)
+        {
+            await group.WriteAsync(new byte[written], Cancel);
+        }
+
+        await Task.Delay(500, Cancel);
+        Assert.False(publishing.IsCompleted); // So far, it doesn't.
+
+        Task waiting = isEnding ? track.DisposeAsync().AsTask() : group.WriteAsync(new byte[] { 1 }, Cancel).AsTask();
+
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        Assert.Equal((RequestError)0x2, (await Assert.ThrowsAsync<RequestException>(() => publishing.WaitAsync(TimeSpan.FromSeconds(5), Cancel))).Error);
+    }
+
     [Fact]
     public async Task Subscribers_can_say_no_or_leave()
     {
@@ -339,6 +428,21 @@ public class PublishedTrackTests
         Subscription subscription = await (await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new());
         await publishing;
         return subscription;
+    }
+
+    private static async Task ReadSlowlyAsync(Subscription subscription, int taking, CancellationToken cancellationToken)
+    {
+        SubgroupReader reader = await subscription.ReadSubgroupsAsync(cancellationToken).FirstAsync(cancellationToken);
+        byte[] buffer = new byte[taking];
+        while (taking > 0 && await reader.ReadAsync())
+        {
+            int taken = 0;
+            while (await reader.ReadPayloadAsync(buffer.AsMemory(taken)) is > 0 and int count)
+            {
+                taken = (taken + count) % taking;
+                await Task.Delay(taken == 0 ? 50 : 0, cancellationToken);
+            }
+        }
     }
 
     private static async Task<string[]> ReadGroupAsync(Subscription subscription) =>
