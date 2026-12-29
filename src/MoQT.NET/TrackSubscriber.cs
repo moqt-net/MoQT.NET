@@ -10,7 +10,7 @@ internal sealed class TrackSubscriber(PublishedTrack track)
     private const int ObjectCost = 100; // Roughly what an object takes besides its payload, and a group besides its objects.
     private const int GroupCost = 2 << 10;
 
-    private readonly Dictionary<GroupWriter, GroupQueue> _groups = [];
+    private readonly Dictionary<GroupWriter, (GroupQueue Queue, Task Sending)> _groups = [];
     private readonly TaskCompletionSource<Publication?> _publication = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource? _room;
     private long _waiting;
@@ -23,27 +23,28 @@ internal sealed class TrackSubscriber(PublishedTrack track)
 
     public void Add(GroupWriter group, QueuedObject item)
     {
-        if (!_groups.TryGetValue(group, out GroupQueue? queue))
+        if (!_groups.TryGetValue(group, out (GroupQueue Queue, Task) open))
         {
-            queue = _groups[group] = new();
-            _ = SendAsync(group, queue);
+            var queue = new GroupQueue();
+            open = _groups[group] = (queue, SendAsync(group, queue));
         }
 
         _waiting += ObjectCost + item.Payload.Length;
-        queue.Add(item);
+        open.Queue.Add(item);
     }
 
     /// <summary>From here on, the group itself waits too. Before, an application with many open groups would wait for itself.</summary>
     public void End(GroupWriter group)
     {
-        if (_groups.TryGetValue(group, out GroupQueue? queue))
+        if (_groups.TryGetValue(group, out (GroupQueue Queue, Task) open))
         {
             _waiting += GroupCost;
-            queue.End();
+            open.Queue.End();
         }
     }
 
-    public void EndGroups()
+    /// <summary>Ends all groups. The result completes when all of them have arrived.</summary>
+    public Task EndGroups()
     {
         foreach (GroupWriter group in _groups.Keys)
         {
@@ -51,6 +52,7 @@ internal sealed class TrackSubscriber(PublishedTrack track)
         }
 
         _room?.TrySetResult();
+        return Task.WhenAll(_groups.Values.Select(group => group.Sending));
     }
 
     public void OnSent(QueuedObject item) => Free(ObjectCost + item.Payload.Length);
@@ -68,6 +70,18 @@ internal sealed class TrackSubscriber(PublishedTrack track)
         {
             _room?.TrySetResult(); // Not at the first gap, so that a writer that's faster doesn't have to wait for each object.
             _room = null;
+        }
+    }
+
+    /// <summary>Tells the subscriber that the track is over, and waits until it knows.</summary>
+    /// <param name="arriving">What <see cref="EndGroups"/> returned. Ending the subscription any earlier would reset the groups.</param>
+    public async Task EndAsync(Task arriving)
+    {
+        await arriving.ConfigureAwait(false);
+        if (await _publication.Task.ConfigureAwait(false) is { } publication)
+        {
+            await publication.EndAsync(PublishDoneStatus.TrackEnded, "").ConfigureAwait(false);
+            await publication.Ended.ConfigureAwait(false);
         }
     }
 

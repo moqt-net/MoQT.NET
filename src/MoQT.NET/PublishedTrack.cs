@@ -10,13 +10,14 @@ namespace MoQT.NET;
 /// Its groups are numbered from the clock's milliseconds, so that the numbers still go up after a restart.
 /// They can repeat if the clock was set back, or if the track had more than 1000 groups a second.
 /// </remarks>
-public sealed class PublishedTrack
+public sealed class PublishedTrack : IAsyncDisposable
 {
     private readonly Lock _lock = new();
     private readonly Delivery _delivery;
     private readonly List<TrackSubscriber> _subscribers = [];
     private ulong _nextGroup = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); // Section "Group IDs": they go up, also after a restart.
     private Location? _largest;
+    private bool _isOver;
 
     /// <param name="name">The track's name. Its namespace can't start with ".session", which the drafts keep for themselves.</param>
     /// <param name="delivery">What happens to the track's data when a subscriber is slow. Without this, everything arrives.</param>
@@ -43,8 +44,24 @@ public sealed class PublishedTrack
     {
         lock (_lock)
         {
+            ObjectDisposedException.ThrowIf(_isOver, this);
             return new(this, _nextGroup++);
         }
+    }
+
+    /// <summary>
+    /// Ends the track for every subscriber, after all that was written has reached the other side. Its application may not have read it yet.
+    /// </summary>
+    public async ValueTask DisposeAsync()
+    {
+        List<(TrackSubscriber Subscriber, Task Arriving)> ending;
+        lock (_lock)
+        {
+            _isOver = true;
+            ending = _subscribers.ConvertAll(subscriber => (subscriber, subscriber.EndGroups()));
+        }
+
+        await Task.WhenAll(ending.Select(one => one.Subscriber.EndAsync(one.Arriving))).ConfigureAwait(false);
     }
 
     /// <summary>Adds a subscriber, which gets every object from here on.</summary>
@@ -55,6 +72,7 @@ public sealed class PublishedTrack
         Location? largest;
         lock (_lock)
         {
+            ObjectDisposedException.ThrowIf(_isOver, this);
             largest = _largest;
             _subscribers.Add(subscriber);
         }
@@ -88,6 +106,7 @@ public sealed class PublishedTrack
     {
         lock (_lock)
         {
+            ObjectDisposedException.ThrowIf(_isOver, this);
             ObjectDisposedException.ThrowIf(group.HasEnded, group);
             var location = new Location(group.Id, group.NextId++);
             _largest = _largest is { } last && last.IsAtLeast(location) ? last : location;
@@ -136,6 +155,7 @@ public sealed class PublishedTrack
     {
         lock (_lock)
         {
+            ObjectDisposedException.ThrowIf(_isOver, this); // Which ends the waiting too.
             foreach (TrackSubscriber subscriber in _subscribers)
             {
                 if (subscriber.Room is { } room)
@@ -153,7 +173,7 @@ public sealed class PublishedTrack
         lock (_lock)
         {
             _subscribers.Remove(subscriber);
-            subscriber.EndGroups(); // Which only drops what still waits.
+            _ = subscriber.EndGroups(); // Which only drops what still waits.
         }
     }
 }

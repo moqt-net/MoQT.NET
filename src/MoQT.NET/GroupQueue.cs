@@ -28,7 +28,7 @@ internal sealed class GroupQueue
         }
     }
 
-    /// <summary>Sends the objects until the group has ended.</summary>
+    /// <summary>Sends the objects until the group has ended. The result completes when all have arrived or were given up.</summary>
     /// <param name="open">Opens the subgroup that starts with the first object, or returns null if there is no subscriber. Called once at most.</param>
     /// <param name="onSent">Called for each object that doesn't wait any more, even if it wasn't sent.</param>
     public async Task SendAsync(Func<QueuedObject, SubgroupSender?> open, Action<QueuedObject> onSent)
@@ -53,6 +53,7 @@ internal sealed class GroupQueue
         if (_sender is not null)
         {
             await _sender.EndAsync().ConfigureAwait(false);
+            await _sender.Arrived.ConfigureAwait(false);
         }
     }
 

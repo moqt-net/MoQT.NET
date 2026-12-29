@@ -118,6 +118,66 @@ public class PublishedTrackTests
         Assert.Equal(["0:01", "1:00000000", "2:03", "3:00000000", "4:05"], await reading[0]);
         Assert.Equal(["2:03", "3:00000000", "4:05"], await reading[1]);
         await gone;
+        await track.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+    }
+
+    // Section "PUBLISH_DONE": the publisher closes the streams first. TRACK_ENDED is 0x2.
+    [Fact]
+    public async Task Disposing_of_a_track_ends_it_when_everything_has_arrived()
+    {
+        var track = new PublishedTrack(s_name);
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync();
+        Subscription subscription = await SubscribeAsync(track, publisher, subscriber);
+        Subscription slower = await SubscribeAsync(track);
+        GroupWriter group = track.StartGroup();
+        await group.WriteAsync(new byte[9 << 20], Cancel);
+        Task waiting = group.WriteAsync(default, Cancel).AsTask();
+
+        Task ending = track.DisposeAsync().AsTask();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+        Assert.Throws<ObjectDisposedException>(track.StartGroup);
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await group.WriteAsync(default, Cancel));
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => publisher.PublishAsync(track, Cancel));
+        foreach (Subscription one in new[] { subscription, slower }) // They don't wait for each other.
+        {
+            Assert.False(ending.IsCompleted);
+            Assert.False(one.Done.IsCompleted);
+            Assert.Equal(["0:00000000"], await ReadGroupAsync(one));
+            Assert.Equal(PublishDoneStatus.TrackEnded, (await one.Done.WaitAsync(TimeSpan.FromSeconds(5), Cancel))?.Status);
+        }
+
+        await ending.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_offer_can_be_answered_after_the_track_has_ended(bool isAccepted)
+    {
+        var track = new PublishedTrack(s_name);
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync();
+        Task publishing = publisher.PublishAsync(track, Cancel);
+        await track.StartGroup().WriteAsync(new byte[] { 1 }, Cancel);
+
+        Task ending = track.DisposeAsync().AsTask();
+
+        PublishRequest offer = await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+        Assert.False(ending.IsCompleted);
+        if (isAccepted)
+        {
+            Subscription subscription = await offer.AcceptAsync(new());
+            await publishing;
+            Assert.Equal(["0:01"], await ReadGroupAsync(subscription));
+            Assert.Equal(PublishDoneStatus.TrackEnded, (await subscription.Done.WaitAsync(TimeSpan.FromSeconds(5), Cancel))?.Status);
+        }
+        else
+        {
+            await offer.RejectAsync(new(RequestError.Uninterested, "No."));
+            await Assert.ThrowsAsync<RequestException>(() => publishing);
+        }
+
+        await ending.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
     }
 
     // A complete track waits for a subscriber that is slow, and a live one doesn't.
@@ -221,8 +281,8 @@ public class PublishedTrackTests
         Assert.Equal(["0:00000000"], await ReadGroupAsync(subscription));
         await Assert.ThrowsAsync<ObjectDisposedException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => await group.WriteAsync(default, Cancel));
-        await using GroupWriter next = track.StartGroup();
-        await next.WriteAsync(new byte[] { 2 }, Cancel); // The object that wasn't sent doesn't take room.
+        await track.StartGroup().WriteAsync(new byte[] { 2 }, Cancel); // The object that wasn't sent doesn't take room.
+        subscription.Cancel();
     }
 
     // Section "Session-Level Tracks and Namespaces": "The Application MUST NOT publish tracks or namespaces whose first field is `.session`."
@@ -235,7 +295,7 @@ public class PublishedTrackTests
         Assert.Throws<ArgumentNullException>(() => new PublishedTrack(null!));
         Task publishing = publisher.PublishAsync(null!, Cancel);
         await Assert.ThrowsAsync<ArgumentNullException>(() => publishing);
-        _ = new PublishedTrack(new(["a", ".session"], "b"));
+        await new PublishedTrack(new(["a", ".session"], "b")).DisposeAsync();
     }
 
     private static async Task<(MoqtSession Client, MoqtSession Server)> ConnectAsync(int draft = 22)

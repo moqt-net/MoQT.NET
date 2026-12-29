@@ -63,6 +63,48 @@ public sealed class ConnectTests : IAsyncDisposable
         Assert.Equal(0ul, (await server.Closed.WaitAsync(Cancel)).ErrorCode);
     }
 
+    // Section "PUBLISH_DONE": TRACK_ENDED is 0x2.
+    [Fact]
+    public async Task Nothing_is_lost_when_a_track_and_then_its_session_are_disposed_of()
+    {
+        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri(), new() { TrustedCertificateFile = _trustedFile }, Cancel);
+        await using MoqtSession server = await AcceptAsync();
+        Task<PublishDoneStatus?> receiving;
+        long received = 0;
+        await using (MoqtSession client = await connecting)
+        await using (var track = new PublishedTrack(new(["a"], "b")))
+        {
+            Task publishing = client.PublishAsync(track, Cancel);
+            receiving = ReceiveAsync(await (await server.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new()));
+            await publishing;
+            for (int i = 0; i < 4; i++)
+            {
+                await using GroupWriter group = track.StartGroup();
+                await group.WriteAsync(new byte[1_000_000], Cancel);
+            }
+        }
+
+        Assert.Equal(PublishDoneStatus.TrackEnded, await receiving);
+        Assert.Equal(4_000_000, received);
+
+        async Task<PublishDoneStatus?> ReceiveAsync(Subscription subscription)
+        {
+            byte[] buffer = new byte[100_000];
+            await foreach (SubgroupReader reader in subscription.ReadSubgroupsAsync(Cancel))
+            {
+                while (await reader.ReadAsync())
+                {
+                    while (await reader.ReadPayloadAsync(buffer) is > 0 and int count)
+                    {
+                        received += count;
+                    }
+                }
+            }
+
+            return (await subscription.Done)?.Status;
+        }
+    }
+
     [Fact]
     public async Task A_certificate_that_nobody_trusts_is_a_moqt_error() =>
         Assert.Null((await Assert.ThrowsAnyAsync<MoqtException>(() => MoqtSession.ConnectAsync(Uri(), cancellationToken: Cancel))).ErrorCode);

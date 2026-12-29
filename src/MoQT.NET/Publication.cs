@@ -30,6 +30,9 @@ internal sealed class Publication(
     /// <summary>Cancelled when either side ends the subscription.</summary>
     public CancellationToken Over => _over.Token;
 
+    /// <summary>Completes when the subscriber knows that the subscription has ended, or no longer listens.</summary>
+    public Task Ended => request.Ended;
+
     /// <summary>Completes if the subscriber asks for the subscription to be moved.</summary>
     public Task<GoawayMessage> Goaway => request.Goaway;
 
