@@ -515,6 +515,44 @@ public class PublishedTrackTests
         Assert.InRange(arrived, 8, written.Count - 1); // On a busy machine, a few of the others arrive before they are given up.
     }
 
+    // Like a key frame, without which the rest of its group is useless.
+    [Theory]
+    [InlineData(256 << 10, 300_000, 10)]
+    [InlineData(1, 100_000, 1)]
+    public async Task An_object_over_the_limit_of_a_live_track_isnt_given_up_for_what_follows(int limit, int large, int following)
+    {
+        var track = new PublishedTrack(s_name, Delivery.Live(TimeSpan.FromSeconds(30))) { MaxSubscriberBuffer = limit };
+        Subscription subscription = await SubscribeAsync(track);
+        await using (GroupWriter group = track.StartGroup())
+        {
+            await group.WriteAsync(new byte[large], Cancel);
+            for (int i = 0; i < following; i++)
+            {
+                await group.WriteAsync(new byte[] { 1 }, Cancel);
+            }
+        }
+
+        string[] arrived = await ReadGroupAsync(subscription);
+        Assert.Equal(["0:00000000", .. Enumerable.Range(1, following).Select(id => $"{id}:01")], arrived);
+    }
+
+    [Fact]
+    public async Task The_newest_group_arrives_even_with_the_smallest_limit()
+    {
+        var track = new PublishedTrack(s_name, Delivery.Live(TimeSpan.FromSeconds(30))) { MaxSubscriberBuffer = 1 };
+        Subscription subscription = await SubscribeAsync(track);
+        ulong newest = 0;
+        for (int i = 0; i < 100; i++)
+        {
+            await using GroupWriter group = track.StartGroup();
+            await group.WriteAsync(new byte[100_000], Cancel);
+            newest = group.Id;
+        }
+
+        SubgroupReader last = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(group => group.Header.GroupId == newest, Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        Assert.Equal(["0:00000000"], await ReadAsync(last));
+    }
+
     [Fact]
     public async Task What_comes_after_a_group_that_was_given_up_arrives()
     {
@@ -548,7 +586,7 @@ public class PublishedTrackTests
     [InlineData(1000)] // Taking a little now and then isn't enough.
     public async Task A_subscriber_that_takes_too_little_is_cut_off(int taking)
     {
-        var track = new PublishedTrack(s_name) { TakingLimit = TimeSpan.FromMilliseconds(400) };
+        var track = new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromMilliseconds(400) };
         Subscription healthy = await SubscribeAsync(track), stuck = await SubscribeAsync(track);
         for (int i = 0; i < 5; i++)
         {
@@ -575,7 +613,7 @@ public class PublishedTrackTests
     [Fact]
     public async Task A_subscriber_that_is_slow_but_steady_gets_everything()
     {
-        var track = new PublishedTrack(s_name) { TakingLimit = TimeSpan.FromMilliseconds(400) };
+        var track = new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromMilliseconds(400) };
         Subscription subscription = await SubscribeAsync(track);
         await using (GroupWriter group = track.StartGroup())
         {
@@ -592,7 +630,7 @@ public class PublishedTrackTests
     [Fact]
     public async Task A_subscriber_that_holds_nobody_up_can_take_its_time()
     {
-        var track = new PublishedTrack(s_name) { TakingLimit = TimeSpan.FromMilliseconds(100) };
+        var track = new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromMilliseconds(100) };
         Subscription subscription = await SubscribeAsync(track);
         await using (GroupWriter group = track.StartGroup())
         {
@@ -604,6 +642,78 @@ public class PublishedTrackTests
         Assert.Equal(["0:00000000"], await ReadGroupAsync(subscription));
     }
 
+    [Fact]
+    public async Task A_track_can_ask_more_of_its_subscribers()
+    {
+        var track = new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromMilliseconds(400), MinSubscriberBytes = 100 << 20 };
+        Subscription subscription = await SubscribeAsync(track);
+        await using (GroupWriter group = track.StartGroup())
+        {
+            await group.WriteAsync(new byte[2_000_000], Cancel);
+        }
+
+        Task reading = ReadSlowlyAsync(subscription, taking: 100_000, Cancel); // For a second in all, which is enough without this.
+
+        await track.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        Assert.Equal(PublishDoneStatus.TooFarBehind, (await subscription.Done.WaitAsync(TimeSpan.FromSeconds(5), Cancel))?.Status);
+        await Record.ExceptionAsync(() => reading);
+    }
+
+    [Fact]
+    public async Task A_track_can_hold_less_and_wait_for_ever()
+    {
+        var track = new PublishedTrack(s_name) { MaxSubscriberBuffer = 100_000, SubscriberTimeout = Timeout.InfiniteTimeSpan };
+        Subscription subscription = await SubscribeAsync(track);
+        GroupWriter group = track.StartGroup();
+        await group.WriteAsync(new byte[200_000], Cancel); // Of which 64 KiB are under way.
+
+        Task waiting = group.WriteAsync(new byte[] { 1 }, Cancel).AsTask();
+        await Task.Delay(300, Cancel);
+
+        Assert.False(waiting.IsCompleted);
+        subscription.Cancel();
+        await waiting.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+    }
+
+    [Theory]
+    [InlineData(16, 1 << 20, false)] // The defaults, which are too small for these objects.
+    [InlineData(16, 2 << 20, true)]
+    [InlineData(0, 2 << 20, false)]
+    public async Task A_track_uses_the_memory_of_its_objects_again(int buffers, int size, bool isUsedAgain)
+    {
+        var track = new PublishedTrack(s_name) { MaxRetainedBuffers = buffers, MaxRetainedBufferSize = size };
+        Subscription subscription = await SubscribeAsync(track);
+        byte[] payload = new byte[2 << 20];
+        long allocated = 0;
+        for (int i = 0; i < 10; i++)
+        {
+            await using GroupWriter group = track.StartGroup();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            ValueTask writing = group.WriteAsync(payload, Cancel);
+            allocated += GC.GetAllocatedBytesForCurrentThread() - before;
+            await writing;
+            await group.DisposeAsync();
+            await ReadGroupAsync(subscription);
+        }
+
+        Assert.Equal(isUsedAgain, allocated < 5 * payload.Length); // It can be too late for the next one now and then.
+    }
+
+    [Fact]
+    public void Limits_have_defaults_and_are_checked()
+    {
+        var track = new PublishedTrack(s_name);
+        Assert.Equal((TimeSpan.FromSeconds(10), 64 << 10, 8 << 20), (track.SubscriberTimeout, track.MinSubscriberBytes, track.MaxSubscriberBuffer));
+        Assert.Equal((16, 1 << 20), (track.MaxRetainedBuffers, track.MaxRetainedBufferSize));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.Zero });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromDays(25) });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { MinSubscriberBytes = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { MaxSubscriberBuffer = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { MaxRetainedBuffers = -1 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { MaxRetainedBufferSize = -1 });
+    }
+
     // Section "Request Error Codes": TIMEOUT is 0x2.
     [Theory]
     [InlineData(9 << 20, false)]
@@ -611,7 +721,7 @@ public class PublishedTrackTests
     [InlineData(0, true)]
     public async Task An_offer_that_nobody_answers_is_withdrawn_when_it_holds_up_the_track(int written, bool isEnding)
     {
-        var track = new PublishedTrack(s_name) { TakingLimit = TimeSpan.FromMilliseconds(200) };
+        var track = new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.FromMilliseconds(200) };
         (MoqtSession publisher, _) = await ConnectAsync();
         Task publishing = publisher.PublishAsync(track, Cancel);
         GroupWriter group = track.StartGroup();
