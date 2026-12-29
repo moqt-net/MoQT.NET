@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using MoQT.NET.Quic;
 
@@ -20,6 +21,9 @@ internal sealed class SubgroupReader(
     private ulong _payloadLeft;
 
     public SubgroupHeader Header { get; } = header;
+
+    /// <summary>When its header arrived.</summary>
+    public long Since { get; } = Stopwatch.GetTimestamp();
 
     public ulong ObjectId { get; private set; }
 

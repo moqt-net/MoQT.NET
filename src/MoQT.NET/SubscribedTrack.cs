@@ -11,9 +11,11 @@ namespace MoQT.NET;
 /// wrote their first objects. On a track that either side made <see cref="Delivery.Live"/>, a newer group can overtake another on the way.
 /// The loop ends when the publisher ends the track. If the subscription or the connection ends before that, it throws a <see cref="MoqtException"/>.
 /// So does a group of which something is missing, but on a live track the loop just goes on with the next group.
+/// It also does that when a newer group has waited for longer than the maximum age.
 /// <para>
 /// Read all the time, because what isn't read holds the publisher back.
 /// With about 250 unread groups, it can't send anything new in the whole session, also for other tracks.
+/// On a live track, old groups make room for new ones, so this only happens if there are that many within the maximum age.
 /// </para>
 /// </remarks>
 public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDisposable

@@ -812,6 +812,45 @@ public class SubscriptionTests
         await Assert.ThrowsAnyAsync<Exception>(() => rejecting);
     }
 
+    // "Data that waits for too long is skipped": here on the subscriber's side, whose application is slow. The publisher has no timeouts of its own.
+    [Theory]
+    [InlineData(300)]
+    [InlineData(null)]
+    public async Task Only_a_live_track_skips_groups_that_nobody_reads(int? timeout)
+    {
+        Subscription subscription = await SubscribeAsync(timeout);
+        ITransportStream first = await OpenAsync(SubgroupOf(1));
+        await OpenAsync(SubgroupOf(2));
+        await Task.Delay(700, Cancel);
+        await OpenAsync(SubgroupOf(3)); // The first two have waited for too long by now.
+        await Task.Delay(100, Cancel);
+
+        Assert.Equal(timeout is null ? 1ul : 3ul, (await subscription.ReadSubgroupAsync(Cancel))?.Header.GroupId);
+        Assert.Equal(timeout is not null, first.WritingEnded.IsCompleted); // Its stream makes room for others.
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(null)]
+    public async Task Only_a_live_track_goes_on_when_a_newer_group_has_waited_for_too_long(int? timeout)
+    {
+        Subscription subscription = await SubscribeAsync(timeout);
+        await OpenAsync(SubgroupOf(5));
+        SubgroupReader group = (await subscription.ReadSubgroupAsync(Cancel))!;
+        Assert.True(await group.ReadAsync());
+        Task<bool> next = group.ReadAsync().AsTask();
+        await Task.Delay(700, Cancel);
+        await OpenAsync(SubgroupOf(4)); // It isn't newer.
+        await Task.Delay(700, Cancel);
+        Assert.False(next.IsCompleted);
+
+        await OpenAsync(SubgroupOf(6));
+        await Task.Delay(150, Cancel);
+        Assert.False(next.IsCompleted);
+        await Task.Delay(550, Cancel);
+        Assert.Equal(timeout is not null, next.IsFaulted);
+    }
+
     // Streams can arrive in another order than they were opened in, for example when a packet is lost. The timeout makes the track live.
     [Theory]
     [InlineData(null, 5000, new[] { 3, 4 })]
@@ -845,6 +884,8 @@ public class SubscriptionTests
 
         Assert.Equal(2, await subscription.ReadSubgroupsAsync(Cancel).Take(2).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromMilliseconds(500), Cancel));
     }
+
+    private static string SubgroupOf(int group) => $"3007{group:x2}0001aa";
 
     private static async Task WriteForeverAsync(ITransportStream stream)
     {
@@ -888,6 +929,14 @@ public class SubscriptionTests
         ITransportStream request = await AcceptRequestAsync(Subscribe);
         await SendAsync(request, SubscribeOk);
         return (session, await subscribing, request);
+    }
+
+    private async Task<Subscription> SubscribeAsync(int? timeout)
+    {
+        MoqtSession session = await StartAsync();
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { ObjectDeliveryTimeout = (ulong?)timeout }, Cancel);
+        await SendAsync(await _server.AcceptStreamAsync(Cancel), SubscribeOk);
+        return await subscribing;
     }
 
     private Task<ITransportStream> OfferAsync(string body) => OpenAsync($"1d{body.Length / 2:x4}{body}", bidirectional: true);

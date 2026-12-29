@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
@@ -6,7 +7,7 @@ using MoQT.NET.Quic;
 namespace MoQT.NET;
 
 /// <summary>Drafts 18 and 22, section "Subscriptions": a track that the other side sends.</summary>
-[SuppressMessage("Design", "CA1001", Justification = "A source without a timer and a semaphore without a wait handle have nothing to dispose of.")]
+[SuppressMessage("Design", "CA1001", Justification = "A source or a timer that isn't set and a semaphore without a wait handle have nothing to dispose of.")]
 internal sealed class Subscription(
     RequestStream request, TrackName track, SubscribeOkMessage answer, MoqtDraft draft, Func<ulong> nextRequestId, MessageParameters wishes, DatagramPool pool)
 {
@@ -22,6 +23,8 @@ internal sealed class Subscription(
     private readonly TaskCompletionSource<PublishDoneMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _dropped = new();
     private readonly SemaphoreSlim _updating = new(1); // Section "MAX_REQUEST_UPDATES": every publisher allows at least one at a time.
+    private Timer? _skipping;
+    private SubgroupReader? _current;
     private TaskCompletionSource<MessageParameters>? _update;
     private bool _readsDatagrams;
     private ulong _received;
@@ -53,14 +56,20 @@ internal sealed class Subscription(
     /// <summary>Waits for each part of the track that the other side sends, until there is no more.</summary>
     public IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync(CancellationToken cancellationToken) => _subgroups.Reader.ReadAllAsync(cancellationToken);
 
-    /// <summary>Waits for the next of these parts. Returns null if there are no more.</summary>
+    /// <summary>
+    /// Waits for the next of these parts. Returns null if there are no more.
+    /// On a live track, its stream is stopped when a newer group has waited for too long.
+    /// </summary>
     public async ValueTask<SubgroupReader?> ReadSubgroupAsync(CancellationToken cancellationToken)
     {
         while (await _subgroups.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            if (_subgroups.Reader.TryRead(out SubgroupReader? subgroup))
+            lock (_subgroups)
             {
-                return subgroup;
+                if (_subgroups.Reader.TryRead(out _current) && !SkipCurrentIfOld())
+                {
+                    return _current;
+                }
             }
         }
 
@@ -103,8 +112,15 @@ internal sealed class Subscription(
     {
         lock (_subgroups)
         {
+            while (Timeouts.IsLive && _subgroups.Reader.TryPeek(out SubgroupReader? oldest) && oldest.Header.GroupId < subgroup.Header.GroupId
+                && Stopwatch.GetElapsedTime(oldest.Since) > Timeouts.ForDatagram() && _subgroups.Reader.TryRead(out _))
+            {
+                oldest.Cancel(); // An application that doesn't read would hold up the session's other tracks otherwise.
+            }
+
             bool isAdded = _subgroups.Writer.TryWrite(subgroup);
             _received++;
+            SkipCurrentIfOld();
             EndIfComplete();
             return isAdded;
         }
@@ -248,6 +264,34 @@ internal sealed class Subscription(
         else
         {
             update.SetException(new RequestException(RequestErrorMessage.Read(body, request.IsServer)));
+        }
+    }
+
+    /// <summary>Stops the group that is being read if a newer one has waited for too long. If it isn't that long yet, this looks again later.</summary>
+    private bool SkipCurrentIfOld()
+    {
+        if (!Timeouts.IsLive || !_subgroups.Reader.TryPeek(out SubgroupReader? next) || !(next.Header.GroupId > _current?.Header.GroupId))
+        {
+            return false;
+        }
+
+        TimeSpan left = Timeouts.ForDatagram() - Stopwatch.GetElapsedTime(next.Since);
+        if (left > TimeSpan.Zero)
+        {
+            _skipping ??= new(static self => ((Subscription)self!).LookAgain(), this, Timeout.Infinite, Timeout.Infinite);
+            _skipping.Change(left + TimeSpan.FromMilliseconds(1), Timeout.InfiniteTimeSpan);
+            return false;
+        }
+
+        _current.Cancel();
+        return true;
+    }
+
+    private void LookAgain()
+    {
+        lock (_subgroups)
+        {
+            SkipCurrentIfOld();
         }
     }
 
