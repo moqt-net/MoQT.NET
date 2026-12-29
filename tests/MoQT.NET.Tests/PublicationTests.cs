@@ -662,6 +662,24 @@ public class PublicationTests
         Assert.Equal("0b0003" + "02" + streams + "00", await ReadAsync(request, count: 100));
     }
 
+    // Section "Closing Subgroup Streams": a FIN would say that the group is complete. CANCELLED is 0x1.
+    [Fact]
+    public async Task A_group_has_no_end_when_the_subscription_ends_first()
+    {
+        (Publication publication, Subscription subscription) = await SubscribeAsync(new());
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0, endsGroup: true);
+        await sender.WriteAsync(0, default);
+        SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        Assert.True(await reader.ReadAsync());
+        Task ending = Task.CompletedTask;
+        publication.Over.Register(() => ending = sender.EndAsync().AsTask()); // This runs before the sender's own, which is older.
+
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+
+        Assert.Equal(0x1ul, (await Assert.ThrowsAsync<QuicException>(async () => await reader.ReadAsync())).ErrorCode);
+        await ending;
+    }
+
     [Fact]
     public async Task A_fill_in_an_update_is_refused_too()
     {
