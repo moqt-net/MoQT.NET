@@ -23,11 +23,13 @@ public sealed class Delivery
         return new((ulong)maxAge.TotalMilliseconds);
     }
 
+    internal bool IsLive => _maxAge > 0;
+
     /// <summary>What a publisher says about its track.</summary>
     internal byte[] ToProperties(byte priority)
     {
         var writer = new MessageWriter();
-        if (_maxAge > 0)
+        if (IsLive)
         {
             writer.WriteKey((ulong)PropertyType.ObjectDeliveryTimeout);
             writer.WriteNumber(_maxAge);
@@ -46,5 +48,5 @@ public sealed class Delivery
 
     /// <summary>What a subscriber asks for.</summary>
     internal MessageParameters ToParameters() =>
-        _maxAge == 0 ? new() : new() { ObjectDeliveryTimeout = _maxAge, SubgroupDeliveryTimeout = _maxAge };
+        IsLive ? new() { ObjectDeliveryTimeout = _maxAge, SubgroupDeliveryTimeout = _maxAge } : new();
 }

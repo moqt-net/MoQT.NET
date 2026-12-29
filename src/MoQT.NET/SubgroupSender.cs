@@ -101,7 +101,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     public async ValueTask EndAsync()
     {
         StartEnding();
-        if (_hasGap || _isRefused)
+        if (_hasGap || _isRefused || publication.Over.IsCancellationRequested)
         {
             Cut();
         }
