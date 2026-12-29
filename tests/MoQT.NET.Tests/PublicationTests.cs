@@ -52,7 +52,7 @@ public class PublicationTests
         MoqtSession session = await StartAsync();
         ITransportStream stream = await OpenAsync("030007" + "00" + Track + "00");
 
-        await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).RejectAsync(new(RequestError.DoesNotExist, "no"));
+        await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).RejectAsync(RequestError.DoesNotExist, "no");
 
         Assert.Equal("050005" + "1000" + "026e6f", await ReadAsync(stream, count: 8));
         Assert.Equal("", await ReadAsync(stream, count: 1));
@@ -141,7 +141,7 @@ public class PublicationTests
         switch (end)
         {
             case "reject":
-                await asked!.RejectAsync(new(RequestError.DoesNotExist, "no"));
+                await asked!.RejectAsync(RequestError.DoesNotExist, "no");
                 break;
             case "cancel":
                 stream.StopReading((ulong)StreamError.Cancelled);
@@ -895,7 +895,7 @@ public class PublicationTests
         publication.Over.Register(() => throw new InvalidOperationException("A fault of the application."));
 
         Task ending = publication.EndAsync(PublishDoneStatus.TrackEnded, "");
-        Task rejecting = request.RejectAsync(null!);
+        Task rejecting = request.RejectAsync(default, reason: null!);
 
         await Assert.ThrowsAsync<AggregateException>(() => ending);
         await Assert.ThrowsAnyAsync<Exception>(() => rejecting);

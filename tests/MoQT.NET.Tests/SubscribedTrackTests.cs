@@ -274,7 +274,7 @@ public class SubscribedTrackTests
         (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft);
         Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(published.Name, delivery, Cancel);
         SubscribeRequest request = await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
-        await published.AddSubscriberAsync((largest, properties, _) => request.AcceptAsync(new() { LargestObject = largest }, properties), Cancel);
+        await request.AcceptAsync(published);
         return await subscribing;
     }
 

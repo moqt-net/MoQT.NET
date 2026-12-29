@@ -46,6 +46,18 @@ public sealed class PublishedTrack : IAsyncDisposable
     /// </summary>
     public byte Priority { get; init; } = Publication.DefaultPriority;
 
+    /// <summary>Whether anyone gets the track now, or has been offered it. Without anyone, an application doesn't have to make its objects.</summary>
+    public bool HasSubscribers
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _subscribers.Count > 0;
+            }
+        }
+    }
+
     /// <summary>How long a subscriber can take too little while someone waits for it.</summary>
     internal TimeSpan TakingLimit { get; init; } = TimeSpan.FromSeconds(10);
 
