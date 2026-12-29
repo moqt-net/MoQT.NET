@@ -9,7 +9,7 @@ internal sealed unsafe class QuicConfiguration : IDisposable
 {
     /// <summary>How many streams of each kind the other side can have open at once.</summary>
     public const ushort MaxPeerStreams = 256;
-
+    private const uint KeepAliveInterval = 10_000; // MsQuic closes a connection after 30 seconds without a packet, and two of these can get lost.
     private const uint ClientFlag = 0x1;
     private const uint NoValidationFlag = 0x4;
     private const uint IndicateCertificateFlag = 0x10;
@@ -21,7 +21,9 @@ internal sealed unsafe class QuicConfiguration : IDisposable
         nint handle;
         MsQuic.Settings settings = new()
         {
-            IsSet = MsQuic.Settings.PeerStreamCountsSet | MsQuic.Settings.DatagramReceiveSet | MsQuic.Settings.StreamMultiReceiveSet,
+            IsSet = MsQuic.Settings.KeepAliveIntervalSet | MsQuic.Settings.PeerStreamCountsSet
+                | MsQuic.Settings.DatagramReceiveSet | MsQuic.Settings.StreamMultiReceiveSet,
+            KeepAliveInterval = KeepAliveInterval,
             PeerBidirectionalStreams = MaxPeerStreams,
             PeerUnidirectionalStreams = MaxPeerStreams,
             Flags = MsQuic.Settings.DatagramReceiveFlag,
