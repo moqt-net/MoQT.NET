@@ -393,7 +393,7 @@ public class SubscriptionTests
 
         subscription.Cancel();
 
-        await subscription.RunAsync(TimeSpan.Zero, checkRequestId: null).WaitAsync(TimeSpan.FromSeconds(2), Cancel);
+        await subscription.RunAsync(TimeSpan.Zero, checkRequestId: null, noMoreStreams: Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(2), Cancel);
     }
 
     // A live track can have a stream for each group, for as long as the subscription lasts.

@@ -130,9 +130,11 @@ internal sealed class Subscription(
     /// <summary>Reads what the publisher says about the subscription until it ends, and then waits a while for streams that are late.</summary>
     /// <param name="limit">How long that is, unless the data of a live track can take longer.</param>
     /// <param name="checkRequestId">Only there if the publisher offered the track, because then it can send a REQUEST_UPDATE too.</param>
-    public async Task RunAsync(TimeSpan limit, Action<ulong>? checkRequestId)
+    /// <param name="noMoreStreams">Completes when the connection has ended and all its streams have been handed on.</param>
+    public async Task RunAsync(TimeSpan limit, Action<ulong>? checkRequestId, Task noMoreStreams)
     {
         PublishDoneMessage? done = null;
+        bool isConnectionLost = false;
         try
         {
             while (done is null && await request.ReadAsync().ConfigureAwait(false) is ({ } type, var body))
@@ -159,14 +161,14 @@ internal sealed class Subscription(
 
             await request.SendAsync(endStream: true).ConfigureAwait(false);
         }
-        catch (QuicException)
+        catch (QuicException e)
         {
-            // Either side cancelled it, or the connection has ended.
+            isConnectionLost = e.IsConnectionLost; // Otherwise, one of the sides cancelled it or this one closed the connection.
         }
         finally
         {
             _done.TrySetResult(done);
-            if (done is null)
+            if (done is null && !isConnectionLost) // What has arrived before that can still be read.
             {
                 Drop();
             }
@@ -184,7 +186,7 @@ internal sealed class Subscription(
             limit = timeout > limit ? TimeSpan.FromTicks(Math.Min(timeout.Ticks, s_maxWait.Ticks)) : limit;
         }
 
-        await Task.Delay(limit).ConfigureAwait(false);
+        await Task.WhenAny(Task.Delay(limit), noMoreStreams).ConfigureAwait(false);
         End();
     }
 

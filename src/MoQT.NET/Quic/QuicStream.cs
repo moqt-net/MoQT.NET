@@ -165,7 +165,7 @@ internal sealed class QuicStream : ITransportStream
         return 0;
     }
 
-    private static QuicException Ended(ulong? connectionErrorCode = null) => new("The stream has ended.", connectionErrorCode);
+    private static QuicException Ended() => new("The stream has ended.");
 
     /// <summary>Fills the buffer of a waiting read and copies the rest.</summary>
     /// <returns>Whether MsQuic can take the bytes as read, or has to wait for <see cref="TellTaken"/>.</returns>
@@ -266,7 +266,10 @@ internal sealed class QuicStream : ITransportStream
         MsQuic.Api->StreamClose(_handle);
         _handle = 0;
         _self.Free();
-        QuicException ended = Ended(isClosedByPeer ? e->ConnectionErrorCode : null);
+        var ended = new QuicException("The stream has ended.", isClosedByPeer ? e->ConnectionErrorCode : null)
+        {
+            IsConnectionLost = e->IsConnectionOver != 0 && !isClosedHere,
+        };
         _started.TrySetException(ended);
         _ = _started.Task.Exception; // Seen, even if nobody is waiting for the stream to start.
         _readError ??= ended; // What has arrived can still be read.

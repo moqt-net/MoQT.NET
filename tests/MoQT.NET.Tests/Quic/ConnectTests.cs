@@ -105,6 +105,59 @@ public sealed class ConnectTests : IAsyncDisposable
         }
     }
 
+    // Section "Termination": a session "can be terminated at any point", so also before the application has read everything.
+    [Theory]
+    [InlineData(5, 20, true)]
+    [InlineData(5, 20_000, true)]
+    [InlineData(5, 20_000, false)] // The session ends without PUBLISH_DONE.
+    [InlineData(400, 20, true)] // Over 200 of these are still unread when the session ends.
+    public async Task A_slow_subscriber_gets_everything_after_the_publisher_has_left(int groups, int size, bool endsTrack)
+    {
+        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri(), new() { TrustedCertificateFile = _trustedFile }, Cancel);
+        await using MoqtSession server = await AcceptAsync();
+        Task<int> reading;
+        Subscription subscription;
+        await using (MoqtSession client = await connecting)
+        {
+            var track = new PublishedTrack(new(["a"], "b"));
+            Task publishing = client.PublishAsync(track, Cancel);
+            subscription = await (await server.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new());
+            await publishing;
+            reading = ReadSlowlyAsync(subscription);
+            for (int i = 0; i < groups; i++)
+            {
+                await using GroupWriter group = track.StartGroup();
+                await group.WriteAsync(new byte[size], Cancel);
+            }
+
+            await (endsTrack ? track.DisposeAsync().AsTask() : Task.Delay(500, Cancel));
+        }
+
+        Assert.Equal(groups, await reading.WaitAsync(TimeSpan.FromSeconds(8), Cancel));
+        Assert.Equal(endsTrack ? PublishDoneStatus.TrackEnded : null, (await subscription.Done)?.Status);
+
+        async Task<int> ReadSlowlyAsync(Subscription subscription)
+        {
+            await Task.Delay(1000, Cancel);
+            int complete = 0;
+            byte[] buffer = new byte[size];
+            await foreach (SubgroupReader reader in subscription.ReadSubgroupsAsync(Cancel))
+            {
+                Assert.True(await reader.ReadAsync());
+                for (int read = 0; read < size;)
+                {
+                    read += await reader.ReadPayloadAsync(buffer);
+                }
+
+                Assert.False(await reader.ReadAsync());
+                complete++;
+                await Task.Delay(1, Cancel);
+            }
+
+            return complete;
+        }
+    }
+
     [Fact]
     public async Task A_certificate_that_nobody_trusts_is_a_moqt_error() =>
         Assert.Null((await Assert.ThrowsAnyAsync<MoqtException>(() => MoqtSession.ConnectAsync(Uri(), cancellationToken: Cancel))).ErrorCode);

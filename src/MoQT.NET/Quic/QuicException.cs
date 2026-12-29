@@ -8,4 +8,7 @@ internal sealed class QuicException(string message, ulong? errorCode = null, Exc
 {
     /// <summary>Whether this side ended the connection itself.</summary>
     public bool IsLocal { get; init; }
+
+    /// <summary>Whether a stream has ended because the other side closed the connection or it was lost.</summary>
+    public bool IsConnectionLost { get; init; }
 }
