@@ -265,6 +265,9 @@ internal static unsafe class MsQuic
         [FieldOffset(8)]
         public ulong PeerErrorCode;
 
+        [FieldOffset(8)]
+        public byte IsConnectionOver;
+
         [FieldOffset(9)]
         public byte ShutdownFlags;
 

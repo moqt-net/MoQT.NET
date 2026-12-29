@@ -32,12 +32,13 @@ public sealed class MoqtSession : IAsyncDisposable
     private readonly TaskCompletionSource<MoqtException> _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<GoawayMessage> _goaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource<GoawayMessage> _ownGoaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _streamsTaken = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private MoqtException? _error;
     private ulong _nextRequestId;
     private ulong _nextPeerRequestId;
     private ulong _afterPeerRequests;
     private ulong _lastAlias;
-    private int _streamCount;
+    private int _streamCount = 1; // Accepting streams counts as one, so that this is 0 when all of them have been taken.
     private int _datagramCount;
     private int _offerCount;
 
@@ -282,7 +283,7 @@ public sealed class MoqtSession : IAsyncDisposable
 
     private async Task RunSubscriptionAsync(Subscription subscription, Action<ulong>? checkRequestId)
     {
-        await subscription.RunAsync(ReorderingLimit, checkRequestId).ConfigureAwait(false);
+        await subscription.RunAsync(ReorderingLimit, checkRequestId, _streamsTaken.Task).ConfigureAwait(false);
         _subscriptions.Remove(subscription);
         if (checkRequestId is not null)
         {
@@ -328,9 +329,18 @@ public sealed class MoqtSession : IAsyncDisposable
 
     private async Task AcceptStreamsAsync()
     {
-        while (true)
+        try
         {
-            _ = RunAsync(ReadStreamAsync(await _connection.AcceptStreamAsync(CancellationToken.None).ConfigureAwait(false)));
+            while (true)
+            {
+                ITransportStream stream = await _connection.AcceptStreamAsync(CancellationToken.None).ConfigureAwait(false);
+                Interlocked.Increment(ref _streamCount);
+                _ = RunAsync(ReadStreamAsync(stream));
+            }
+        }
+        finally
+        {
+            FinishStream();
         }
     }
 
@@ -338,7 +348,7 @@ public sealed class MoqtSession : IAsyncDisposable
     {
         try
         {
-            if (Interlocked.Increment(ref _streamCount) <= MaxWaiting)
+            if (_streamCount - 1 <= MaxWaiting)
             {
                 await ReadStreamAsync(stream, new TransportReader(stream)).ConfigureAwait(false);
                 return;
@@ -356,7 +366,15 @@ public sealed class MoqtSession : IAsyncDisposable
         }
         finally
         {
-            Interlocked.Decrement(ref _streamCount);
+            FinishStream();
+        }
+    }
+
+    private void FinishStream()
+    {
+        if (Interlocked.Decrement(ref _streamCount) == 0)
+        {
+            _streamsTaken.SetResult();
         }
     }
 
