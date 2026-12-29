@@ -41,7 +41,7 @@ public sealed class MoqtListenerTests : IAsyncDisposable
     [Fact]
     public async Task Both_sides_have_10_seconds_to_start_a_session()
     {
-        using var silentServer = new TestListener([MoqtDraft.Draft22], _certificate);
+        using var silentServer = new TestListener(new(), _certificate);
         Task<MoqtSession> connecting = ConnectAsync(silentServer.Port);
         await using QuicConnection silentClient = await ConnectSilentlyAsync();
 
@@ -95,6 +95,20 @@ public sealed class MoqtListenerTests : IAsyncDisposable
         File.WriteAllText(_trustedFile, other.ExportCertificatePem());
         await using MoqtSession after = await ConnectAsync();
         Assert.False(before.Closed.IsCompleted);
+    }
+
+    // MsQuic reads as many drafts as it's told, so the number mustn't change on the way.
+    [Fact]
+    public async Task Changing_the_list_of_drafts_doesnt_change_a_listener()
+    {
+        List<MoqtDraft> drafts = [MoqtDraft.Draft18, MoqtDraft.Draft22];
+        await using var listener = new MoqtListener(port: 0, _certificate, new() { Drafts = drafts });
+        drafts.Clear();
+        listener.UseCertificate(_certificate);
+
+        await using MoqtSession client = await ConnectAsync(listener.Port);
+
+        Assert.Equal(MoqtDraft.Draft22, client.Draft);
     }
 
     // Most certificates come from an authority like Let's Encrypt, whose root the client trusts, but not the intermediate one between them.
@@ -151,5 +165,5 @@ public sealed class MoqtListenerTests : IAsyncDisposable
         MoqtSession.ConnectAsync(new Uri($"moqt://localhost:{port}"), new() { TrustedCertificateFile = _trustedFile }, Cancel);
 
     private Task<QuicConnection> ConnectSilentlyAsync() =>
-        QuicConnection.ConnectAsync("localhost", (ushort)_listener.Port, [MoqtDraft.Draft22], _trustedFile, Cancel);
+        QuicConnection.ConnectAsync("localhost", (ushort)_listener.Port, new() { TrustedCertificateFile = _trustedFile }, Cancel);
 }

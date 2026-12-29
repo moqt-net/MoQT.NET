@@ -8,7 +8,7 @@ namespace MoQT.NET.Tests.Quic;
 
 public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
 {
-    private static readonly MoqtDraft[] s_drafts = [MoqtDraft.Draft22];
+    private static readonly MoqtOptions s_defaults = new();
 
     private readonly X509Certificate2 _certificate = TestCertificate.Create();
     private readonly string _trustedFile = Path.GetTempFileName();
@@ -19,8 +19,8 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         File.WriteAllText(_trustedFile, _certificate.ExportCertificatePem());
-        _listener = new(s_drafts, _certificate);
-        _client = await QuicConnection.ConnectAsync("localhost", _listener.Port, s_drafts, _trustedFile, Cancel);
+        _listener = new(s_defaults, _certificate);
+        _client = await QuicConnection.ConnectAsync("localhost", _listener.Port, new() { TrustedCertificateFile = _trustedFile }, Cancel);
         _server = await _listener.AcceptAsync(Cancel);
         (Client, Server) = (_client, _server);
     }
@@ -105,7 +105,7 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     public async Task Opening_a_stream_waits_for_room()
     {
         QuicStream first = await _client.OpenStreamAsync(bidirectional: false, Cancel);
-        for (int i = 1; i < QuicConfiguration.MaxPeerStreams; i++)
+        for (int i = 1; i < s_defaults.MaxInboundUnidirectionalStreams; i++)
         {
             await _client.OpenStreamAsync(bidirectional: false, Cancel);
         }
@@ -365,7 +365,7 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     [InlineData(false)]
     public async Task A_short_stream_only_makes_room_for_another_one_once_it_has_been_read(bool endsWithBytes)
     {
-        for (int i = 0; i < QuicConfiguration.MaxPeerStreams; i++)
+        for (int i = 0; i < s_defaults.MaxInboundUnidirectionalStreams; i++)
         {
             QuicStream sender = await _client.OpenStreamAsync(bidirectional: false, Cancel);
             await sender.WriteAsync(new byte[1], endStream: endsWithBytes);
