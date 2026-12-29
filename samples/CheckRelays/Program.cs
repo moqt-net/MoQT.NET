@@ -36,7 +36,7 @@ static async Task<bool> SendAsync(Uri relay, MoqtDraft[] offer)
         Report("track offered");
 
         await using MoqtSession subscriber = await MoqtSession.ConnectAsync(relay, options, timeout.Token);
-        Subscription subscription = await subscriber.SubscribeAsync(track, new(), timeout.Token);
+        Subscription subscription = await subscriber.RequestTrackAsync(track, new(), timeout.Token);
         Report("subscribed");
 
         string message = await RepeatUntilReceivedAsync(publication, subscription, timeout.Token).WaitAsync(timeout.Token);

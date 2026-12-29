@@ -38,6 +38,9 @@ internal sealed class Subscription(
     /// <summary>Completes when the publisher won't send anything new. Null if it didn't say why.</summary>
     public Task<PublishDoneMessage?> Done => _done.Task;
 
+    /// <summary>What ended the subscription, if there was no message for it.</summary>
+    public QuicException? Error { get; private set; }
+
     /// <summary>Completes if the publisher asks for the subscription to be moved.</summary>
     public Task<GoawayMessage> Goaway => request.Goaway;
 
@@ -49,6 +52,20 @@ internal sealed class Subscription(
 
     /// <summary>Waits for each part of the track that the other side sends, until there is no more.</summary>
     public IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync(CancellationToken cancellationToken) => _subgroups.Reader.ReadAllAsync(cancellationToken);
+
+    /// <summary>Waits for the next of these parts. Returns null if there are no more.</summary>
+    public async ValueTask<SubgroupReader?> ReadSubgroupAsync(CancellationToken cancellationToken)
+    {
+        while (await _subgroups.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (_subgroups.Reader.TryRead(out SubgroupReader? subgroup))
+            {
+                return subgroup;
+            }
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// Waits for each object that the other side sends in a datagram, until there is no more. If too many wait, the oldest are dropped.
@@ -134,7 +151,6 @@ internal sealed class Subscription(
     public async Task RunAsync(TimeSpan limit, Action<ulong>? checkRequestId, Task noMoreStreams)
     {
         PublishDoneMessage? done = null;
-        bool isConnectionLost = false;
         try
         {
             while (done is null && await request.ReadAsync().ConfigureAwait(false) is ({ } type, var body))
@@ -163,12 +179,12 @@ internal sealed class Subscription(
         }
         catch (QuicException e)
         {
-            isConnectionLost = e.IsConnectionLost; // Otherwise, one of the sides cancelled it or this one closed the connection.
+            Error = e; // One of the sides cancelled it, or the connection has ended.
         }
         finally
         {
             _done.TrySetResult(done);
-            if (done is null && !isConnectionLost) // What has arrived before that can still be read.
+            if (done is null && Error?.IsConnectionLost != true) // What has arrived before that can still be read.
             {
                 Drop();
             }

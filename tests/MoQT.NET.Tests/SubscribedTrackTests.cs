@@ -1,0 +1,260 @@
+using System.Buffers.Binary;
+
+namespace MoQT.NET.Tests;
+
+// Drafts 18 and 22. The subscriber is the client.
+public class SubscribedTrackTests
+{
+    private static readonly TrackName s_name = new(["live", "room-1"], "chat");
+
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    // Section "PUBLISH_DONE": TRACK_ENDED is "The track is no longer being published".
+    [Theory]
+    [InlineData(18)]
+    [InlineData(22)]
+    public async Task Every_object_arrives_and_then_the_track_ends(int draft)
+    {
+        var published = new PublishedTrack(s_name);
+        SubscribedTrack track = await SubscribeAsync(published, draft: draft);
+        Assert.Equal(s_name, track.Name);
+        Task<List<string>> reading = ReadAllAsync(track);
+
+        for (byte i = 1; i <= 3; i++)
+        {
+            await using GroupWriter group = published.StartGroup();
+            await group.WriteAsync(new[] { i }, Cancel);
+            await group.WriteAsync(default, Cancel);
+            await group.WriteAsync(new byte[] { i, i }, Cancel);
+        }
+
+        await published.DisposeAsync();
+
+        Assert.Equal(["0:01", "1:", "2:0101", "0:02", "1:", "2:0202", "0:03", "1:", "2:0303"], await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+    }
+
+    [Fact]
+    public async Task Reading_can_go_on_where_it_stopped()
+    {
+        var published = new PublishedTrack(s_name);
+        SubscribedTrack track = await SubscribeAsync(published);
+        GroupWriter group = published.StartGroup();
+        for (byte i = 0; i < 3; i++)
+        {
+            await group.WriteAsync(new[] { i }, Cancel);
+        }
+
+        await foreach (MoqtObject item in track.WithCancellation(Cancel))
+        {
+            Assert.Equal((0ul, 0), (item.Id, item.Payload.Span[0]));
+            await Assert.ThrowsAsync<InvalidOperationException>(async () => await track.FirstAsync(Cancel)); // One loop at a time.
+            break;
+        }
+
+        Assert.Equal(1ul, (await track.FirstAsync(Cancel)).Id);
+        Assert.Equal(2ul, (await track.FirstAsync(Cancel)).Id);
+    }
+
+    // Section "PUBLISH_DONE": "The Status Code indicates why the subscription ended, and whether it was an error."
+    [Fact]
+    public async Task Any_other_end_is_an_error_after_the_last_object()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        await SendGroupAsync(publication, 1);
+        await publication.EndAsync(PublishDoneStatus.TooFarBehind, "too slow");
+
+        (string[] objects, MoqtException error) = await ReadUntilErrorAsync(track);
+
+        Assert.Equal(["0:01"], objects);
+        Assert.Equal(0x5ul, error.ErrorCode);
+        Assert.Contains("too slow", error.Message);
+    }
+
+    // Section "Termination": the publisher can close the session without ending the track.
+    [Fact]
+    public async Task Without_a_reason_the_end_is_an_error_too()
+    {
+        (SubscribedTrack track, _, MoqtSession publisher) = await SubscribeAsync();
+        await publisher.DisposeAsync();
+
+        (string[] objects, _) = await ReadUntilErrorAsync(track);
+
+        Assert.Empty(objects);
+    }
+
+    // Section "Closing Subgroup Streams": a stream without all its objects is reset, here with DELIVERY_TIMEOUT.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Only_a_live_track_goes_on_after_a_group_that_is_cut_off(bool isLive)
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync(isLive ? Delivery.Live(TimeSpan.FromSeconds(30)) : null);
+        Task<(string[] Objects, MoqtException Error)> reading = ReadUntilErrorAsync(track);
+        SubgroupSender sender = publication.OpenSubgroup(1);
+        await sender.WriteAsync(0, new byte[] { 1 });
+        await Task.Delay(200, Cancel);
+        sender.GiveUp();
+        if (isLive)
+        {
+            await SendGroupAsync(publication, 2);
+            await Task.Delay(200, Cancel);
+            await publication.EndAsync(PublishDoneStatus.TooFarBehind, "");
+        }
+
+        (string[] objects, MoqtException error) = await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+
+        Assert.Equal(isLive ? ["0:01", "0:02"] : ["0:01"], objects);
+        Assert.Equal(isLive ? 0x5ul : 0x2ul, error.ErrorCode);
+    }
+
+    // Section "Request Cancellation and Rejection"
+    [Fact]
+    public async Task Disposing_of_it_ends_the_subscription_and_the_loop()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        await publication.OpenSubgroup(1).WriteAsync(0, new byte[] { 1 });
+        Task<List<string>> reading = ReadAllAsync(track);
+        await Task.Delay(200, Cancel);
+
+        await track.DisposeAsync();
+
+        Assert.Equal(["0:01"], await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+        await publication.Ended.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+        Assert.Empty(await ReadAllAsync(track));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Waiting_for_an_object_can_be_cancelled(bool isInGroup)
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        if (isInGroup)
+        {
+            await publication.OpenSubgroup(1).WriteAsync(0, new byte[] { 1 });
+            await track.FirstAsync(Cancel);
+        }
+
+        using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await track.FirstAsync(cancelled.Token));
+
+        await SendGroupAsync(publication, 2);
+        Assert.Equal(2ul, (await track.FirstAsync(Cancel)).Group);
+    }
+
+    // Section "Object Status": these say something about the group or the track, and aren't data.
+    [Fact]
+    public async Task Objects_with_another_status_are_left_out()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        SubgroupSender sender = publication.OpenSubgroup(1);
+        await sender.WriteAsync(0, new byte[] { 1 });
+        await sender.WriteAsync(1, default, ObjectStatus.EndOfGroup);
+        await sender.EndAsync();
+        await SendGroupAsync(publication, 2);
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+
+        Assert.Equal(["0:01", "0:02"], await ReadAllAsync(track));
+    }
+
+    [Fact]
+    public async Task Memory_is_used_again_for_each_object()
+    {
+        var published = new PublishedTrack(s_name);
+        SubscribedTrack track = await SubscribeAsync(published);
+        GroupWriter group = published.StartGroup();
+        byte[] payload = new byte[20]; // Few enough bytes for all of them to be on their way at once.
+        for (int i = 0; i < 1100; i++)
+        {
+            BinaryPrimitives.WriteInt32BigEndian(payload, i);
+            await group.WriteAsync(payload, Cancel);
+        }
+
+        await Task.Delay(500, Cancel); // Then the loop never has to wait, and all of it runs on this thread.
+        int count = 0;
+        long sum = 0;
+        long before = 0;
+        await foreach (MoqtObject item in track)
+        {
+            sum += BinaryPrimitives.ReadInt32BigEndian(item.Payload.Span);
+            before = ++count == 100 ? GC.GetAllocatedBytesForCurrentThread() : before;
+            if (count == 1100)
+            {
+                break;
+            }
+        }
+
+        Allocations.AssertNoneSince(before);
+        Assert.Equal(1100 * 1099 / 2, sum);
+    }
+
+    // The length is only what the other side claims, so it doesn't get that much memory.
+    [Fact]
+    public async Task An_object_can_be_large_but_not_huge()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        SubgroupSender sender = publication.OpenSubgroup(1);
+        byte[] payload = new byte[1_000_000];
+        payload[^1] = 7;
+        _ = sender.WriteAsync(0, payload).AsTask();
+        Assert.Equal((payload.Length, 7), ((await track.FirstAsync(Cancel)) is var item ? (item.Payload.Length, item.Payload.Span[^1]) : default));
+
+        ITransportStream stream = await publication.OpenStreamAsync(priority: 0, Cancel);
+        var writer = new MessageWriter();
+        new SubgroupHeader(TrackAlias: 1, 2, 0, null, false, false, true).Write(writer);
+        writer.WriteNumber(0);
+        writer.WriteNumber(1ul << 40);
+        await writer.SendAsync(stream);
+        await sender.EndAsync();
+        await Assert.ThrowsAsync<MoqtException>(async () => await track.FirstAsync(Cancel));
+    }
+
+    private static async Task<SubscribedTrack> SubscribeAsync(PublishedTrack published, Delivery? delivery = null, int draft = 22)
+    {
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft);
+        Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(published.Name, delivery, Cancel);
+        SubscribeRequest request = await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        await published.AddSubscriberAsync((largest, properties, _) => request.AcceptAsync(new() { LargestObject = largest }, properties), Cancel);
+        return await subscribing;
+    }
+
+    private static async Task<(SubscribedTrack Track, Publication Publication, MoqtSession Publisher)> SubscribeAsync(Delivery? delivery = null)
+    {
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft: 22);
+        Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(s_name, delivery, Cancel);
+        Publication publication = await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), []);
+        return (await subscribing, publication, publisher);
+    }
+
+    private static async Task<(MoqtSession Publisher, MoqtSession Subscriber)> ConnectAsync(int draft)
+    {
+        (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
+        MoqtSession accepted = await MoqtSession.StartAsync(server, isServer: true, new(), Cancel);
+        return (accepted, await connecting);
+    }
+
+    private static async Task SendGroupAsync(Publication publication, byte group)
+    {
+        SubgroupSender sender = publication.OpenSubgroup(group);
+        await sender.WriteAsync(0, new[] { group });
+        await sender.EndAsync();
+    }
+
+    private static async Task<List<string>> ReadAllAsync(SubscribedTrack track) =>
+        await track.Select(item => $"{item.Id}:{Convert.ToHexString(item.Payload.Span)}").ToListAsync(Cancel);
+
+    private static async Task<(string[] Objects, MoqtException Error)> ReadUntilErrorAsync(SubscribedTrack track)
+    {
+        var objects = new List<string>();
+        MoqtException error = await Assert.ThrowsAsync<MoqtException>(
+            async () =>
+            {
+                await foreach (MoqtObject item in track.WithCancellation(Cancel))
+                {
+                    objects.Add($"{item.Id}:{Convert.ToHexString(item.Payload.Span)}");
+                }
+            }).WaitAsync(TimeSpan.FromSeconds(8), Cancel);
+        return ([.. objects], error);
+    }
+}

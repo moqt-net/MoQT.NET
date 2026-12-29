@@ -196,7 +196,7 @@ public abstract class TransportTests
     {
         Task<MoqtSession> connecting = MoqtSession.StartAsync(Client, isServer: false, new(), Cancel);
         MoqtSession server = await MoqtSession.StartAsync(Server, isServer: true, new(), Cancel);
-        Task<Subscription> subscribing = (await connecting).SubscribeAsync(new(["live"], "chat"), new(), Cancel);
+        Task<Subscription> subscribing = (await connecting).RequestTrackAsync(new(["live"], "chat"), new(), Cancel);
         Publication publication = await (await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
 
         SubgroupSender sender = publication.OpenSubgroup(groupId: 0);

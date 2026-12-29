@@ -158,6 +158,55 @@ public sealed class ConnectTests : IAsyncDisposable
         }
     }
 
+    // Section "PUBLISH_DONE": without that message, nothing says that the track has ended.
+    [Fact]
+    public async Task A_lost_connection_doesnt_look_like_the_end_of_the_track()
+    {
+        (MoqtSession client, MoqtSession server, PublishedTrack published, SubscribedTrack track) = await SubscribeAsync();
+        await using MoqtSession subscriber = client;
+        for (int i = 0; i < 3; i++)
+        {
+            await using GroupWriter group = published.StartGroup();
+            await group.WriteAsync(new byte[100], Cancel);
+        }
+
+        await Task.Delay(500, Cancel);
+        await server.DisposeAsync();
+
+        int count = 0;
+        MoqtException error = await Assert.ThrowsAsync<MoqtException>(
+            async () =>
+            {
+                await foreach (MoqtObject item in track.WithCancellation(Cancel))
+                {
+                    count++;
+                }
+            });
+        Assert.Equal((3, 0ul), (count, error.ErrorCode));
+    }
+
+    // RFC 9000, section 4.6: the number of open streams is limited, so far fewer than these can wait at the subscriber.
+    [Fact]
+    public async Task Any_number_of_groups_can_wait_for_a_slow_subscriber()
+    {
+        (MoqtSession client, MoqtSession server, PublishedTrack published, SubscribedTrack track) = await SubscribeAsync();
+        await using MoqtSession subscriber = client;
+        await using MoqtSession publisher = server;
+        for (int i = 0; i < 1000; i++)
+        {
+            await using GroupWriter group = published.StartGroup();
+            await group.WriteAsync(new byte[20], Cancel);
+        }
+
+        await Task.Delay(1000, Cancel);
+        Task ending = published.DisposeAsync().AsTask();
+        List<ulong> groups = await track.Select(item => item.Group).ToListAsync(Cancel);
+
+        await ending;
+        Assert.Equal(1000, groups.Count);
+        Assert.Equal(groups.Order(), groups);
+    }
+
     [Fact]
     public async Task A_certificate_that_nobody_trusts_is_a_moqt_error() =>
         Assert.Null((await Assert.ThrowsAnyAsync<MoqtException>(() => MoqtSession.ConnectAsync(Uri(), cancellationToken: Cancel))).ErrorCode);
@@ -178,6 +227,18 @@ public sealed class ConnectTests : IAsyncDisposable
     }
 
     private Uri Uri(string rest = "") => new($"moqt://localhost:{_listener.Port}{rest}");
+
+    private async Task<(MoqtSession Client, MoqtSession Server, PublishedTrack Published, SubscribedTrack Track)> SubscribeAsync()
+    {
+        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri(), new() { TrustedCertificateFile = _trustedFile }, Cancel);
+        MoqtSession server = await AcceptAsync();
+        MoqtSession client = await connecting;
+        var published = new PublishedTrack(new(["a"], "b"));
+        Task<SubscribedTrack> subscribing = client.SubscribeAsync(published.Name, cancellationToken: Cancel);
+        SubscribeRequest request = await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        await published.AddSubscriberAsync((_, properties, _) => request.AcceptAsync(new(), properties), Cancel);
+        return (client, server, published, await subscribing);
+    }
 
     private async Task<MoqtSession> AcceptAsync() =>
         await MoqtSession.StartAsync(await _listener.AcceptAsync(Cancel), isServer: true, new(), Cancel);

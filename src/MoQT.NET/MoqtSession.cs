@@ -148,8 +148,20 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>Waits for each track that the other side offers, until the session ends.</summary>
     internal IAsyncEnumerable<PublishRequest> ReadOffersAsync(CancellationToken cancellationToken) => _offers.Reader.ReadAllAsync(cancellationToken);
 
+    /// <summary>Asks the other side for a track.</summary>
+    /// <param name="track">The track's name.</param>
+    /// <param name="delivery">What happens to the track's data when this side is slow. Without this, everything arrives.</param>
+    /// <param name="cancellationToken">Gives up on an answer.</param>
+    /// <exception cref="RequestException">The other side doesn't have the track, or doesn't allow it.</exception>
+    /// <exception cref="MoqtException">The session has ended.</exception>
+    public async Task<SubscribedTrack> SubscribeAsync(TrackName track, Delivery? delivery = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(track);
+        return new(await RequestTrackAsync(track, (delivery ?? Delivery.Complete).ToParameters(), cancellationToken).ConfigureAwait(false));
+    }
+
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
-    internal async Task<Subscription> SubscribeAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
+    internal async Task<Subscription> RequestTrackAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
     {
         using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _subscriptions.StartRequest(track, giveUp);

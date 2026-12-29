@@ -109,7 +109,7 @@ public class GroupQueueTests
     {
         Task<MoqtSession> connecting = MoqtSession.StartAsync(_subscriber, isServer: false, new(), Cancel);
         MoqtSession publisher = await MoqtSession.StartAsync(_publisher, isServer: true, new(), Cancel);
-        Task<Subscription> subscribing = (await connecting).SubscribeAsync(new(["a"], "b"), wishes ?? new(), Cancel);
+        Task<Subscription> subscribing = (await connecting).RequestTrackAsync(new(["a"], "b"), wishes ?? new(), Cancel);
         Publication publication = await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
         return (publication, await subscribing);
     }

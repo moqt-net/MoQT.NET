@@ -30,7 +30,7 @@ public class SubscriptionTests
 
         foreach (string id in new[] { first, second })
         {
-            Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+            Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
             ITransportStream request = await AcceptRequestAsync("030007" + id + Subscribe[8..]);
             await SendAsync(request, "040006" + id + "010809" + "0e05");
 
@@ -46,7 +46,7 @@ public class SubscriptionTests
     public async Task A_request_can_fail_while_the_session_goes_on(string answer, RequestError error, int? retrySeconds)
     {
         MoqtSession session = await StartAsync();
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
 
         ITransportStream request = await AcceptRequestAsync(Subscribe);
 
@@ -63,7 +63,7 @@ public class SubscriptionTests
     public async Task A_refusal_keeps_its_reason_when_the_other_side_stops_reading()
     {
         MoqtSession session = await StartAsync();
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
 
         await StopReadingAsync(request);
@@ -173,13 +173,13 @@ public class SubscriptionTests
         await _server.AcceptStreamAsync(Cancel);
         ITransportStream control = await OpenAsync(Setup);
         MoqtSession session = await starting;
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
         await SendAsync(request, SubscribeOk);
         Subscription subscription = await subscribing;
         await SendAsync(control, "100002" + "0000");
         await session.Goaway;
-        await Assert.ThrowsAsync<RequestException>(() => session.SubscribeAsync(new(["a"], "c"), new(), Cancel));
+        await Assert.ThrowsAsync<RequestException>(() => session.RequestTrackAsync(new(["a"], "c"), new(), Cancel));
 
         _ = subscription.UpdateAsync(new());
 
@@ -229,7 +229,7 @@ public class SubscriptionTests
     {
         (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
         MoqtSession session = await StartAsync();
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream asked = await AcceptRequestAsync(Subscribe);
         ITransportStream offered = await OfferAsync("01" + Track + "08" + "00");
         PublishRequest offer = await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);
@@ -262,7 +262,7 @@ public class SubscriptionTests
     {
         using var giveUp = new CancellationTokenSource();
         MoqtSession session = await StartAsync();
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), giveUp.Token);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), giveUp.Token);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
 
         await giveUp.CancelAsync();
@@ -281,7 +281,7 @@ public class SubscriptionTests
     public async Task A_track_with_a_mandatory_property_is_cancelled(string answer, bool isMandatory)
     {
         MoqtSession session = await StartAsync();
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
 
         await SendAsync(request, answer);
@@ -451,7 +451,7 @@ public class SubscriptionTests
     {
         const string Goaway = "100003" + "0162" + "05";
         MoqtSession session = await StartAsync();
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
 
         await SendAsync(request, isEarly ? Goaway + SubscribeOk : SubscribeOk + Goaway);
@@ -544,7 +544,7 @@ public class SubscriptionTests
     public async Task Only_a_client_can_be_sent_to_another_uri(bool isServer, string answer, bool isViolation)
     {
         MoqtSession session = await StartAsync(isServer);
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
 
         await SendAsync(await _server.AcceptStreamAsync(Cancel), answer);
 
@@ -563,7 +563,7 @@ public class SubscriptionTests
     public async Task Breaking_a_rule_closes_the_session(string before, string bytes)
     {
         MoqtSession session = await StartAsync();
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
 
         await SendAsync(await AcceptRequestAsync(Subscribe), before + bytes);
 
@@ -582,7 +582,7 @@ public class SubscriptionTests
     public async Task Objects_reach_their_subscription(bool isEarly)
     {
         MoqtSession session = await StartAsync();
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
         if (!isEarly)
         {
@@ -624,7 +624,7 @@ public class SubscriptionTests
             Assert.Equal(0, await old.ReadSubgroupsAsync(Cancel).CountAsync(Cancel));
         }
 
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         request = await _server.AcceptStreamAsync(Cancel);
         ITransportStream stream = await OpenAsync(Subgroup);
         await Task.Delay(50, Cancel);
@@ -677,7 +677,7 @@ public class SubscriptionTests
     {
         MoqtSession session = await StartAsync();
         session.ReorderingLimit = TimeSpan.FromMilliseconds(50);
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new() { SubgroupDeliveryTimeout = timeout, ObjectDeliveryTimeout = timeout }, Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { SubgroupDeliveryTimeout = timeout, ObjectDeliveryTimeout = timeout }, Cancel);
         ITransportStream request = await _server.AcceptStreamAsync(Cancel);
         await SendAsync(request, $"0400{2 + (properties.Length / 2):x2}0700{properties}" + "0b0003" + "020900", endStream: true);
         Subscription subscription = await subscribing;
@@ -750,7 +750,7 @@ public class SubscriptionTests
             await subscription.Done;
         }
 
-        Task<Subscription> subscribing = session.SubscribeAsync(new(["a"], name), new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(new(["a"], name), new(), Cancel);
         await SendAsync(await _server.AcceptStreamAsync(Cancel), SubscribeOk);
 
         Exception? error = await Record.ExceptionAsync(() => subscribing);
@@ -821,7 +821,7 @@ public class SubscriptionTests
     {
         MoqtSession session = await StartAsync();
         session.ReorderingLimit = TimeSpan.FromMilliseconds(limit);
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new() { ObjectDeliveryTimeout = (ulong?)timeout }, Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { ObjectDeliveryTimeout = (ulong?)timeout }, Cancel);
         await SendAsync(await _server.AcceptStreamAsync(Cancel), SubscribeOk);
         Subscription subscription = await subscribing;
 
@@ -884,7 +884,7 @@ public class SubscriptionTests
     {
         MoqtSession session = await StartAsync();
         session.ReorderingLimit = limit ?? session.ReorderingLimit;
-        Task<Subscription> subscribing = session.SubscribeAsync(s_track, new(), Cancel);
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
         await SendAsync(request, SubscribeOk);
         return (session, await subscribing, request);
