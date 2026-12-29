@@ -170,13 +170,13 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         await (_stream?.WritingEnded ?? Task.CompletedTask).ConfigureAwait(false);
     }
 
-    private void Reset() =>
-        _stream?.Reset((ulong)(publication.Over.IsCancellationRequested ? StreamError.Cancelled : StreamError.DeliveryTimeout));
+    private void Reset() => _stream?.Reset((ulong)(
+        _giveUp.IsCancellationRequested && !publication.Over.IsCancellationRequested ? StreamError.DeliveryTimeout : StreamError.Cancelled));
 
     /// <summary>Section "Closing Subgroup Streams": a stream that leaves out an object after its first one has to be reset.</summary>
     private void Cut()
     {
-        _stream?.Reset((ulong)StreamError.Cancelled);
+        Reset();
         _cutOff.Unregister();
         (_stream, _writer) = (null, null);
     }
