@@ -16,4 +16,7 @@ internal enum HttpError : ulong
 
     /// <summary>RFC 9204, section 6, "Error Handling": the headers can't be read.</summary>
     QpackDecompressionFailed = 0x200,
+
+    /// <summary>The WebTransport drafts, section "Buffering Incoming Streams and Datagrams": the stream belongs to a session that isn't there.</summary>
+    WebTransportStreamRejected = 0x3994bd84,
 }
