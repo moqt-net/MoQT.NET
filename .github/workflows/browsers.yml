@@ -1,0 +1,45 @@
+name: Browsers
+
+# Not required for a merge, because browsers change without us.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.browser }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: Chrome
+            os: ubuntu-latest
+            command: google-chrome --headless --no-first-run --user-data-dir=/tmp/chrome
+          - browser: Firefox
+            os: ubuntu-latest
+            command: firefox --headless --no-remote
+          - browser: Safari
+            os: macos-26
+            command: safari.sh
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes libmsquic
+      - if: runner.os == 'macOS'
+        run: brew install libmsquic && sudo safaridriver --enable
+      - run: dotnet build tests/MoQT.NET.Tests --configuration Release
+      - env:
+          BROWSER: ${{ matrix.command }}
+          DYLD_FALLBACK_LIBRARY_PATH: /opt/homebrew/lib
+        run: PATH="$PWD/tests/browsers:$PATH" dotnet tests/MoQT.NET.Tests/bin/Release/net10.0/MoQT.NET.Tests.dll -noColor -class MoQT.NET.Tests.Quic.BrowserTests
