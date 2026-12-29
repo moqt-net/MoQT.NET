@@ -700,6 +700,37 @@ public class PublicationTests
         Assert.False(wasHere);
     }
 
+    // Section "Delivery Timeouts": the reset says DELIVERY_TIMEOUT, which is 0x2, even if the next object finds out first.
+    [Fact]
+    public async Task A_group_that_was_given_up_says_so()
+    {
+        CancellationToken givenUp = default;
+        var connection = new FakeConnection(async token =>
+        {
+            givenUp = token;
+            return await _server.OpenStreamAsync(bidirectional: false, priority: 0, token);
+        });
+        var publication = new Publication(connection, new(new WaitingStream()), trackAlias: 1, new(), largest: null, properties: []);
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+        await sender.WriteAsync(0, default);
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+        using var hasEnded = new ManualResetEventSlim();
+        givenUp.Register(() => hasEnded.Wait(Cancel)); // This runs before the sender's own, which is older.
+
+        try
+        {
+            sender.GiveUp();
+            await sender.WriteAsync(1, default);
+            await sender.EndAsync();
+
+            Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAsync(stream, count: 1))).ErrorCode);
+        }
+        finally
+        {
+            hasEnded.Set();
+        }
+    }
+
     // Section "PUBLISH_DONE". TOO_FAR_BEHIND is 0x5.
     [Fact]
     public async Task Only_the_first_reason_for_the_end_counts()
