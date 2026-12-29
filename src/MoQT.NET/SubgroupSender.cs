@@ -3,7 +3,7 @@ using MoQT.NET.Quic;
 namespace MoQT.NET;
 
 /// <summary>Sends the objects of a subgroup that the subscriber wants, and leaves out the others.</summary>
-internal sealed class SubgroupSender(Publication publication, SubgroupHeader header)
+internal sealed class SubgroupSender(Publication publication, SubgroupHeader header, Action<int>? onPartSent = null)
 {
     private readonly TaskCompletionSource _hasEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _giveUp = CancellationTokenSource.CreateLinkedTokenSource(publication.Over);
@@ -69,7 +69,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
             {
                 _stream = await publication.OpenStreamAsync(header.Priority!.Value, _giveUp.Token).ConfigureAwait(false);
                 _cutOff = _giveUp.Token.UnsafeRegister(static sender => ((SubgroupSender)sender!).GiveUp(), this);
-                _writer = new(_stream, header);
+                _writer = new(_stream, header, onPartSent);
             }
 
             await _writer.WriteAsync(objectId, payload, status, properties).ConfigureAwait(false);

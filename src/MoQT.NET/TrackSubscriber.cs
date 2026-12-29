@@ -1,22 +1,63 @@
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+
 namespace MoQT.NET;
 
 /// <summary>
 /// Sends what an application publishes to one subscriber. Each group has a queue of its own, so that one doesn't hold up the next.
-/// The track's lock protects everything here but <see cref="SendAsync"/>.
+/// The track's lock protects everything here but the asynchronous methods.
 /// </summary>
-internal sealed class TrackSubscriber(PublishedTrack track)
+[SuppressMessage("Design", "CA1001", Justification = "A timer that isn't set has nothing to dispose of.")]
+internal sealed class TrackSubscriber
 {
     private const int MaxWaiting = 8 << 20; // 8 MiB is a few seconds of good video. Subscribers of one track share the memory.
     private const int ObjectCost = 100; // Roughly what an object takes besides its payload, and a group besides its objects.
     private const int GroupCost = 2 << 10;
+    private const int MinTaken = SubgroupWriter.MaxPartLength; // In 10 seconds, this is about 50 kbit/s.
 
     private readonly Dictionary<GroupWriter, (GroupQueue Queue, Task Sending)> _groups = [];
     private readonly TaskCompletionSource<Publication?> _publication = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly PublishedTrack _track;
+    private readonly CancellationTokenSource _asking;
+    private readonly Timer _timer;
     private TaskCompletionSource? _room;
     private long _waiting;
+    private long _taken;
+    private long _takenSince;
+    private bool _isTiming;
+    private bool _isEnding;
 
-    /// <summary>Completes when there is room for more, or null if there is some now.</summary>
-    public Task? Room => _waiting < MaxWaiting ? null : (_room ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+    /// <param name="track">What it subscribes to.</param>
+    /// <param name="asking">Gives up on its answer, if it hasn't given one yet.</param>
+    public TrackSubscriber(PublishedTrack track, CancellationTokenSource asking)
+    {
+        _track = track;
+        _asking = asking;
+        _timer = new(static self => _ = ((TrackSubscriber)self!).CheckAsync(), this, Timeout.Infinite, Timeout.Infinite);
+    }
+
+    /// <summary>
+    /// Someone waits until this has taken more: a writer, or whoever disposes of the track, who also waits for the answer to an offer.
+    /// A writer that gave up still counts until there is room again.
+    /// </summary>
+    private bool HoldsUp => _isEnding ? _waiting > 0 || !_publication.Task.IsCompleted : _room is not null;
+
+    /// <summary>Returns null if there is room for more. Otherwise, the result completes when there is, or when the subscriber is cut off.</summary>
+    public Task? WaitForRoom()
+    {
+        if (_waiting < MaxWaiting)
+        {
+            return null;
+        }
+
+        if (_room is null)
+        {
+            _room = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            StartTiming();
+        }
+
+        return _room.Task;
+    }
 
     /// <summary>Starts sending what waits by now. Without a publication, all of it is dropped.</summary>
     public void Start(Publication? publication) => _publication.SetResult(publication);
@@ -52,6 +93,8 @@ internal sealed class TrackSubscriber(PublishedTrack track)
         }
 
         _room?.TrySetResult();
+        _isEnding = true;
+        StartTiming();
         return Task.WhenAll(_groups.Values.Select(group => group.Sending));
     }
 
@@ -63,9 +106,63 @@ internal sealed class TrackSubscriber(PublishedTrack track)
         Free(GroupCost);
     }
 
+    /// <summary>The subscriber has taken this many more bytes.</summary>
+    public void OnTaken(int length)
+    {
+        _taken += length;
+        if (_taken >= MinTaken)
+        {
+            StartTiming();
+        }
+    }
+
+    /// <summary>Whether it has held someone up and taken too little for too long. If it isn't that long yet, this looks again later.</summary>
+    public bool IsStuck()
+    {
+        TimeSpan left = _track.TakingLimit - Stopwatch.GetElapsedTime(_takenSince);
+        _isTiming = HoldsUp && left > TimeSpan.Zero;
+        if (_isTiming)
+        {
+            _timer.Change(left, Timeout.InfiniteTimeSpan);
+        }
+
+        return HoldsUp && !_isTiming;
+    }
+
+    /// <summary>Ends the subscription, or withdraws the offer if there's no answer yet.</summary>
+    public async Task CutOffAsync()
+    {
+        try
+        {
+            await _asking.CancelAsync().ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // It has answered.
+        }
+
+        if (await _publication.Task.ConfigureAwait(false) is { } publication)
+        {
+            await publication.EndAsync(PublishDoneStatus.TooFarBehind, "Data has waited for too long.").ConfigureAwait(false);
+        }
+    }
+
+    private async Task CheckAsync() => await _track.CutOffIfStuckAsync(this).ConfigureAwait(false);
+
+    private void StartTiming()
+    {
+        (_taken, _takenSince) = (0, Stopwatch.GetTimestamp());
+        if (!_isTiming)
+        {
+            _isTiming = true;
+            _timer.Change(_track.TakingLimit, Timeout.InfiniteTimeSpan); // Once is enough, because it looks again when it goes off.
+        }
+    }
+
     private void Free(int cost)
     {
         _waiting -= cost;
+        OnTaken(cost);
         if (_waiting <= MaxWaiting / 2)
         {
             _room?.TrySetResult(); // Not at the first gap, so that a writer that's faster doesn't have to wait for each object.
@@ -89,8 +186,9 @@ internal sealed class TrackSubscriber(PublishedTrack track)
     {
         Publication? publication = await _publication.Task.ConfigureAwait(false);
         await queue.SendAsync(
-            first => publication?.OpenSubgroup(group.Id, priority: track.Priority, startsSubgroup: first.Id == 0, endsGroup: true),
-            item => track.OnSent(this, item)).ConfigureAwait(false);
-        track.OnSent(this, group);
+            first => publication?.OpenSubgroup(
+                group.Id, priority: _track.Priority, startsSubgroup: first.Id == 0, endsGroup: true, onPartSent: length => _track.OnPartSent(this, length)),
+            item => _track.OnSent(this, item)).ConfigureAwait(false);
+        _track.OnSent(this, group);
     }
 }

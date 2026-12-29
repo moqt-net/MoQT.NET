@@ -4,5 +4,6 @@ namespace MoQT.NET;
 internal enum PublishDoneStatus : ulong
 {
     TrackEnded = 0x2,
+    TooFarBehind = 0x5,
     UpdateFailed = 0x8,
 }

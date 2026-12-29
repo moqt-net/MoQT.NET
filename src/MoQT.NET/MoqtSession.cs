@@ -185,13 +185,13 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>Offers a track to the other side, which gets it from here on if it agrees. The same track can go to other sessions too.</summary>
     /// <param name="track">The track. It goes on when this session ends.</param>
     /// <param name="cancellationToken">Gives up on an answer.</param>
-    /// <exception cref="RequestException">The other side doesn't want the track.</exception>
+    /// <exception cref="RequestException">The other side doesn't want the track, or its answer has held up the track for 10 seconds.</exception>
     /// <exception cref="MoqtException">The session has ended.</exception>
     public async Task PublishAsync(PublishedTrack track, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(track);
         await track.AddSubscriberAsync(
-            (largest, properties) => PublishAsync(track.Name, new() { LargestObject = largest }, properties, cancellationToken)).ConfigureAwait(false);
+            (largest, properties, withdrawn) => PublishAsync(track.Name, new() { LargestObject = largest }, properties, withdrawn), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Offers a track to the other side. Fails with a <see cref="RequestException"/> if it says no.</summary>

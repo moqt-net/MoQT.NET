@@ -49,9 +49,10 @@ internal sealed class Publication(
     /// <param name="hasProperties">Whether its objects can have properties.</param>
     /// <param name="startsSubgroup">Whether it starts with the first object that this part has.</param>
     /// <param name="endsGroup">Whether it has the last object of the group.</param>
+    /// <param name="onPartSent">Hears of each part of a payload that has been sent, with its length.</param>
     public SubgroupSender OpenSubgroup(
-        ulong groupId, ulong subgroupId = 0, byte priority = DefaultPriority, bool hasProperties = false, bool startsSubgroup = true, bool endsGroup = false) =>
-        new(this, new(trackAlias, groupId, subgroupId, priority, hasProperties, endsGroup, startsSubgroup));
+        ulong groupId, ulong subgroupId = 0, byte priority = DefaultPriority, bool hasProperties = false, bool startsSubgroup = true, bool endsGroup = false, Action<int>? onPartSent = null) =>
+        new(this, new(trackAlias, groupId, subgroupId, priority, hasProperties, endsGroup, startsSubgroup), onPartSent);
 
     /// <summary>Sends an object in a datagram, which can get lost. Returns false if the subscriber doesn't want it or it's dropped here.</summary>
     /// <param name="datagram">The object. This fills in the alias of its track.</param>
@@ -70,12 +71,17 @@ internal sealed class Publication(
         }
     }
 
-    /// <summary>Tells the subscriber that there won't be anything new. Subgroups that haven't ended are cut off.</summary>
+    /// <summary>Tells the subscriber that there won't be anything new. Subgroups that haven't ended are cut off. Only the first call counts.</summary>
     public async Task EndAsync(PublishDoneStatus status, string reason)
     {
         PublishDoneMessage message;
         lock (_lock)
         {
+            if (_hasEnded)
+            {
+                return;
+            }
+
             _hasEnded = true;
             message = new(status, _streamCount, reason);
         }
