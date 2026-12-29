@@ -2,7 +2,7 @@
 
 Media over QUIC Transport (MoQT) for .NET, written from the IETF drafts.
 
-**Status: early development.** The library can't connect to anything yet, and nothing is on NuGet. Expect everything to change.
+**Status: early development.** Clients and servers can publish and subscribe over QUIC, but nothing is on NuGet yet. Expect everything to change.
 
 ## Which drafts
 
@@ -24,6 +24,21 @@ dotnet run --project samples/CheckRelays relay.example.com:443
 ```
 
 Without an address, it tries two public test relays.
+
+## See it work
+
+[samples/Chat](samples/Chat) is an ASP.NET Core application with a chat that others can follow over MoQT. Each of these needs a terminal of its own:
+
+```sh
+dotnet dev-certs https # Once, for the certificate.
+dotnet run --project samples/Chat
+
+curl --no-buffer http://localhost:5000/messages
+
+curl --data "" "http://localhost:5000/messages?text=Hello"
+```
+
+With `--relay moqt://relay.example.com` after the first one, the messages go through a relay.
 
 ## Taking part
 

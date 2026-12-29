@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/samples/">
+    <Project Path="samples/Chat/Chat.csproj" />
     <Project Path="samples/CheckRelays/CheckRelays.csproj" />
   </Folder>
   <Folder Name="/src/">
