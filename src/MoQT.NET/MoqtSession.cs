@@ -15,6 +15,9 @@ public sealed class MoqtSession : IAsyncDisposable
     /// </summary>
     internal const int MaxWaiting = 1000;
 
+    /// <summary>How long both sides have to start a session, from the first packet on. The drafts leave it to us.</summary>
+    internal static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(10);
+
     private const int DefaultPort = 443; // Section "MOQT URI Scheme"
     private const ulong PaddingType = 0x132B3E28;
     private const int MaxEarlyRequests = 1000;
@@ -73,7 +76,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>Connects to a relay or another server.</summary>
     /// <param name="server">Its address, like moqt://relay.example.com/app. The port is 443 if there is none.</param>
     /// <param name="options">How to connect, if the defaults don't fit.</param>
-    /// <param name="cancellationToken">Gives up on connecting. Without it, a server that never starts the session keeps this waiting.</param>
+    /// <param name="cancellationToken">Gives up on connecting. That also happens by itself after 10 seconds.</param>
     /// <exception cref="MoqtException">There is no answer, or no draft that both sides know, or MsQuic isn't installed.</exception>
     public static async Task<MoqtSession> ConnectAsync(Uri server, MoqtOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -85,9 +88,18 @@ public sealed class MoqtSession : IAsyncDisposable
         }
 
         ArgumentOutOfRangeException.ThrowIfZero(options.Drafts.Count, nameof(options));
-        QuicConnection connection = await QuicConnection.ConnectAsync(
-            server.IdnHost, (ushort)(server.Port < 0 ? DefaultPort : server.Port), [.. options.Drafts], options.TrustedCertificateFile, cancellationToken).ConfigureAwait(false);
-        return await StartAsync(connection, isServer: false, SetupMessage.For(server), cancellationToken).ConfigureAwait(false);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(StartLimit);
+        try
+        {
+            QuicConnection connection = await QuicConnection.ConnectAsync(
+                server.IdnHost, (ushort)(server.Port < 0 ? DefaultPort : server.Port), [.. options.Drafts], options.TrustedCertificateFile, limit.Token).ConfigureAwait(false);
+            return await StartAsync(connection, isServer: false, SetupMessage.For(server), limit.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new MoqtException("The server didn't start the session in time.");
+        }
     }
 
     /// <summary>Exchanges setup messages. If that fails, the connection is closed.</summary>

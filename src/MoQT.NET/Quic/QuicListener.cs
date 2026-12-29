@@ -2,25 +2,29 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography.X509Certificates;
-using System.Threading.Channels;
 
 namespace MoQT.NET.Quic;
 
 /// <summary>Listens for QUIC connections.</summary>
-internal sealed class QuicListener : IAsyncDisposable
+internal sealed class QuicListener : IDisposable
 {
-    private const int MaxWaiting = 128;
-
-    private readonly Channel<QuicConnection> _connected = Channel.CreateBounded<QuicConnection>(MaxWaiting);
+    private readonly Lock _configurationLock = new();
     private readonly GCHandle _self;
-    private readonly QuicConfiguration _configuration;
-    private readonly nint _handle;
+    private readonly MoqtDraft[] _drafts;
+    private readonly Func<bool> _hasRoom;
+    private readonly Action<QuicConnection> _onConnection;
+    private QuicConfiguration _configuration;
+    private nint _handle;
+    private bool _isDisposed;
 
     /// <param name="address">Where to listen. Port 0 picks a free one, and the IPv6 "any" address takes IPv4 too.</param>
     /// <param name="drafts">The drafts to accept.</param>
     /// <param name="certificate">The server's certificate, with its private key.</param>
-    public unsafe QuicListener(IPEndPoint address, MoqtDraft[] drafts, X509Certificate2 certificate)
+    /// <param name="hasRoom">Whether another client can connect. If not, it's refused.</param>
+    /// <param name="onConnection">Gets each connection as soon as it starts, and has to close it if it never gets connected.</param>
+    public unsafe QuicListener(IPEndPoint address, MoqtDraft[] drafts, X509Certificate2 certificate, Func<bool> hasRoom, Action<QuicConnection> onConnection)
     {
+        (_drafts, _hasRoom, _onConnection) = (drafts, hasRoom, onConnection);
         _configuration = QuicConfiguration.ForServer(drafts, certificate);
         _self = GCHandle.Alloc(this);
         try
@@ -28,65 +32,80 @@ internal sealed class QuicListener : IAsyncDisposable
             nint handle;
             MsQuic.ThrowIfFailed(MsQuic.Api->ListenerOpen(MsQuic.Registration, &OnEvent, GCHandle.ToIntPtr(_self), &handle), "Opening a QUIC listener");
             _handle = handle;
-            Port = Start(address, drafts);
+            Port = Start(address);
         }
         catch
         {
-            Close();
+            Dispose();
             throw;
         }
     }
 
     public ushort Port { get; }
 
-    /// <summary>Waits for a client that has finished connecting.</summary>
-    public ValueTask<QuicConnection> AcceptAsync(CancellationToken cancellationToken) =>
-        _connected.Reader.ReadAsync(cancellationToken);
-
-    /// <summary>Stops listening, and closes the connections that nobody accepted.</summary>
-    public async ValueTask DisposeAsync()
+    /// <summary>Uses another certificate for the clients that connect from now on.</summary>
+    public void Use(X509Certificate2 certificate)
     {
-        if (!_connected.Writer.TryComplete())
+        var other = QuicConfiguration.ForServer(_drafts, certificate);
+        lock (_configurationLock)
         {
-            return; // Disposed before.
+            if (!_isDisposed)
+            {
+                (_configuration, other) = (other, _configuration);
+            }
         }
 
-        Close();
-
-        // MsQuic waits a while for a client that no longer answers, so start every close before waiting for any.
-        var closing = new List<Task>();
-        while (_connected.Reader.TryRead(out QuicConnection? connection))
-        {
-            closing.Add(connection.CloseAsync(errorCode: 0));
-        }
-
-        await Task.WhenAll(closing).ConfigureAwait(false);
+        other.Dispose(); // MsQuic keeps it for as long as a connection needs it.
+        ObjectDisposedException.ThrowIf(_isDisposed, this);
     }
 
-    [UnmanagedCallersOnly]
-    private static unsafe int OnEvent(nint listener, nint context, MsQuic.ListenerEvent* e)
+    /// <summary>Stops listening. Connections stay open.</summary>
+    public unsafe void Dispose()
     {
-        if (e->Type == MsQuic.ListenerEvent.NewConnection)
+        lock (_configurationLock)
         {
-            var self = (QuicListener)GCHandle.FromIntPtr(context).Target!;
-            QuicConnection.Accept(e->Connection, self._configuration, onConnected: self._connected.Writer.TryWrite);
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _isDisposed = true; // From here on, the configuration stays the same.
         }
 
-        return 0;
-    }
-
-    private unsafe void Close()
-    {
-        if (_handle != 0)
+        if (_handle != 0) // MsQuic may have failed to open it.
         {
-            MsQuic.Api->ListenerClose(_handle); // Waits until no event is still running.
+            MsQuic.Api->ListenerClose(_handle); // Waits until no event is still running, so it can't be in the lock, which those take too.
         }
 
         _self.Free();
         _configuration.Dispose();
     }
 
-    private unsafe ushort Start(IPEndPoint address, MoqtDraft[] drafts)
+    [UnmanagedCallersOnly]
+    private static unsafe int OnEvent(nint listener, nint context, MsQuic.ListenerEvent* e)
+    {
+        if (e->Type != MsQuic.ListenerEvent.NewConnection)
+        {
+            return 0;
+        }
+
+        var self = (QuicListener)GCHandle.FromIntPtr(context).Target!;
+        if (!self._hasRoom())
+        {
+            return MsQuic.Refused;
+        }
+
+        QuicConnection connection;
+        lock (self._configurationLock)
+        {
+            connection = QuicConnection.Accept(e->Connection, self._configuration);
+        }
+
+        self._onConnection(connection);
+        return 0;
+    }
+
+    private unsafe ushort Start(IPEndPoint address)
     {
         // MsQuic always reads a whole QUIC_ADDR, which is longer than an IPv4 socket address.
         byte* local = stackalloc byte[MsQuic.AddressSize];
@@ -97,9 +116,9 @@ internal sealed class QuicListener : IAsyncDisposable
             local[0] = local[1] = 0;
         }
 
-        fixed (MsQuic.Buffer* alpns = QuicConfiguration.ToAlpns(drafts))
+        fixed (MsQuic.Buffer* alpns = QuicConfiguration.ToAlpns(_drafts))
         {
-            MsQuic.ThrowIfFailed(MsQuic.Api->ListenerStart(_handle, alpns, (uint)drafts.Length, local), "Listening for QUIC");
+            MsQuic.ThrowIfFailed(MsQuic.Api->ListenerStart(_handle, alpns, (uint)_drafts.Length, local), $"Listening on UDP port {address.Port}, which another program may use,");
         }
 
         // Read the port back, since MsQuic may have picked it. In a socket address it always follows the family.

@@ -15,7 +15,6 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     private readonly Channel<QuicStream> _streams = Channel.CreateUnbounded<QuicStream>(); // MsQuic limits how many there can be.
     private readonly Channel<ReadOnlyMemory<byte>> _datagrams;
     private readonly DatagramBacklog _backlog = new();
-    private readonly Func<QuicConnection, bool>? _onConnected;
     private readonly Lock _handleLock = new();
     private readonly GCHandle _self;
     private TrustedCertificates? _trusted; // Until the server's certificate has passed the check.
@@ -23,9 +22,8 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     private nint _handle;
     private QuicException? _closeReason;
 
-    private unsafe QuicConnection(nint accepted, Func<QuicConnection, bool>? onConnected)
+    private unsafe QuicConnection(nint accepted)
     {
-        _onConnected = onConnected;
         _datagrams = Channel.CreateBounded<ReadOnlyMemory<byte>>(
             new BoundedChannelOptions(MaxWaitingDatagrams) { FullMode = BoundedChannelFullMode.DropOldest }, itemDropped: Pool.Return);
         _self = GCHandle.Alloc(this);
@@ -49,8 +47,11 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
         _handle = handle;
     }
 
+    /// <summary>Completes when both sides can send, or fails if they never can.</summary>
+    public Task Connected => _connected.Task;
+
     /// <summary>The draft both sides agreed on.</summary>
-    public MoqtDraft Draft { get; private set; } = null!; // Set before anyone gets the connection.
+    public MoqtDraft Draft { get; private set; } = null!; // Set before it's connected.
 
     /// <summary>How many bytes a datagram can hold now. It changes with the network path.</summary>
     public int MaxDatagramSize { get; private set; }
@@ -74,7 +75,7 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     {
         TrustedCertificates? trusted = trustedCertificateFile is null ? null : new(trustedCertificateFile);
         using var configuration = QuicConfiguration.ForClient(drafts, checksCertificate: trusted is null);
-        var connection = new QuicConnection(accepted: 0, onConnected: null) { _trusted = trusted, _host = host };
+        var connection = new QuicConnection(accepted: 0) { _trusted = trusted, _host = host };
         try
         {
             connection.Start(host, port, configuration);
@@ -88,14 +89,16 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
         }
     }
 
-    /// <summary>Takes over a connection from a listener. If <paramref name="onConnected"/> returns false, it's closed.</summary>
-    public static unsafe void Accept(nint handle, QuicConfiguration configuration, Func<QuicConnection, bool> onConnected)
+    /// <summary>Takes over a connection from a listener.</summary>
+    public static unsafe QuicConnection Accept(nint handle, QuicConfiguration configuration)
     {
-        var connection = new QuicConnection(handle, onConnected);
+        var connection = new QuicConnection(handle);
         if (MsQuic.Failed(MsQuic.Api->ConnectionSetConfiguration(handle, configuration.Handle)))
         {
             connection.Shutdown(errorCode: 0);
         }
+
+        return connection;
     }
 
     /// <summary>Opens a stream, waiting for as long as the other side has too many open already.</summary>
@@ -270,10 +273,6 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
         }
 
         _connected.TrySetResult();
-        if (_onConnected?.Invoke(this) == false)
-        {
-            Shutdown(errorCode: 0);
-        }
     }
 
     private unsafe bool TakesDatagrams()

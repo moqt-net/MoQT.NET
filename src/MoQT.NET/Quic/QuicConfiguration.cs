@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace MoQT.NET.Quic;
@@ -62,7 +63,7 @@ internal sealed unsafe class QuicConfiguration : IDisposable
             return ForServerOnWindows(drafts, certificate);
         }
 
-        byte[] exported = certificate.Export(X509ContentType.Pkcs12);
+        byte[] exported = Export(certificate);
         fixed (byte* data = exported)
         {
             MsQuic.Pkcs12 pkcs12 = new() { Data = data, Length = (uint)exported.Length };
@@ -91,6 +92,18 @@ internal sealed unsafe class QuicConfiguration : IDisposable
         finally
         {
             GC.KeepAlive(certificate);
+        }
+    }
+
+    private static byte[] Export(X509Certificate2 certificate)
+    {
+        try
+        {
+            return certificate.Export(X509ContentType.Pkcs12);
+        }
+        catch (CryptographicException e)
+        {
+            throw new QuicException("The certificate's private key can't be exported, and MsQuic needs it.", inner: e);
         }
     }
 
