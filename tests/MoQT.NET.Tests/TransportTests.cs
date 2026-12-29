@@ -205,7 +205,7 @@ public abstract class TransportTests
         Assert.True(publication.TrySend(new(0, GroupId: 1, ObjectId: 0, Priority: null, "you"u8.ToArray())));
         await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
 
-        ObjectDatagram datagram = await (await subscribing).ReadDatagramsAsync(Cancel).FirstAsync(Cancel);
+        ObjectDatagram datagram = await (await subscribing).ReadDatagrams().ReadAllAsync(Cancel).FirstAsync(Cancel);
         Assert.Equal("you"u8.ToArray(), datagram.Payload);
         SubgroupReader reader = Assert.Single(await (await subscribing).ReadSubgroupsAsync(Cancel).ToArrayAsync(Cancel));
         Assert.True(await reader.ReadAsync());

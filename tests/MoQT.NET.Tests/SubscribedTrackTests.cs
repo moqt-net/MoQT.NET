@@ -129,17 +129,57 @@ public class SubscribedTrackTests
     public async Task Waiting_for_an_object_can_be_cancelled(bool isInGroup)
     {
         (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        SubgroupSender sender = publication.OpenSubgroup(1);
         if (isInGroup)
         {
-            await publication.OpenSubgroup(1).WriteAsync(0, new byte[] { 1 });
+            await sender.WriteAsync(0, new byte[] { 1 });
             await track.FirstAsync(Cancel);
         }
 
         using var cancelled = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await track.FirstAsync(cancelled.Token));
 
+        if (isInGroup)
+        {
+            await sender.WriteAsync(1, new byte[] { 2 }); // The next loop goes on with the same group.
+            Assert.Equal(new(1, 1), await FirstLocationAsync());
+            await sender.EndAsync();
+        }
+
         await SendGroupAsync(publication, 2);
-        Assert.Equal(2ul, (await track.FirstAsync(Cancel)).Group);
+        Assert.Equal(new(2, 0), await FirstLocationAsync());
+
+        async Task<Location> FirstLocationAsync() => await track.Select(item => new Location(item.Group, item.Id)).FirstAsync(Cancel);
+    }
+
+    // Section "Object Datagram"
+    [Fact]
+    public async Task Objects_in_datagrams_dont_wait_for_the_group_that_is_being_read()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        await using IAsyncEnumerator<MoqtObject> objects = track.GetAsyncEnumerator(Cancel);
+        SubgroupSender sender = publication.OpenSubgroup(1);
+        await sender.WriteAsync(0, new byte[] { 1 });
+        Assert.Equal((1, 0, 1), await NextAsync());
+
+        Assert.True(publication.TrySend(new(0, GroupId: 2, ObjectId: 5, null, new byte[] { 2 })));
+        Assert.Equal((2, 5, 2), await NextAsync());
+        Assert.True(publication.TrySend(new(0, GroupId: 2, ObjectId: 6, null, default, ObjectStatus.EndOfGroup))); // It isn't data.
+        await sender.WriteAsync(1, new byte[] { 3 });
+        Assert.Equal((1, 1, 3), await NextAsync());
+
+        Assert.True(publication.TrySend(new(0, GroupId: 3, ObjectId: 0, null, new byte[] { 4 })));
+        await sender.EndAsync();
+        await Task.Delay(200, Cancel);
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+        Assert.Equal((3, 0, 4), await NextAsync());
+        Assert.False(await objects.MoveNextAsync());
+
+        async Task<(int, int, int)> NextAsync()
+        {
+            Assert.True(await objects.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+            return ((int)objects.Current.Group, (int)objects.Current.Id, objects.Current.Payload.Span[0]);
+        }
     }
 
     // Section "Object Status": these say something about the group or the track, and aren't data.
@@ -155,6 +195,25 @@ public class SubscribedTrackTests
         await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
 
         Assert.Equal(["0:01", "0:02"], await ReadAllAsync(track));
+    }
+
+    [Fact]
+    public async Task Datagrams_and_groups_take_turns_when_both_wait()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        for (byte i = 0; i < 4; i++)
+        {
+            Assert.True(publication.TrySend(new(0, GroupId: 7, ObjectId: i, null, new[] { i })));
+        }
+
+        await SendGroupAsync(publication, 1);
+        await SendGroupAsync(publication, 2);
+        await Task.Delay(200, Cancel);
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+        await Task.Delay(200, Cancel);
+
+        int[] groups = await track.Select(item => (int)item.Group).ToArrayAsync(Cancel);
+        Assert.Equal([7, 1, 7, 2, 7, 7], groups);
     }
 
     [Fact]

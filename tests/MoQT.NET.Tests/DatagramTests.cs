@@ -34,7 +34,7 @@ public class DatagramTests
         await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
         Assert.False(publication.TrySend(new(0, GroupId: 8, ObjectId: 0, Priority: null, new byte[] { 1 })));
 
-        await using IAsyncEnumerator<ObjectDatagram> objects = subscription.ReadDatagramsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        await using IAsyncEnumerator<ObjectDatagram> objects = subscription.ReadDatagrams().ReadAllAsync(Cancel).GetAsyncEnumerator(Cancel);
         Assert.True(await objects.MoveNextAsync());
         Assert.Equal((1ul, 5ul, 1ul, (byte?)3), (objects.Current.TrackAlias, objects.Current.GroupId, objects.Current.ObjectId, objects.Current.Priority));
         Assert.Equal([2], objects.Current.Payload.ToArray());
@@ -68,7 +68,7 @@ public class DatagramTests
 
         (_, Subscription subscription) = await AcceptAsync(request);
 
-        ObjectDatagram datagram = await subscription.ReadDatagramsAsync(Cancel).FirstAsync(Cancel);
+        ObjectDatagram datagram = await subscription.ReadDatagrams().ReadAllAsync(Cancel).FirstAsync(Cancel);
         Assert.Equal((5ul, 0ul), (datagram.GroupId, datagram.ObjectId));
         Assert.Equal([0xaa], datagram.Payload.ToArray());
     }
@@ -86,7 +86,7 @@ public class DatagramTests
         await Task.Delay(200, Cancel);
         (_, Subscription subscription) = await AcceptAsync(request);
 
-        ObjectDatagram[] objects = await subscription.ReadDatagramsAsync(Cancel).Take(16).ToArrayAsync(Cancel);
+        ObjectDatagram[] objects = await subscription.ReadDatagrams().ReadAllAsync(Cancel).Take(16).ToArrayAsync(Cancel);
         Assert.All(objects, datagram => Assert.InRange(datagram.ObjectId, 0ul, 999ul));
     }
 
@@ -101,7 +101,7 @@ public class DatagramTests
         Send(bytes);
         Send(Header + "00" + "aa");
 
-        Assert.Equal([0xaa], (await subscription.ReadDatagramsAsync(Cancel).FirstAsync(Cancel)).Payload.ToArray());
+        Assert.Equal([0xaa], (await subscription.ReadDatagrams().ReadAllAsync(Cancel).FirstAsync(Cancel)).Payload.ToArray());
         Assert.False(_session.Closed.IsCompleted);
     }
 
@@ -111,7 +111,7 @@ public class DatagramTests
     {
         (_, Subscription subscription) = await AcceptAsync();
         await SendManyAsync(first: 0);
-        await using IAsyncEnumerator<ObjectDatagram> objects = subscription.ReadDatagramsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        await using IAsyncEnumerator<ObjectDatagram> objects = subscription.ReadDatagrams().ReadAllAsync(Cancel).GetAsyncEnumerator(Cancel);
         Assert.True(await objects.MoveNextAsync());
         Assert.Equal(300ul - 16, objects.Current.ObjectId);
 
@@ -151,7 +151,7 @@ public class DatagramTests
 
         Send("09" + "01" + "05" + "00" + "04" + "c0400000" + "aa");
 
-        Assert.Equal(0, await subscription.ReadDatagramsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        Assert.Equal(0, await subscription.ReadDatagrams().ReadAllAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
         await Assert.ThrowsAsync<TaskCanceledException>(() => Task.Delay(TimeSpan.FromSeconds(4), publication.Over));
         Assert.False(_session.Closed.IsCompleted);
     }
@@ -167,7 +167,7 @@ public class DatagramTests
 
         Send(Header + "00" + "aa");
 
-        Assert.Equal(1, await subscription.ReadDatagramsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
+        Assert.Equal(1, await subscription.ReadDatagrams().ReadAllAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel));
     }
 
     [Fact]
@@ -175,7 +175,7 @@ public class DatagramTests
     {
         var pool = new DatagramPool();
         var subscription = new Subscription(null!, s_track, new(TrackAlias: 1, new(), []), MoqtDraft.Draft22, () => 0, new(), pool);
-        await using IAsyncEnumerator<ObjectDatagram> objects = subscription.ReadDatagramsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        await using IAsyncEnumerator<ObjectDatagram> objects = subscription.ReadDatagrams().ReadAllAsync(Cancel).GetAsyncEnumerator(Cancel);
         byte[] sent = Convert.FromHexString(Header + "00" + "aa");
         long before = 0;
 
@@ -186,6 +186,7 @@ public class DatagramTests
             ValueTask<bool> moving = objects.MoveNextAsync();
             Assert.True(moving.IsCompleted); // Waiting would cost 96 bytes in .NET's channels, because of the token.
             await moving;
+            subscription.Return(objects.Current);
         }
 
         Allocations.AssertNoneSince(before);
