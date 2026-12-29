@@ -596,8 +596,9 @@ public sealed class MoqtSession : IAsyncDisposable
             throw new RequestException(new(RequestError.UnsupportedExtension, "The track has an unknown mandatory property."));
         }
 
-        if (_offerCount >= _options.MaxPendingRequests)
+        if (Interlocked.Increment(ref _offerCount) > _options.MaxPendingRequests) // Counted first, because several can come at once.
         {
+            Interlocked.Decrement(ref _offerCount);
             throw TooMany();
         }
 
@@ -609,11 +610,11 @@ public sealed class MoqtSession : IAsyncDisposable
         }
         catch (MoqtException e) when (e is not SessionException)
         {
+            Interlocked.Decrement(ref _offerCount);
             RequestError error = _connection.Draft.HasOneSubscriptionPerTrack ? RequestError.DuplicateSubscription : RequestError.InternalError;
             throw new RequestException(new(error, e.Message));
         }
 
-        Interlocked.Increment(ref _offerCount);
         _offers.Writer.TryWrite(new(message, _connection.Draft, AnswerAsync));
 
         async Task<Subscription> AnswerAsync(Action<MessageWriter> write, bool isAccepted)
