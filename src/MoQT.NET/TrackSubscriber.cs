@@ -10,10 +10,8 @@ namespace MoQT.NET;
 [SuppressMessage("Design", "CA1001", Justification = "A timer that isn't set has nothing to dispose of.")]
 internal sealed class TrackSubscriber
 {
-    private const int MaxWaiting = 8 << 20; // 8 MiB is a few seconds of good video. Subscribers of one track share the memory.
     private const int ObjectCost = 100; // Roughly what an object takes besides its payload, and a group besides its objects.
     private const int GroupCost = 2 << 10;
-    private const int MinTaken = SubgroupWriter.MaxPartLength; // In 10 seconds, this is about 50 kbit/s.
 
     private readonly Dictionary<GroupWriter, (GroupQueue Queue, Task Sending)> _groups = [];
     private readonly TaskCompletionSource<Publication?> _publication = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -23,6 +21,7 @@ internal sealed class TrackSubscriber
     private GroupQueue? _lastGroup;
     private TaskCompletionSource? _room;
     private long _waiting;
+    private int _largest; // One object can go over the limit, because its group would never arrive if it was given up for the next one.
     private long _taken;
     private long _takenSince;
     private bool _isTiming;
@@ -46,7 +45,7 @@ internal sealed class TrackSubscriber
     /// <summary>Returns null if there is room for more. Otherwise, the result completes when there is, or when the subscriber is cut off.</summary>
     public Task? WaitForRoom()
     {
-        if (_waiting < MaxWaiting)
+        if (_waiting < _track.MaxSubscriberBuffer)
         {
             return null;
         }
@@ -71,12 +70,14 @@ internal sealed class TrackSubscriber
             open = _groups[group] = (queue, SendAsync(group, queue));
         }
 
-        while (_track.IsLive && _waiting >= MaxWaiting)
+        while (_track.IsLive && _waiting - _largest >= _track.MaxSubscriberBuffer)
         {
             GiveUp(_groups.Where(group => group.Value.Queue.Cost > 0).MinBy(group => group.Key.Id).Value.Queue);
         }
 
-        Take(open.Queue, ObjectCost + item.Payload.Length);
+        int cost = ObjectCost + item.Payload.Length;
+        _largest = Math.Max(_waiting == 0 ? 0 : _largest, cost);
+        Take(open.Queue, cost);
         open.Queue.Add(item);
     }
 
@@ -122,7 +123,7 @@ internal sealed class TrackSubscriber
     public void OnTaken(int length)
     {
         _taken += length;
-        if (_taken >= MinTaken)
+        if (_taken >= _track.MinSubscriberBytes)
         {
             StartTiming();
         }
@@ -131,7 +132,7 @@ internal sealed class TrackSubscriber
     /// <summary>Whether it has held someone up and taken too little for too long. If it isn't that long yet, this looks again later.</summary>
     public bool IsStuck()
     {
-        TimeSpan left = _track.TakingLimit - Stopwatch.GetElapsedTime(_takenSince);
+        TimeSpan left = _track.SubscriberTimeout - Stopwatch.GetElapsedTime(_takenSince);
         _isTiming = HoldsUp && left > TimeSpan.Zero;
         if (_isTiming)
         {
@@ -167,7 +168,7 @@ internal sealed class TrackSubscriber
         if (!_isTiming)
         {
             _isTiming = true;
-            _timer.Change(_track.TakingLimit, Timeout.InfiniteTimeSpan); // Once is enough, because it looks again when it goes off.
+            _timer.Change(_track.SubscriberTimeout, Timeout.InfiniteTimeSpan); // Once is enough, because it looks again when it goes off.
         }
     }
 
@@ -198,7 +199,7 @@ internal sealed class TrackSubscriber
         queue.Cost -= cost;
         _waiting -= cost;
         OnTaken(cost);
-        if (_waiting <= MaxWaiting / 2)
+        if (_waiting <= _track.MaxSubscriberBuffer / 2)
         {
             _room?.TrySetResult(); // Not at the first gap, so that a writer that's faster doesn't have to wait for each object.
             _room = null;

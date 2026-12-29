@@ -168,8 +168,7 @@ public sealed class MoqtSession : IAsyncDisposable
     public async Task GoAwayAsync(TimeSpan? timeout = null, Uri? newServer = null)
     {
         TimeSpan limit = timeout ?? TimeSpan.FromMilliseconds(int.MaxValue);
-        ArgumentOutOfRangeException.ThrowIfLessThan(limit.TotalMilliseconds, 1, nameof(timeout));
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit.TotalMilliseconds, int.MaxValue, nameof(timeout));
+        TimeLimit.ThrowIfOutOfRange(limit, name: nameof(timeout));
         if (newServer is not null)
         {
             ThrowIfNoServer(newServer, nameof(newServer));
@@ -251,7 +250,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>Offers a track to the other side, which gets it from here on if it agrees. The same track can go to other sessions too.</summary>
     /// <param name="track">The track. It goes on when this session ends.</param>
     /// <param name="cancellationToken">Gives up on an answer.</param>
-    /// <exception cref="RequestException">The other side doesn't want the track, or its answer has held up the track for 10 seconds.</exception>
+    /// <exception cref="RequestException">The other side doesn't want the track, or its answer has held up the track for longer than <see cref="PublishedTrack.SubscriberTimeout"/>.</exception>
     /// <exception cref="MoqtException">The session has ended.</exception>
     public async Task PublishAsync(PublishedTrack track, CancellationToken cancellationToken = default)
     {

@@ -13,19 +13,20 @@ public sealed class Delivery
 
     /// <summary>
     /// This side doesn't skip anything. This suits chat and files.
-    /// If a slow subscriber makes the publisher wait, it has to take 64 KiB every 10 seconds. Otherwise, its subscription is ended.
+    /// If a slow subscriber makes the publisher wait, it has to take 64 KiB every 10 seconds, unless the track has another
+    /// <see cref="PublishedTrack.SubscriberTimeout"/>. Otherwise, its subscription is ended.
     /// </summary>
     public static Delivery Complete { get; } = new(0);
 
     /// <summary>
     /// Data that waits for too long is skipped, so what arrives is new. This suits sound and video.
-    /// A publisher also skips a subscriber's oldest group, or the rest of it, when more than 8 MiB waits for that subscriber.
+    /// A publisher also skips a subscriber's oldest group, or the rest of it, when more than
+    /// <see cref="PublishedTrack.MaxSubscriberBuffer"/> waits for that subscriber.
     /// </summary>
     /// <param name="maxAge">How long data can wait, from a millisecond to about 24 days.</param>
     public static Delivery Live(TimeSpan maxAge)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxAge.TotalMilliseconds, 1, nameof(maxAge));
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(maxAge.TotalMilliseconds, int.MaxValue, nameof(maxAge));
+        TimeLimit.ThrowIfOutOfRange(maxAge);
         return new((ulong)maxAge.TotalMilliseconds);
     }
 

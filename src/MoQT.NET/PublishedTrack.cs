@@ -12,13 +12,10 @@ namespace MoQT.NET;
 /// </remarks>
 public sealed class PublishedTrack : IAsyncDisposable
 {
-    private const int MaxIdle = 16;
-    private const int MaxIdleSize = 1 << 20; // Larger objects are rare, and their memory isn't kept.
-
     private readonly Lock _lock = new();
     private readonly Delivery _delivery;
     private readonly List<TrackSubscriber> _subscribers = [];
-    private readonly Stack<QueuedObject> _idle = new(MaxIdle);
+    private readonly Stack<QueuedObject> _idle = [];
     private ulong _nextGroup = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); // Section "Group IDs": they go up, also after a restart.
     private Location? _largest;
     private bool _isOver;
@@ -42,7 +39,7 @@ public sealed class PublishedTrack : IAsyncDisposable
 
     /// <summary>
     /// 0 is sent first and 255 last, compared with the other tracks of a session. Without a choice, it's 128.
-    /// If the others leave nothing for a complete track for 10 seconds, it can lose its subscribers, because they seem to take too little.
+    /// If the others leave nothing for a complete track for its <see cref="SubscriberTimeout"/>, it can lose its subscribers, because they seem to take too little.
     /// </summary>
     public byte Priority { get; init; } = Publication.DefaultPriority;
 
@@ -58,8 +55,70 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     }
 
-    /// <summary>How long a subscriber can take too little while someone waits for it.</summary>
-    internal TimeSpan TakingLimit { get; init; } = TimeSpan.FromSeconds(10);
+    /// <summary>
+    /// How much can wait for one subscriber, from 1 byte. After that, writing to a complete track waits, and a live one skips the subscriber's oldest group.
+    /// The default is 8 MiB, which is a few seconds of good video. Each object and each group counts for a little more than its bytes.
+    /// One object can go over it.
+    /// </summary>
+    public int MaxSubscriberBuffer
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            field = value;
+        }
+    } = 8 << 20;
+
+    /// <summary>
+    /// How long a subscriber that makes a writer or the end of the track wait can take less than <see cref="MinSubscriberBytes"/> before its subscription is ended.
+    /// The default is 10 seconds. It can be a millisecond to about 24 days, or <see cref="Timeout.InfiniteTimeSpan"/>, with which one subscriber can hold up the track for ever.
+    /// </summary>
+    public TimeSpan SubscriberTimeout
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value, canBeInfinite: true);
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// How much such a subscriber has to take in each <see cref="SubscriberTimeout"/>, from 1 byte. The default is 64 KiB, which is about 50 kbit/s.
+    /// Data goes out in parts of up to 64 KiB, and one only counts when all of it has arrived.
+    /// </summary>
+    public int MinSubscriberBytes
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            field = value;
+        }
+    } = SubgroupWriter.MaxPartLength;
+
+    /// <summary>For how many objects the track keeps the memory, to use it again. The default is 16, and with 0 each object gets new memory.</summary>
+    public int MaxRetainedBuffers
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            field = value;
+        }
+    } = 16;
+
+    /// <summary>The largest object whose memory is kept, in bytes. The default is 1 MiB, so that a track keeps 16 MiB at most.</summary>
+    public int MaxRetainedBufferSize
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            field = value;
+        }
+    } = 1 << 20;
 
     internal bool IsLive => _delivery.IsLive;
 
@@ -101,7 +160,7 @@ public sealed class PublishedTrack : IAsyncDisposable
 
     /// <summary>
     /// Ends the track for every subscriber, after all that was written has reached the other side. Its application may not have read it yet.
-    /// This doesn't wait for a subscriber that takes nothing for 10 seconds.
+    /// This doesn't wait for a subscriber that takes too little for <see cref="SubscriberTimeout"/>.
     /// </summary>
     public async ValueTask DisposeAsync()
     {
@@ -206,7 +265,7 @@ public sealed class PublishedTrack : IAsyncDisposable
         lock (_lock)
         {
             subscriber.OnSent(queue, item);
-            if (item.Release() && _idle.Count < MaxIdle && item.Size <= MaxIdleSize)
+            if (item.Release() && _idle.Count < MaxRetainedBuffers && item.Size <= MaxRetainedBufferSize)
             {
                 _idle.Push(item);
             }
