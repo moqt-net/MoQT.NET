@@ -36,7 +36,7 @@ public class QuicConfigurationTests
         MsQuic.Settings defaults = Read(new());
         Assert.Equal((10_000ul, 30_000ul, 10_000u), (defaults.HandshakeIdleTimeout, defaults.IdleTimeout, defaults.KeepAliveInterval));
         Assert.Equal((256, 256, 16u << 20), (defaults.PeerBidirectionalStreams, defaults.PeerUnidirectionalStreams, defaults.ConnectionWindow));
-        Assert.Equal(256u << 10, defaults.UnidirectionalStreamWindow);
+        Assert.Equal((256u << 10, (ushort)CongestionControl.Cubic), (defaults.UnidirectionalStreamWindow, defaults.CongestionControl));
 
         MsQuic.Settings others = Read(new()
         {
@@ -47,14 +47,28 @@ public class QuicConfigurationTests
             MaxInboundUnidirectionalStreams = 65_535,
             MaxUnreadBytes = int.MaxValue,
             StreamWindow = 4 << 10,
+            CongestionControl = CongestionControl.Bbr,
         });
         Assert.Equal((20_000ul, 2_073_600_000ul, 1u), (others.HandshakeIdleTimeout, others.IdleTimeout, others.KeepAliveInterval));
         Assert.Equal((1, 65_535, (uint)int.MaxValue), (others.PeerBidirectionalStreams, others.PeerUnidirectionalStreams, others.ConnectionWindow));
-        Assert.Equal(4u << 10, others.UnidirectionalStreamWindow);
+        Assert.Equal((4u << 10, (ushort)CongestionControl.Bbr), (others.UnidirectionalStreamWindow, others.CongestionControl));
 
         TimeSpan none = Timeout.InfiniteTimeSpan;
         MsQuic.Settings unlimited = Read(new() { HandshakeTimeout = none, IdleTimeout = none, KeepAliveInterval = none });
         Assert.Equal((0ul, 0ul, 0u), (unlimited.HandshakeIdleTimeout, unlimited.IdleTimeout, unlimited.KeepAliveInterval)); // Which is how MsQuic says it.
+    }
+
+    // Without a word, an older MsQuic would go on with Cubic.
+    [Theory]
+    [InlineData("2.1.8", CongestionControl.Bbr, false)]
+    [InlineData("2.2.0", CongestionControl.Bbr, true)]
+    [InlineData("2.0.0", CongestionControl.Cubic, true)]
+    public void Bbr_needs_a_version_of_MsQuic_that_has_it(string version, CongestionControl congestionControl, bool hasIt)
+    {
+        Exception? error = Record.Exception(() => QuicConfiguration.ThrowIfMissing(congestionControl, Version.Parse(version)));
+
+        Assert.Equal(hasIt, error is null);
+        Assert.True(hasIt || (error is QuicException && error.Message.Contains(version, StringComparison.Ordinal)));
     }
 
     // Windows does the TLS part in another process, so that process needs the key.

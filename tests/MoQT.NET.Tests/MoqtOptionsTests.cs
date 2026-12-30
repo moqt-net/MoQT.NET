@@ -21,6 +21,7 @@ public class MoqtOptionsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxUnreadBytes = 65_535 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { StreamWindow = 2048 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { StreamWindow = 5000 }); // MsQuic only takes powers of two.
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { CongestionControl = (CongestionControl)2 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { ReorderingTimeout = TimeSpan.FromTicks(-1) });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { ReorderingTimeout = Timeout.InfiniteTimeSpan });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { DrainTimeout = Timeout.InfiniteTimeSpan });
