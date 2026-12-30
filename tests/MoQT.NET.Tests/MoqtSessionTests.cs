@@ -159,9 +159,10 @@ public class MoqtSessionTests
 
     // Section "GOAWAY": an endpoint that gets one "SHOULD NOT initiate new requests". GOING_AWAY is 0x6. In draft 18 it ends with a request ID.
     [Theory]
-    [InlineData(22, "10000a" + "08" + "6d6f71743a2f2f62" + "05")]
-    [InlineData(18, "10000b" + "08" + "6d6f71743a2f2f62" + "05" + "02")]
-    public async Task The_other_side_can_ask_for_a_new_session(int draft, string goaway)
+    [InlineData(22, "10000a" + "08" + "6d6f71743a2f2f62" + "05", "moqt://b")]
+    [InlineData(22, "10000b" + "09" + "68747470733a2f2f62" + "05", "https://b")]
+    [InlineData(18, "10000b" + "08" + "6d6f71743a2f2f62" + "05" + "02", "moqt://b")]
+    public async Task The_other_side_can_ask_for_a_new_session(int draft, string goaway, string address)
     {
         (_client, _server) = InMemoryConnection.CreatePair(draft);
         Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
@@ -169,8 +170,8 @@ public class MoqtSessionTests
         await SendAsync(Setup + goaway);
 
         MoqtSession session = await connecting;
-        Assert.Equal(new GoawayMessage("moqt://b", Timeout: 5), await session.Goaway.WaitAsync(Cancel));
-        Assert.Equal(new Uri("moqt://b"), await session.GoingAway.WaitAsync(Cancel));
+        Assert.Equal(new GoawayMessage(address, Timeout: 5), await session.Goaway.WaitAsync(Cancel));
+        Assert.Equal(new Uri(address), await session.GoingAway.WaitAsync(Cancel));
         RequestException refusal = await Assert.ThrowsAsync<RequestException>(() => session.RequestTrackAsync(new(["a"], "b"), new(), Cancel));
         Assert.Equal(0x6ul, (ulong)refusal.Error);
         Assert.False(session.Closed.IsCompleted);
@@ -182,7 +183,7 @@ public class MoqtSessionTests
     [InlineData("")]
     [InlineData("x")]
     [InlineData("/x")]
-    [InlineData("https://b")]
+    [InlineData("http://b")]
     [InlineData("file:///x")]
     [InlineData("moqt:///x")]
     public async Task Without_a_usable_address_the_new_session_is_at_the_same_server(string address)
@@ -250,7 +251,7 @@ public class MoqtSessionTests
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => client.GoAwayAsync(newServer: new("moqt://b")));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => server.GoAwayAsync(newServer: new("moqt://b/" + new string('a', 8184))));
-        await Assert.ThrowsAsync<ArgumentException>(() => server.GoAwayAsync(newServer: new("https://b")));
+        await Assert.ThrowsAsync<ArgumentException>(() => server.GoAwayAsync(newServer: new("http://b")));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => server.GoAwayAsync(TimeSpan.Zero)); // Which would mean no limit to the other side.
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => server.GoAwayAsync(TimeSpan.FromDays(30)));
         _ = server.GoAwayAsync(newServer: new("moqt://b/" + new string('a', 8183)));

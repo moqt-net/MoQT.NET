@@ -378,8 +378,8 @@ public sealed class MoqtOptions
     } = 256;
 
     /// <summary>
-    /// How many bytes the headers of a browser's request can have, and what comes before it, from 1 KiB to about 2 GiB. The default is 16 KiB.
-    /// With more, the connection ends. Only for listening.
+    /// How many bytes the headers of a WebTransport request or its answer can have, and what comes before them, from 1 KiB to about 2 GiB. The default is 16 KiB.
+    /// With more, the connection ends.
     /// </summary>
     public int MaxRequestHeadersSize
     {
