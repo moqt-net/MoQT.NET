@@ -86,7 +86,7 @@ public class SetupMessageTests
         var setup = SetupMessage.For(new Uri(uri));
 
         Assert.Equal(new(authority, path), setup);
-        setup.ThrowIfMalformed();
+        Assert.Equal(authority, setup.ReadAddress()!.Authority);
     }
 
     private static string Hex(string text) => Convert.ToHexStringLower(Encoding.UTF8.GetBytes(text));

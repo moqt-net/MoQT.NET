@@ -31,7 +31,7 @@ public sealed class ConnectTests : IAsyncDisposable
         await using MoqtSession server = await AcceptAsync();
         await using MoqtSession client = await connecting;
 
-        Assert.Equal(new($"localhost:{_listener.Port}", "/app?room=1"), server.PeerSetup);
+        Assert.Equal($"moqt://localhost:{_listener.Port}/app?room=1", server.RequestedAddress?.AbsoluteUri);
         Assert.Equal(MoqtDraft.Draft22, client.Draft);
     }
 

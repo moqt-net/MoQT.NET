@@ -41,6 +41,44 @@ public class WebTransportHandshakeTests
         Assert.False((await session.Closed).IsLocal);
     }
 
+    // Browsers send more in a query than RFC 3986 allows, like { or a % on its own. A token in it has to stay as it is.
+    [Theory]
+    [InlineData("localhost:4443", "/moq/../a?token=%2f%41+{x}|100%", Page)]
+    [InlineData("[::1]", "/", null)]
+    public async Task A_session_knows_what_its_client_asked_for(string authority, string path, string? origin)
+    {
+        Task<WebTransportConnection> accepting = AcceptAsync();
+        await OpenAsync(Settings);
+        await AskAsync([.. s_request[..2], (":authority", authority), (":path", path), s_request[4], s_request[6], .. origin is null ? [] : new[] { ("origin", origin) }]);
+
+        Task<MoqtSession> starting = MoqtSession.StartAsync(await accepting, isServer: true, new(), Cancel);
+        await OpenAsync("4054" + "00" + "af000000");
+        MoqtSession session = await starting;
+
+        Assert.Equal(("https", authority, path), (session.RequestedAddress!.Scheme, session.RequestedAddress.Authority, session.RequestedAddress.PathAndQuery));
+        Assert.Equal(origin, session.Origin);
+    }
+
+    // MoQT, sections "AUTHORITY" and "PATH": INVALID_AUTHORITY (0x19) and INVALID_PATH (0x8) if one comes "while WebTransport is used".
+    [Theory]
+    [InlineData("af000003" + "050161", 0x19)]
+    [InlineData("af000003" + "01012f", 0x8)]
+    public async Task The_setup_message_cant_ask_for_another_address(string setup, ulong code)
+    {
+        Task<WebTransportConnection> accepting = AcceptAsync();
+        await OpenAsync(Settings);
+        (ITransportStream request, _) = await AskAsync(s_request);
+
+        Task<MoqtSession> starting = MoqtSession.StartAsync(await accepting, isServer: true, new(), Cancel);
+        await OpenAsync("4054" + "00" + setup);
+
+        byte[] buffer = new byte[100];
+        int length = await request.ReadAsync(buffer);
+        Assert.EndsWith("6843" + "04" + $"{code:x8}", Convert.ToHexStringLower(buffer[..length]), StringComparison.Ordinal);
+        await request.WriteAsync(default, endStream: true); // Which is the answer to that.
+        Assert.Equal(code, (ulong)(await Assert.ThrowsAsync<SessionException>(() => starting)).Error);
+    }
+
     // "Servers MUST NOT process any incoming WebTransport requests until the client settings have been received."
     [Fact]
     public async Task A_request_waits_for_the_settings()
@@ -148,12 +186,17 @@ public class WebTransportHandshakeTests
     [InlineData(":method=CONNECT|:scheme=https|:path=/|:protocol=webtransport")]
     [InlineData(":method=CONNECT|:scheme=https|:authority=|:path=/|:protocol=webtransport")]
     [InlineData(":method=CONNECT|:scheme=https|:authority=localhost|:path=|:protocol=webtransport")]
+    [InlineData(":method=CONNECT|:scheme=https|:authority=localhost|:path=moq|:protocol=webtransport")]
+    [InlineData(":method=CONNECT|:scheme=https|:authority=localhost/a|:path=/|:protocol=webtransport")]
+    [InlineData(":method=CONNECT|:scheme=https|:authority=localhost:99999|:path=/|:protocol=webtransport")]
+    [InlineData(":method=CONNECT|:scheme=https|:authority=user@localhost|:path=/|:protocol=webtransport")] // "MUST NOT include the deprecated userinfo".
     [InlineData(":scheme=https|:authority=localhost|:path=/")]
     [InlineData(":method=GET|:path=/|Origin=https://example.com")]
     [InlineData(":method=GET|:path=/|a b=1")]
     [InlineData(":method=GET|:path=/|a=1\r\nb: 2")]
     [InlineData(":method=GET|:path=/|a=\0")]
     [InlineData(":method=GET|:path=/|origin=https://example.com\u0085error: hello")] // Another end of a line, which could get into a log.
+    [InlineData(":method=GET|:path=/?\u0085error: hello")]
     [InlineData(":method=GET|:path=/|origin=https://example.com|origin=https://example.org")]
     public async Task Malformed_requests_end_the_connection(string request)
     {
