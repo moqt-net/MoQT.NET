@@ -45,6 +45,18 @@ public class DatagramTests
         Assert.Equal((6ul, ObjectStatus.EndOfTrack), (objects.Current.GroupId, objects.Current.Status));
     }
 
+    // Section "Malformed Tracks": a track-only property on a datagram object cancels only that subscription, and the session goes on.
+    [Fact]
+    public async Task A_track_only_property_on_a_datagram_cancels_the_subscription()
+    {
+        (Publication publication, Subscription subscription) = await AcceptAsync();
+
+        Assert.True(publication.TrySend(new(0, GroupId: 5, ObjectId: 0, Priority: 3, new byte[] { 2 }, Properties: new byte[] { 0x0e, 0x05 })));
+
+        Assert.Null(await subscription.Done.WaitAsync(Cancel));
+        Assert.False(_session.Closed.IsCompleted);
+    }
+
     // Section "Delivery Timeouts and Data Reliability": for datagrams, "if both are non-zero, the smaller of the two is used".
     [Theory]
     [InlineData("", null, null, -1)]

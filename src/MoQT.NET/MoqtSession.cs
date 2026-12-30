@@ -619,6 +619,10 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             await request.SendAsync(e.Answer.Write, endStream: true).ConfigureAwait(false);
         }
+        catch (MalformedTrackException e) // Section "Malformed Tracks": a bad property in the request itself, read before the offer is handled.
+        {
+            await request.SendAsync(new RequestErrorMessage(RequestError.InternalError, e.Message).Write, endStream: true).ConfigureAwait(false);
+        }
     }
 
     /// <summary>Hands an offer to the application. The track's objects can already come in while that thinks about it.</summary>

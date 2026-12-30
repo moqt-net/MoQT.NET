@@ -42,7 +42,7 @@ public class SubgroupTests
         Assert.Equal(7ul, reader.Header.TrackAlias);
         Assert.True(await reader.ReadAsync());
         Assert.Equal((0ul, ObjectStatus.Normal, 100_000ul), (reader.ObjectId, reader.Status, reader.PayloadLength));
-        Assert.Equal([0x0e, 0x10], reader.Properties.ToArray());
+        Assert.Equal([0x20, 0x10], reader.Properties.ToArray());
         int length = 0;
         while (await reader.ReadPayloadAsync(buffer.AsMemory(length)) is > 0 and int count)
         {
@@ -60,7 +60,7 @@ public class SubgroupTests
 
         async Task WriteAsync()
         {
-            await writer.WriteAsync(0, big, properties: new byte[] { 0x0e, 0x10 });
+            await writer.WriteAsync(0, big, properties: new byte[] { 0x20, 0x10 });
             await writer.WriteAsync(3, new byte[] { 1, 2 });
             await writer.WriteAsync(4, default, ObjectStatus.EndOfTrack);
             await writer.EndAsync();
@@ -68,8 +68,8 @@ public class SubgroupTests
     }
 
     [Theory]
-    [InlineData("310705" + "00020e10" + "0003", 0x202)] // Section "Object Properties": only a normal object can have them.
-    [InlineData("310705" + "00020e80" + "0161", 0x201)] // A property that ends early.
+    [InlineData("310705" + "00022010" + "0003", 0x202)] // Section "Object Properties": only a normal object can have them.
+    [InlineData("310705" + "00022080" + "0161", 0x201)] // A property that ends early.
     [InlineData("300705" + "000001", 0x202)] // Section "Object Status": an unknown one.
     [InlineData("300705" + "0000", 0x203)] // It ends inside an object.
     [InlineData("300705" + "0002aa", 0x203)]
@@ -211,8 +211,8 @@ public class SubgroupTests
 #endif
     public async Task Reading_objects_allocates_nothing()
     {
-        byte[] first = Convert.FromHexString("310705" + "00020e10" + "02aabb");
-        byte[] next = Convert.FromHexString("00020e10" + "02aabb");
+        byte[] first = Convert.FromHexString("310705" + "00022010" + "02aabb");
+        byte[] next = Convert.FromHexString("00022010" + "02aabb");
         var stream = new TestStream([.. first, .. Enumerable.Repeat(next, 1000).SelectMany(bytes => bytes)], atATime: 100);
         var transportReader = new TransportReader(stream);
         var reader = new SubgroupReader(

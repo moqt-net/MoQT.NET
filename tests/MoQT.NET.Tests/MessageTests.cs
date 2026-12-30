@@ -68,6 +68,57 @@ public class MessageTests
         Assert.Equal(isAllowed ? null : 0x401ul, (error as SessionException)?.ErrorCode);
     }
 
+    // Section "Track and Object Properties": "A Track or Object MUST NOT contain more than one instance" of a property this library knows.
+    [Fact]
+    public void A_known_property_cant_be_there_twice()
+    {
+        var writer = new MessageWriter();
+        writer.WriteKey((ulong)PropertyType.ObjectDeliveryTimeout);
+        writer.WriteNumber(0);
+        writer.WriteKey((ulong)PropertyType.ObjectDeliveryTimeout); // The same key again, as a difference of 0.
+        writer.WriteNumber(0);
+
+        Assert.Throws<MalformedTrackException>(() => new MessageReader(writer.Written).SkipProperties());
+    }
+
+    // Section "Track and Object Properties": a receiver "MUST allow multiple instances" of a property this library doesn't know.
+    [Fact]
+    public void An_unknown_property_can_repeat()
+    {
+        var writer = new MessageWriter();
+        writer.WriteKey(0x20);
+        writer.WriteNumber(0);
+        writer.WriteKey(0x20);
+        writer.WriteNumber(0);
+
+        Assert.Null(Record.Exception(() => new MessageReader(writer.Written).SkipProperties()));
+    }
+
+    // Section "Track and Object Properties": a track-only property "received as an Object Property" makes the track malformed.
+    [Fact]
+    public void A_track_only_property_cant_be_on_an_object()
+    {
+        var writer = new MessageWriter();
+        writer.WriteKey((ulong)PropertyType.DefaultPublisherPriority);
+        writer.WriteNumber(5);
+
+        Assert.Null(Record.Exception(() => new MessageReader(writer.Written).SkipProperties()));
+        Assert.Throws<MalformedTrackException>(() => new MessageReader(writer.Written).SkipProperties(onObject: true));
+    }
+
+    // Section "Mandatory Track Properties": "Grease values in this range are not Mandatory Track Properties."
+    [Theory]
+    [InlineData(0x4001, true)] // An unknown mandatory property.
+    [InlineData(0x401d, false)] // 0x7f * 128 + 0x9d: a grease value in the mandatory range.
+    public void A_grease_value_isnt_a_mandatory_property(ulong key, bool isMandatory)
+    {
+        var writer = new MessageWriter();
+        writer.WriteKey(key);
+        writer.WriteBytes([]);
+
+        Assert.Equal(isMandatory, new MessageReader(writer.Written).SkipProperties());
+    }
+
     // Drafts 18 and 22, section "Key-Value-Pair Structure": each type is the difference from the one before.
     [Fact]
     public void Keys_are_stored_as_differences()

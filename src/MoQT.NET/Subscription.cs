@@ -106,9 +106,13 @@ internal sealed class Subscription(
     /// <summary>Takes an object that came in a datagram. Returns false if it isn't wanted any more, or if it shows that the track is malformed.</summary>
     public bool TryAdd(ObjectDatagram datagram)
     {
-        if (new MessageReader(datagram.Properties.Span, SessionError.MalformedObject).SkipProperties())
+        try
         {
-            Cancel(); // Section "Mandatory Track Properties": an object can't have one.
+            new MessageReader(datagram.Properties.Span, SessionError.MalformedObject).SkipProperties(onObject: true);
+        }
+        catch (MalformedTrackException)
+        {
+            Cancel(); // Sections "Mandatory Track Properties" and "Track and Object Properties": an object can't have these.
             return false;
         }
 

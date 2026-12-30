@@ -281,6 +281,7 @@ public class SubscriptionTests
     [InlineData("040006" + "0700" + "c04000" + "00", true)]
     [InlineData("040007" + "0700" + "c07fff" + "01aa", true)]
     [InlineData("040006" + "0700" + "c08000" + "00", false)]
+    [InlineData("040007" + "0700" + "c0401d" + "01aa", false)] // A grease value in the mandatory range isn't mandatory.
     public async Task A_track_with_a_mandatory_property_is_cancelled(string answer, bool isMandatory)
     {
         MoqtSession session = await StartAsync();
@@ -290,6 +291,36 @@ public class SubscriptionTests
         await SendAsync(request, answer);
 
         Assert.Equal(isMandatory, await Record.ExceptionAsync(() => subscribing) is MoqtException);
+        Assert.False(session.Closed.IsCompleted);
+    }
+
+    // Section "Track and Object Properties": a repeated known property is malformed, but the offer alone fails and the session goes on.
+    [Fact]
+    public async Task A_repeated_property_in_an_offer_is_refused_without_closing()
+    {
+        MoqtSession session = await StartAsync();
+
+        ITransportStream request = await OfferAsync("01" + Track + "07" + "00" + "0e050005"); // DEFAULT_PUBLISHER_PRIORITY twice.
+        string answer = await ReadHexAsync(request);
+
+        Assert.Equal("05", answer[..2]); // A REQUEST_ERROR,
+        Assert.Equal("00", answer[6..8]); // with INTERNAL_ERROR, after its two-byte length.
+        await OfferAsync("03" + "010161" + "0163" + "08" + "00"); // The session still takes the next offer.
+        Assert.Equal(new(["a"], "c"), (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).Message.Track);
+        Assert.False(session.Closed.IsCompleted);
+    }
+
+    // The same answering a subscription: a repeated property fails only that request.
+    [Fact]
+    public async Task A_repeated_property_in_an_answer_fails_the_subscription()
+    {
+        MoqtSession session = await StartAsync();
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
+        ITransportStream request = await AcceptRequestAsync(Subscribe);
+
+        await SendAsync(request, "040006" + "0700" + "0e100010"); // DEFAULT_PUBLISHER_PRIORITY twice.
+
+        await Assert.ThrowsAsync<MalformedTrackException>(() => subscribing);
         Assert.False(session.Closed.IsCompleted);
     }
 
@@ -831,14 +862,16 @@ public class SubscriptionTests
         Assert.Equal(0x203ul, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).ErrorCode);
     }
 
-    // Section "Malformed Tracks": the subscriber "MUST cancel any corresponding subscription". A mandatory track property can't be on an object.
-    [Fact]
-    public async Task A_malformed_track_is_cancelled()
+    // Section "Malformed Tracks": the subscriber "MUST cancel any corresponding subscription". A track-only property can't be on an object.
+    [Theory]
+    [InlineData("04c0400000")] // A mandatory track property.
+    [InlineData("020e10")] // DEFAULT_PUBLISHER_PRIORITY, which only a track can have.
+    public async Task A_malformed_track_is_cancelled(string objectProperties)
     {
         (MoqtSession session, Subscription subscription, ITransportStream request) = await SubscribeAsync();
         ITransportStream other = await OpenAsync(Subgroup);
         await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
-        await OpenAsync("31" + "07" + "03" + "00" + "04c0400000" + "01aa");
+        await OpenAsync("31" + "07" + "03" + "00" + objectProperties + "01aa");
         SubgroupReader subgroup = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
 
         await Assert.ThrowsAsync<MalformedTrackException>(async () => await subgroup.ReadAsync());
