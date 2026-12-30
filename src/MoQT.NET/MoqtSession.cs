@@ -518,7 +518,7 @@ public sealed class MoqtSession : IAsyncDisposable
         }
         else if (type == FetchHeaderType && !stream.IsBidirectional && _connection.Draft.HasCountedFillParameters)
         {
-            reader.Cancel(); // Draft 23: a publisher that offered a track with FILL_PARAMETERS opens a fill fetch stream, which we don't serve, so reset it.
+            reader.Cancel(); // Draft 23: a publisher that offered a track with FILL_PARAMETERS opens a fill fetch stream, which we don't serve, so we stop reading it.
         }
         else
         {
