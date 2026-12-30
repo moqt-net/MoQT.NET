@@ -675,7 +675,7 @@ public class PublicationTests
         var publication = new Publication(
             new FakeConnection(_ => Task.FromResult<ITransportStream>(stream)), new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: []);
         SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
-        byte[] payload = new byte[20_000]; // Long enough for two writes.
+        byte[] payload = new byte[100_000]; // Long enough for two writes.
         long before = 0;
 
         for (ulong id = 0; id < 2000; id++)

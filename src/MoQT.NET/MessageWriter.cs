@@ -37,11 +37,11 @@ internal sealed class MessageWriter
         (_buffer, _length) = (_own, 0);
     }
 
-    /// <summary>Sends what's written, then clears it.</summary>
+    /// <summary>Sends what's written and <paramref name="more"/> behind it, then clears it.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    public async ValueTask SendAsync(ITransportStream stream, bool endStream = false)
+    public async ValueTask SendAsync(ITransportStream stream, bool endStream = false, ReadOnlyMemory<byte> more = default)
     {
-        await stream.WriteAsync(_buffer.AsMemory(0, _length), endStream).ConfigureAwait(false);
+        await stream.WriteAsync(_buffer.AsMemory(0, _length), endStream, more).ConfigureAwait(false);
         Clear();
     }
 

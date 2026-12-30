@@ -150,9 +150,9 @@ public class SubgroupTests
     [Theory]
     [InlineData(0, 1)]
     [InlineData(16 << 10, 1)]
-    [InlineData((16 << 10) + 1, 2)] // This one isn't copied.
-    [InlineData((64 << 10) + 1, 3)]
-    public async Task A_small_object_takes_a_single_write(int size, int expected)
+    [InlineData((16 << 10) + 1, 1)] // This one isn't copied.
+    [InlineData((64 << 10) + 1, 2)]
+    public async Task The_fields_of_an_object_leave_with_its_payload(int size, int expected)
     {
         int writes = 0;
         int sent = 0;

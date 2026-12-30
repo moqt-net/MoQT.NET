@@ -94,7 +94,7 @@ public class GroupQueueTests
     [Theory]
     [InlineData(50, 160, 1)]
     [InlineData(1000, 160, 10)] // At most 16 KiB and one more object in each.
-    [InlineData(3, 20_000, 6)] // Longer ones aren't copied, so each has a write for its fields and one for its payload.
+    [InlineData(3, 20_000, 3)] // Longer ones aren't copied, so each has a write of its own.
     public async Task Small_objects_that_wait_together_are_written_together(int objects, int length, int writes)
     {
         (Publication publication, Subscription subscription) = await SubscribeAsync();
