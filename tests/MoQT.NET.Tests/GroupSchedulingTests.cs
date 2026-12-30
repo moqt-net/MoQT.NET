@@ -194,7 +194,7 @@ public class GroupSchedulingTests
 
     private async Task<(MoqtSession Subscriber, MoqtSession Publisher)> ConnectAsync(int draft = 22)
     {
-        (InMemoryConnection client, _connection) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (InMemoryConnection client, _connection) = InMemoryConnection.CreatePair(draft);
         Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
         MoqtSession publisher = await MoqtSession.StartAsync(_connection, isServer: true, new(), Cancel, new() { Time = _time });
         return (await connecting, publisher);

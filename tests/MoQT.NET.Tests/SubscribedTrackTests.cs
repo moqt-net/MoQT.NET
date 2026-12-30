@@ -373,7 +373,7 @@ public class SubscribedTrackTests
 
     private async Task<(MoqtSession Publisher, MoqtSession Subscriber)> ConnectAsync(int draft, MoqtOptions? options = null)
     {
-        (InMemoryConnection client, _publisher) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (InMemoryConnection client, _publisher) = InMemoryConnection.CreatePair(draft);
         Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel, options);
         MoqtSession accepted = await MoqtSession.StartAsync(_publisher, isServer: true, new(), Cancel);
         return (accepted, await connecting);

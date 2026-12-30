@@ -149,7 +149,7 @@ public class MoqtSessionTests
     [InlineData(18, "10000b" + "08" + "6d6f71743a2f2f62" + "05" + "02")]
     public async Task The_other_side_can_ask_for_a_new_session(int draft, string goaway)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
 
         await SendAsync(Setup + goaway);
@@ -189,7 +189,7 @@ public class MoqtSessionTests
     [InlineData(18, true, "100003" + "0000" + "02", 0x4)]
     public async Task A_wrong_goaway_closes_the_session(int draft, bool isServer, string goaway, ulong code)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         _ = MoqtSession.StartAsync(_client, isServer, new(), Cancel);
 
         await SendAsync(Setup + goaway);

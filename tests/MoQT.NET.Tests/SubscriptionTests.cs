@@ -108,7 +108,7 @@ public class SubscriptionTests
     [InlineData(18, "070005" + "020809" + "1805")]
     public async Task An_offered_track_can_be_accepted(int draft, string answer)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         MoqtSession session = await StartAsync();
         ITransportStream request = await OfferAsync("01" + Track + "07" + "01090402" + "0e05");
         await OpenAsync(Subgroup, endStream: true);
@@ -196,7 +196,7 @@ public class SubscriptionTests
     [InlineData(22, true)]
     public async Task A_track_that_there_is_a_subscription_to_cant_be_offered_in_draft_18(int draft, bool isOffered)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         MoqtSession session;
         if (isOffered)
         {
@@ -230,7 +230,7 @@ public class SubscriptionTests
     [InlineData(22, false)]
     public async Task Accepting_an_offer_ends_a_request_for_the_same_track_in_draft_18(int draft, bool isAnswered)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         MoqtSession session = await StartAsync();
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream asked = await AcceptRequestAsync(Subscribe);
@@ -521,7 +521,7 @@ public class SubscriptionTests
     [InlineData(18)]
     public async Task A_publisher_can_change_its_offer(int draft)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         MoqtSession session = await StartAsync();
         ITransportStream request = await OfferAsync("01" + Track + "07" + "00");
         Subscription subscription = await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).TakeAsync(new());
@@ -873,7 +873,7 @@ public class SubscriptionTests
     [InlineData(22, "011000", true, "070001" + "00" + "02000a" + "00" + "03" + "0281f4" + "0481f4" + "0a01")]
     public async Task An_application_gets_an_offered_track_the_way_it_wants(int draft, string parameters, bool isLive, string expected)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         MoqtSession session = await StartAsync();
         ITransportStream request = await OfferAsync("01" + Track + "07" + parameters);
         PublishRequest offer = await session.ReadOffersAsync(Cancel).FirstAsync(Cancel);

@@ -86,7 +86,7 @@ public class LocationFilterTests
     [InlineData(18, "020200")] // Longer than its fields.
     [InlineData(18, "00")]
     public void Breaking_a_rule_is_a_protocol_violation(int draft, string bytes) =>
-        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<SessionException>(() => Read(bytes, draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22)).Error);
+        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<SessionException>(() => Read(bytes, Drafts.Get(draft))).Error);
 
     [Fact]
     public void A_filter_that_ends_before_it_starts_is_not_sent() =>

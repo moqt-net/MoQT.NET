@@ -26,7 +26,7 @@ public sealed class WebTransportListenerTests : IDisposable
     [InlineData(22)]
     public async Task A_page_can_follow_a_track(int number)
     {
-        MoqtDraft draft = number == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22;
+        MoqtDraft draft = Drafts.Get(number);
         await using var listener = new MoqtListener(port: 0, _certificate, new() { AllowedOrigins = [TestPage.Origin] });
         TestPage page = await TestPage.ConnectAsync(listener, _trustedFile);
         Assert.Equal("404", await WebTransportPair.AskAsync(page.Quic, page.Session, draft, id: 0, (":method", "GET"), (":scheme", "https"), (":authority", "localhost"), (":path", "/")));

@@ -92,7 +92,7 @@ public sealed class BrowserTests : IAsyncLifetime
     [InlineData(22, false)]
     public async Task A_page_can_follow_a_track_and_publish_one(int number, bool isClosedByPage)
     {
-        MoqtDraft draft = number == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22;
+        MoqtDraft draft = Drafts.Get(number);
         await using var listener = new MoqtListener(port: 0, _certificate, new() { AllowedOrigins = [Website("localhost")], AcceptsOffers = true });
         _files["setup"] = Write(writer => new SetupMessage().Write(writer));
         _files["subscribe"] = Write(writer => new SubscribeMessage(RequestId: 0, s_fromServer, new()).Write(writer, draft));
