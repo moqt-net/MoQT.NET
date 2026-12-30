@@ -45,6 +45,12 @@ public abstract class MoqtDraft
     /// <summary>Whether only the receiver of a request may send a GOAWAY on its request stream.</summary>
     internal virtual bool ForbidsGoawayToRequestReceiver => false;
 
+    /// <summary>The parameter that says whether a subscription is paused. Draft 23 renames FORWARD (0x10) to PAUSED (0x11) and flips its meaning.</summary>
+    internal virtual ParameterType PauseParameter => ParameterType.Forward;
+
+    /// <summary>Whether FILL_PARAMETERS carries a count of parameters (draft 23) rather than a length in bytes (drafts 18 and 22).</summary>
+    internal virtual bool HasCountedFillParameters => false;
+
     /// <summary>Whether a track can only have one subscription at a time in each direction.</summary>
     internal virtual bool HasOneSubscriptionPerTrack => false;
 

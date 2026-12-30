@@ -70,6 +70,51 @@ public class MessageParametersTests
         Assert.Equal(in22, Record.Exception(() => Read(bytes, MoqtDraft.Draft22, Enum.Parse<ParameterScope>(scope))) is null);
     }
 
+    // Draft 23, section "PAUSED Parameter": FORWARD (0x10) becomes PAUSED (0x11), where 1 means paused instead of forwarding.
+    [Theory]
+    [InlineData(false, "1101", "1000")] // A paused subscription.
+    [InlineData(true, "1100", "1001")] // A forwarding one.
+    public void Draft_23_writes_a_pause_as_the_paused_parameter(bool forward, string on23, string on22)
+    {
+        var parameters = new MessageParameters { Forward = forward };
+
+        Assert.Equal("01" + on23, Write(parameters, Drafts.Get(23)));
+        Assert.Equal("01" + on22, Write(parameters, MoqtDraft.Draft22));
+        Assert.Equal(forward, Read("01" + on23, Drafts.Get(23)).Forward);
+        Assert.Equal(forward, Read("01" + on22, MoqtDraft.Draft22).Forward);
+    }
+
+    [Theory]
+    [InlineData("01" + "1001", 23)] // FORWARD can't be in a draft 23 message.
+    [InlineData("01" + "1101", 22)] // PAUSED can't be in a draft 22 message.
+    [InlineData("01" + "1102", 23)] // PAUSED is 0 or 1.
+    public void A_pause_in_the_wrong_draft_or_out_of_range_closes_the_session(string bytes, int draft) =>
+        Assert.Equal(0x305ul, Assert.Throws<SessionException>(() => Read(bytes, Drafts.Get(draft))).ErrorCode);
+
+    // Draft 23, section "FILL PARAMETERS Parameter": its value is a count and that many parameters, which we read past so the rest of the message parses.
+    [Fact]
+    public void Draft_23_reads_past_a_counted_fill_parameters()
+    {
+        MessageParameters read = Read("01" + "23" + "01" + "2005", Drafts.Get(23)); // FILL_PARAMETERS { SUBSCRIBER_PRIORITY = 5 }.
+
+        Assert.True(read.HasFill);
+    }
+
+    // A parameter inside FILL_PARAMETERS that isn't one of the eight allowed ones closes the session.
+    [Fact]
+    public void Draft_23_refuses_an_unknown_fill_parameter() =>
+        Assert.Equal(0x305ul, Assert.Throws<SessionException>(() => Read("01" + "23" + "01" + "08", Drafts.Get(23))).ErrorCode); // EXPIRES inside a fill.
+
+    // Draft 23, section "PUBLISH": FILL_PARAMETERS and SUBSCRIBE_TRACKS_ID can be in a PUBLISH, where draft 22 doesn't allow them.
+    [Theory]
+    [InlineData("01" + "3600", false, true)] // SUBSCRIBE_TRACKS_ID.
+    [InlineData("01" + "2300", false, true)] // An empty FILL_PARAMETERS (no inner parameters).
+    public void Draft_23_allows_more_parameters_in_a_publish(string bytes, bool in22, bool in23)
+    {
+        Assert.Equal(in22, Record.Exception(() => Read(bytes, MoqtDraft.Draft22, ParameterScope.Publish)) is null);
+        Assert.Equal(in23, Record.Exception(() => Read(bytes, Drafts.Get(23), ParameterScope.Publish)) is null);
+    }
+
     private static string Write(
         MessageParameters parameters, MoqtDraft draft, ParameterScope scope = ParameterScope.Subscribe)
     {

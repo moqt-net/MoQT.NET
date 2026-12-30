@@ -9,4 +9,5 @@ internal enum ParameterScope
     PublishOk,
     SubscriptionUpdate,
     SubscriptionUpdateOk,
+    Fill,
 }

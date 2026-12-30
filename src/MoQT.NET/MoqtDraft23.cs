@@ -15,4 +15,42 @@ internal sealed class MoqtDraft23 : MoqtDraft22
 
     // Section "GOAWAY": "Only the receiver of a request can send GOAWAY on its request stream."
     internal override bool ForbidsGoawayToRequestReceiver => true;
+
+    // Section "PAUSED Parameter": FORWARD becomes PAUSED, with a new key and the opposite meaning.
+    internal override ParameterType PauseParameter => ParameterType.Paused;
+
+    // Section "FILL PARAMETERS Parameter": its value is a count of parameters, not a length in bytes.
+    internal override bool HasCountedFillParameters => true;
+
+    // The same parameters as draft 22, but with PAUSED in place of FORWARD, and FILL_PARAMETERS and SUBSCRIBE_TRACKS_ID allowed in PUBLISH.
+    internal override ReadOnlySpan<ParameterType> ParametersOf(ParameterScope scope) => scope switch
+    {
+        ParameterScope.Subscribe =>
+        [
+            ParameterType.ObjectDeliveryTimeout, ParameterType.AuthorizationToken, ParameterType.RendezvousTimeout,
+            ParameterType.SubgroupDeliveryTimeout, ParameterType.Paused, ParameterType.SubscriberPriority, ParameterType.LocationFilter,
+            ParameterType.GroupOrder, ParameterType.FillParameters, ParameterType.SubgroupFilter, ParameterType.ObjectIdFilter,
+            ParameterType.PriorityFilter, ParameterType.ObjectPropertyFilter, ParameterType.NewGroupRequest,
+            ParameterType.IncludeProperties,
+        ],
+        ParameterScope.SubscriptionUpdate =>
+        [
+            ParameterType.ObjectDeliveryTimeout, ParameterType.AuthorizationToken, ParameterType.SubgroupDeliveryTimeout,
+            ParameterType.Paused, ParameterType.SubscriberPriority, ParameterType.LocationFilter, ParameterType.FillParameters,
+            ParameterType.SubgroupFilter, ParameterType.ObjectIdFilter, ParameterType.PriorityFilter, ParameterType.ObjectPropertyFilter,
+            ParameterType.NewGroupRequest,
+        ],
+        ParameterScope.Publish =>
+        [
+            ParameterType.ObjectDeliveryTimeout, ParameterType.AuthorizationToken, ParameterType.SubgroupDeliveryTimeout,
+            ParameterType.Expires, ParameterType.LargestObject, ParameterType.Paused, ParameterType.SubscriberPriority,
+            ParameterType.LocationFilter, ParameterType.GroupOrder, ParameterType.FillParameters, ParameterType.SubscribeTracksId,
+        ],
+        ParameterScope.Fill => // Section "FILL PARAMETERS Parameter": the only parameters that can be inside FILL_PARAMETERS.
+        [
+            ParameterType.FillTimeout, ParameterType.SubscriberPriority, ParameterType.LocationFilter, ParameterType.GroupOrder,
+            ParameterType.SubgroupFilter, ParameterType.ObjectIdFilter, ParameterType.PriorityFilter, ParameterType.ObjectPropertyFilter,
+        ],
+        _ => base.ParametersOf(scope),
+    };
 }
