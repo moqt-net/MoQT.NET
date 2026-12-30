@@ -108,16 +108,8 @@ internal sealed class QuicListener : IDisposable
         return 0;
     }
 
-    private static unsafe IPAddress RemoteAddress(void* info)
-    {
-        // QUIC_NEW_CONNECTION_INFO holds the version, then the local and remote QUIC_ADDR pointers, so the remote one is the third word.
-        byte* address = *(byte**)((byte*)info + (2 * sizeof(nint)));
-
-        // A QUIC_ADDR is a native sockaddr. Its family is the first two bytes: AF_INET is 2 everywhere, and anything else is an IPv6 address.
-        return *(ushort*)address == 2
-            ? new IPAddress(new ReadOnlySpan<byte>(address + 4, 4))
-            : new IPAddress(new ReadOnlySpan<byte>(address + 8, 16));
-    }
+    private static unsafe IPAddress RemoteAddress(MsQuic.NewConnectionInfo* info) =>
+        ConnectionLimit.ReadAddress(new ReadOnlySpan<byte>((byte*)info->RemoteAddress, MsQuic.AddressSize), OperatingSystem.IsMacOS());
 
     private unsafe ushort Start(IPEndPoint address)
     {

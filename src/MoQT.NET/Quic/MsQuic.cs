@@ -196,8 +196,16 @@ internal static unsafe class MsQuic
         public const int NewConnection = 0;
 
         public int Type;
-        public void* Info;
+        public NewConnectionInfo* Info;
         public nint Connection;
+    }
+
+    /// <summary>The first fields of QUIC_NEW_CONNECTION_INFO. The rest, about the client's name and ALPN, isn't needed here.</summary>
+    public struct NewConnectionInfo
+    {
+        public uint QuicVersion;
+        public nint LocalAddress; // A QUIC_ADDR*.
+        public nint RemoteAddress; // A QUIC_ADDR*.
     }
 
     /// <summary>QUIC_CONNECTION_EVENT.</summary>

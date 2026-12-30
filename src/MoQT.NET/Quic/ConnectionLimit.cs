@@ -50,6 +50,19 @@ internal sealed class ConnectionLimit(int? maxTotal, int? maxPerAddress)
         }
     }
 
+    /// <summary>
+    /// Reads a client's address from a native sockaddr. On macOS and other BSDs it starts with a length byte and then a one-byte family;
+    /// elsewhere the family is the first two bytes. The address itself is at the same offset either way.
+    /// </summary>
+    internal static IPAddress ReadAddress(ReadOnlySpan<byte> sockaddr, bool hasLengthByte)
+    {
+        int family = hasLengthByte ? sockaddr[1] : BinaryPrimitives.ReadUInt16LittleEndian(sockaddr);
+
+        return family == 2 // AF_INET; AF_INET6 is a different number on each system, so anything else is an IPv6 address.
+            ? new IPAddress(sockaddr.Slice(4, 4))
+            : new IPAddress(sockaddr.Slice(8, 16));
+    }
+
     // An IPv6 client counts against its /64, the first eight bytes, so one machine can't get around the limit. An IPv4 client counts as itself.
     private static (AddressFamily Family, ulong High, ulong Low) KeyOf(IPAddress address)
     {
