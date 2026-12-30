@@ -49,12 +49,14 @@ internal static unsafe class MsQuic
 
     private const uint ApiVersion = 2;
 
+    private static readonly Version s_minVersion = new(2, 4, 3); // The first with StreamMultiReceive. An older one ignores that setting without a word.
+
     public static readonly ApiTable* Api = Open();
 
     /// <summary>MsQuic's worker threads, shared by every connection in the process.</summary>
     public static readonly nint Registration = OpenRegistration();
 
-    /// <summary>Loads MsQuic, and says what to do if it isn't there. Whoever needs it first calls this.</summary>
+    /// <summary>Loads MsQuic, and says what to do if it isn't there or too old. Whoever needs it first calls this.</summary>
     public static void Load()
     {
         try
@@ -66,14 +68,19 @@ internal static unsafe class MsQuic
             throw new QuicException(
                 "MsQuic 2 doesn't load. On Linux and macOS, install libmsquic. On Windows, msquic.dll comes with .NET.", inner: e.InnerException);
         }
-    }
 
-    public static Version GetVersion()
-    {
         uint* parts = stackalloc uint[4];
         uint size = 4 * sizeof(uint);
         ThrowIfFailed(Api->GetParam(0, LibraryVersion, &size, parts), "Reading MsQuic's version");
-        return new((int)parts[0], (int)parts[1], (int)parts[2]);
+        ThrowIfTooOld(new((int)parts[0], (int)parts[1], (int)parts[2]));
+    }
+
+    public static void ThrowIfTooOld(Version version)
+    {
+        if (version < s_minVersion)
+        {
+            throw new QuicException($"MsQuic {version} is too old. MoQT.NET needs {s_minVersion} or later.");
+        }
     }
 
     public static void ThrowIfFailed(int status, string action)

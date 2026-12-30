@@ -58,17 +58,17 @@ public class QuicConfigurationTests
         Assert.Equal((0ul, 0ul, 0u), (unlimited.HandshakeIdleTimeout, unlimited.IdleTimeout, unlimited.KeepAliveInterval)); // Which is how MsQuic says it.
     }
 
-    // Without a word, an older MsQuic would go on with Cubic.
+    // An older MsQuic would go on without a word, but hand over nothing more of a stream while some of it waits to be read.
     [Theory]
-    [InlineData("2.1.8", CongestionControl.Bbr, false)]
-    [InlineData("2.2.0", CongestionControl.Bbr, true)]
-    [InlineData("2.0.0", CongestionControl.Cubic, true)]
-    public void Bbr_needs_a_version_of_MsQuic_that_has_it(string version, CongestionControl congestionControl, bool hasIt)
+    [InlineData("2.4.2", false)]
+    [InlineData("2.4.3", true)]
+    [InlineData("2.10.0", true)]
+    public void An_older_MsQuic_is_refused(string version, bool isEnough)
     {
-        Exception? error = Record.Exception(() => QuicConfiguration.ThrowIfMissing(congestionControl, Version.Parse(version)));
+        Exception? error = Record.Exception(() => MsQuic.ThrowIfTooOld(Version.Parse(version)));
 
-        Assert.Equal(hasIt, error is null);
-        Assert.True(hasIt || (error is QuicException && error.Message.Contains(version, StringComparison.Ordinal)));
+        Assert.Equal(isEnough, error is null);
+        Assert.True(isEnough || (error is QuicException && error.Message.Contains(version, StringComparison.Ordinal) && error.Message.Contains("2.4.3", StringComparison.Ordinal)));
     }
 
     // Windows does the TLS part in another process, so that process needs the key.

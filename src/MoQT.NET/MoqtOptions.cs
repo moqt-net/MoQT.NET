@@ -181,9 +181,6 @@ public sealed class MoqtOptions
     } = 256 << 10;
 
     /// <summary>How this side finds out how fast it can send. The default is <see cref="CongestionControl.Cubic"/>.</summary>
-    /// <remarks>
-    /// With <see cref="CongestionControl.Bbr"/>, connecting or listening fails with a <see cref="MoqtException"/> if the MsQuic on this machine doesn't have it.
-    /// </remarks>
     public CongestionControl CongestionControl
     {
         get;

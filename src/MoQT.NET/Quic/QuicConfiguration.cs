@@ -17,7 +17,6 @@ internal sealed unsafe class QuicConfiguration : IDisposable
     private QuicConfiguration(MoqtOptions options, MsQuic.CredentialConfig credential)
     {
         MsQuic.Load();
-        ThrowIfMissing(options.CongestionControl, MsQuic.GetVersion());
         nint handle;
         MsQuic.Settings settings = new()
         {
@@ -31,7 +30,7 @@ internal sealed unsafe class QuicConfiguration : IDisposable
             PeerBidirectionalStreams = (ushort)options.MaxInboundBidirectionalStreams,
             PeerUnidirectionalStreams = (ushort)options.MaxInboundUnidirectionalStreams,
             Flags = MsQuic.Settings.DatagramReceiveFlag,
-            MoreFlags = MsQuic.Settings.StreamMultiReceiveFlag, // Hands over bytes while others count as untaken. MsQuic can only do it since version 2.4.
+            MoreFlags = MsQuic.Settings.StreamMultiReceiveFlag, // Hands over bytes while others count as untaken.
             UnidirectionalStreamWindow = (uint)options.StreamWindow,
         };
         MsQuic.Buffer[] names = ToAlpns(options.Drafts, isServer: (credential.Flags & ClientFlag) == 0);
@@ -55,15 +54,6 @@ internal sealed unsafe class QuicConfiguration : IDisposable
     }
 
     public nint Handle { get; }
-
-    /// <summary>Checks the version, because an older MsQuic would go on with Cubic without a word.</summary>
-    public static void ThrowIfMissing(CongestionControl congestionControl, Version version)
-    {
-        if (congestionControl == CongestionControl.Bbr && version < new Version(2, 2))
-        {
-            throw new QuicException($"BBR needs MsQuic 2.2 or later, and this is version {version}.");
-        }
-    }
 
     /// <param name="options">With a certificate to trust, MsQuic leaves the check to the connection.</param>
     public static QuicConfiguration ForClient(MoqtOptions options) =>

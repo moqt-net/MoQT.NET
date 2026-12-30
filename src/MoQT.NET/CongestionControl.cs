@@ -11,7 +11,7 @@ public enum CongestionControl
     /// <summary>
     /// Goes by how fast data arrives, and hardly by lost packets. This suits video over links that lose about 1 in 100 or more,
     /// where Cubic can fall far behind. Without losses, a few objects arrive later than with Cubic.
-    /// Microsoft calls it a preview in MsQuic, so it can still change. It needs MsQuic 2.2 or later.
+    /// Microsoft calls it a preview in MsQuic, so it can still change.
     /// </summary>
     Bbr = 1,
 }
