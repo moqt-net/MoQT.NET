@@ -56,7 +56,7 @@ For one load, like live video over a line with 20 ms one way, 1% of packets lost
 ## How it measures
 
 - The programs count what the application gets, not packets. They share the counts through a file in `/dev/shm`, so nothing is printed or sent during a run.
-- Without a rate, the publisher writes as fast as it can, but stays at most 4 MiB ahead of the slowest subscriber, or 1.6 MB with small objects. With a rate, the delay is from writing an object to reading it.
+- Without a rate, the publisher writes as fast as it can, but stays at most 4 MiB ahead of the slowest subscriber. With small objects, it's 400 kB in some runs and 1.6 MB in others, and the table has the better one for each library. With a rate, the delay is from writing an object to reading it.
 - `net/link.c` simulates the line, because not every kernel can do it with `tc`. The same `--seed` gives the same pattern of losses.
 - `net/ipv4.c` lets MsQuic and the Rust programs work without IPv6. It's used everywhere, so that every library runs over IPv4.
 

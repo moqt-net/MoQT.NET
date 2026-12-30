@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The runs for the table in the README: ./readme.py run <results.jsonl> [rounds] [rounds with losses], then ./readme.py table <results.jsonl>
 
-The runs take about 35 minutes with 5 and 10 rounds. Leave the machine alone meanwhile."""
+The runs take about 40 minutes with 5 and 10 rounds. Leave the machine alone meanwhile."""
 import collections
 import json
 import statistics
@@ -12,16 +12,22 @@ from harness import spread
 
 NAMES = {"moqt-net": "MoQT.NET", "moq-dev": "moq-dev/moq", "moq-rs": "cloudflare/moq-rs", "go": "mengelbart/moqtransport"}
 SMALL = {"size": 160, "group": 50, "window": 1_600_000}
+SMALL_CLOSE = {**SMALL, "window": 400_000}
 VIDEO = {"size": 20_000, "group": 60}
 LOADS = {
     "small": SMALL,
+    "small-close": SMALL_CLOSE,
     "video": VIDEO,
     "far-video": {**VIDEO, "link": (50, 0, 200, 100), "warm": 4, "seconds": 6},
     "small-25": {**SMALL, "subs": 25},
+    "small-25-close": {**SMALL_CLOSE, "subs": 25},
     "video-25": {**VIDEO, "subs": 25},
     "audio-100": {"size": 160, "group": 1, "rate": 50, "subs": 100, "seconds": 6},
     "live-lossy": {**VIDEO, "rate": 60, "link": (20, 1, 50, 100), "warm": 3, "seconds": 12},
 }
+# How far the publisher may be ahead matters a lot with small objects, and each library is best with another value.
+# So the table has the better one of these for each.
+CLOSER = {"small": "small-close", "small-25": "small-25-close"}
 WITH_BBR = ("far-video", "live-lossy")
 ROWS = (
     ("small", "Small objects (160 bytes), objects/s", "objects", "{:,.0f}"),
@@ -64,6 +70,10 @@ def table(path):
         everything = runs[load, library, bbr]
         good = [run for run in everything if "error" not in run and run["mbit"] > 0]
         check(load, library, everything, good)
+        if load in CLOSER:
+            closer = [run for run in runs[CLOSER[load], library, bbr] if "error" not in run]
+            check(CLOSER[load], library, runs[CLOSER[load], library, bbr], closer)
+            good = max(good, closer, key=lambda some: statistics.median(run[key] for run in some) if some else 0)
         return spread([run[key] for run in good], form) if good else "-"
 
     print("| | " + " | ".join(NAMES.values()) + " |")
@@ -73,11 +83,11 @@ def table(path):
     print("\nMoQT.NET with BBR:", cell("far-video", "moqt-net", "mbit", "{:,.0f}", True), "Mbit/s over the long line, and",
           cell("live-lossy", "moqt-net", "p99", "{:,.0f}", True), "ms with losses")
     print("\nMemory at its highest in MB, publisher / subscribers\n")
-    for load, name, _, _ in ROWS:
+    for load in LOADS:
         for library in NAMES:
             peaks = [run["memory"] for run in runs[load, library, False] if "memory" in run]
             if peaks:
-                print(f"{load:12}{library:10}" + " / ".join(f"{statistics.median(side):,.0f}" for side in zip(*peaks)))
+                print(f"{load:16}{library:10}" + " / ".join(f"{statistics.median(side):,.0f}" for side in zip(*peaks)))
 
 
 def check(load, library, everything, good):

@@ -106,9 +106,14 @@ class Programs:
     def wait_until_sending(self, all_shared):
         deadline = time.time() + 20
         while any(shared[WRITTEN] == 0 for shared in all_shared):
-            if time.time() > deadline or any(process.poll() is not None for process in self._processes):
+            self.check()
+            if time.time() > deadline:
                 raise RuntimeError(f"It didn't start. {self.log()}")
             time.sleep(0.01)
+
+    def check(self):
+        if any(process.poll() is not None for process in self._processes):
+            raise RuntimeError(f"A program ended too early. {self.log()}")
 
     def log(self):
         self._log.seek(0)

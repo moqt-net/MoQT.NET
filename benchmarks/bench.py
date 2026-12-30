@@ -35,6 +35,7 @@ def run(library, size, group, rate=0, subs=1, window=4 << 20, warm=2, seconds=5,
         processes = [publisher, subscriber]
         before = snapshot(shared, subs, processes)
         time.sleep(seconds)
+        programs.check()
         after = snapshot(shared, subs, processes)
         took = after["time"] - before["time"]
         result = {
