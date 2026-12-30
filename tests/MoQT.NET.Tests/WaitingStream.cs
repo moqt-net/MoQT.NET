@@ -2,10 +2,11 @@ using System.Threading.Tasks.Sources;
 
 namespace MoQT.NET.Tests;
 
-/// <summary>Makes each read wait for a single byte, and goes on with the reader as soon as that comes.</summary>
-internal sealed class WaitingStream : ITransportStream, IValueTaskSource<int>
+/// <summary>Makes each read wait for a single byte, and goes on with the reader as soon as that comes. Writes wait too, for <see cref="FinishWrite"/>.</summary>
+internal sealed class WaitingStream : ITransportStream, IValueTaskSource<int>, IValueTaskSource
 {
     private ManualResetValueTaskSourceCore<int> _read;
+    private ManualResetValueTaskSourceCore<int> _write;
     private Memory<byte> _buffer;
 
     public bool IsBidirectional => false;
@@ -32,7 +33,13 @@ internal sealed class WaitingStream : ITransportStream, IValueTaskSource<int>
         return new(this, _read.Version);
     }
 
-    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream) => throw new NotSupportedException();
+    public void FinishWrite() => _write.SetResult(0);
+
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
+    {
+        _write.Reset();
+        return new(this, _write.Version);
+    }
 
     public void Reset(ulong errorCode) => throw new NotSupportedException();
 
@@ -40,8 +47,15 @@ internal sealed class WaitingStream : ITransportStream, IValueTaskSource<int>
 
     int IValueTaskSource<int>.GetResult(short token) => _read.GetResult(token);
 
+    void IValueTaskSource.GetResult(short token) => _write.GetResult(token);
+
     ValueTaskSourceStatus IValueTaskSource<int>.GetStatus(short token) => _read.GetStatus(token);
+
+    ValueTaskSourceStatus IValueTaskSource.GetStatus(short token) => _write.GetStatus(token);
 
     void IValueTaskSource<int>.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
         _read.OnCompleted(continuation, state, token, flags);
+
+    void IValueTaskSource.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags) =>
+        _write.OnCompleted(continuation, state, token, flags);
 }

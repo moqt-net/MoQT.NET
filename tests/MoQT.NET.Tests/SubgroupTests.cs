@@ -147,6 +147,44 @@ public class SubgroupTests
         await Assert.ThrowsAsync<OverflowException>(async () => await writer.WriteAsync(0, default));
     }
 
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(16 << 10, 1)]
+    [InlineData((16 << 10) + 1, 2)] // This one isn't copied.
+    [InlineData((64 << 10) + 1, 3)]
+    public async Task A_small_object_takes_a_single_write(int size, int expected)
+    {
+        int writes = 0;
+        int sent = 0;
+        var writer = new SubgroupWriter(new TestStream([], atATime: 0, () => writes++), Header(hasProperties: false), length => sent += length);
+
+        await writer.WriteAsync(0, new byte[size]);
+
+        Assert.Equal((expected, size), (writes, sent));
+    }
+
+#if DEBUG
+    [Fact(Skip = "The compiler makes async methods allocate in debug builds.")]
+#else
+    [Fact]
+#endif
+    public async Task A_group_gives_its_memory_back()
+    {
+        const int Groups = 1000;
+        var stream = new TestStream([], atATime: 0);
+        byte[] payload = new byte[10_000];
+        long before = GC.GetAllocatedBytesForCurrentThread();
+
+        for (int i = 0; i < Groups; i++)
+        {
+            var writer = new SubgroupWriter(stream, Header(hasProperties: false));
+            await writer.WriteAsync(0, payload);
+            await writer.EndAsync();
+        }
+
+        Assert.InRange((GC.GetAllocatedBytesForCurrentThread() - before) / Groups, 0, 1000);
+    }
+
 #if DEBUG
     [Fact(Skip = "The compiler makes async methods allocate in debug builds.")]
 #else
