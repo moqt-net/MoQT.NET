@@ -3,7 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace MoQT.NET;
 
 /// <summary>
-/// Sends what an application publishes to one subscriber. Each group has a queue of its own, so that one doesn't hold up the next.
+/// Sends what an application publishes to one subscriber. Each group has a queue of its own, and by default, they take turns.
 /// The track's lock protects everything here but the asynchronous methods.
 /// </summary>
 [SuppressMessage("Design", "CA1001", Justification = "A timer that isn't set has nothing to dispose of.")]
@@ -13,6 +13,7 @@ internal sealed class TrackSubscriber
     private const int GroupCost = 2 << 10;
 
     private readonly Dictionary<GroupWriter, (GroupQueue Queue, Task Sending)> _groups = [];
+    private readonly List<GroupQueue> _turns = []; // Those with objects that wait. The one that started first can send.
     private readonly TaskCompletionSource<Publication?> _publication = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly PublishedTrack _track;
     private readonly CancellationTokenSource _asking;
@@ -65,13 +66,24 @@ internal sealed class TrackSubscriber
     {
         if (!_groups.TryGetValue(group, out (GroupQueue Queue, Task) open))
         {
-            GroupQueue queue = _lastGroup = new(_track.Time, _lastGroup?.Started);
+            GroupQueue queue = _lastGroup = new(_track.Time, _lastGroup?.Started) { Number = _lastGroup?.Number + 1 ?? 0 };
             open = _groups[group] = (queue, SendAsync(group, queue));
         }
 
         while (_track.IsLive && _waiting - _largest >= _track.MaxSubscriberBuffer)
         {
             GiveUp(_groups.Where(group => group.Value.Queue.Cost > 0).MinBy(group => group.Key.Id).Value.Queue);
+        }
+
+        if (!open.Queue.GivenUp.IsCompleted && open.Queue.Waiting++ == 0)
+        {
+            int index = _turns.Count;
+            while (index > 0 && _turns[index - 1].Number > open.Queue.Number)
+            {
+                index--;
+            }
+
+            _turns.Insert(index, open.Queue);
         }
 
         int cost = ObjectCost + item.Payload.Length;
@@ -108,7 +120,27 @@ internal sealed class TrackSubscriber
         return Task.WhenAll(_groups.Values.Select(group => group.Sending));
     }
 
-    public void OnSent(GroupQueue queue, QueuedObject item) => Free(queue, ObjectCost + item.Payload.Length);
+    /// <summary>Returns null if a group can send its next object now. Otherwise, the result completes when it can, or when it was given up.</summary>
+    public Task? WaitForTurn(GroupQueue queue)
+    {
+        if (_track.GroupScheduling == GroupScheduling.SideBySide || queue.GivenUp.IsCompleted || _turns[0] == queue
+            || _publication.Task.Result is null or { WantsNewestFirst: true })
+        {
+            return null;
+        }
+
+        queue.Turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return queue.Turn.Task;
+    }
+
+    public void OnSent(GroupQueue queue, QueuedObject item)
+    {
+        Free(queue, ObjectCost + item.Payload.Length);
+        if (!queue.GivenUp.IsCompleted && --queue.Waiting == 0)
+        {
+            PassTurn(queue);
+        }
+    }
 
     public void OnSent(GroupWriter group)
     {
@@ -186,6 +218,14 @@ internal sealed class TrackSubscriber
         _waiting -= queue.Cost;
         queue.Cost = 0;
         queue.GiveUp();
+        queue.Turn?.TrySetResult();
+        PassTurn(queue);
+    }
+
+    private void PassTurn(GroupQueue queue)
+    {
+        _turns.Remove(queue);
+        _turns.FirstOrDefault()?.Turn?.TrySetResult();
     }
 
     private void Free(GroupQueue queue, int cost)
@@ -224,7 +264,8 @@ internal sealed class TrackSubscriber
         await queue.SendAsync(
             first => publication?.OpenSubgroup(
                 group.Id, priority: _track.Priority, startsSubgroup: first.Id == 0, endsGroup: true, onPartSent: length => _track.OnPartSent(this, length)),
-            item => _track.OnSent(this, queue, item)).ConfigureAwait(false);
+            item => _track.OnSent(this, queue, item),
+            () => _track.WaitForTurn(this, queue)).ConfigureAwait(false);
         _track.OnSent(this, group);
     }
 }

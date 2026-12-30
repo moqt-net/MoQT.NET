@@ -112,6 +112,8 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
     /// <remarks>
     /// These come in the same order as in the other loop, and you can read several at once. Read each to its end or cancel it, because what's left
     /// of it holds the publisher back. If one can't be read to its end, only that reader throws, and this loop goes on.
+    /// A publisher can send the oldest group first, and by default, a <see cref="PublishedTrack"/> does. While you leave more than
+    /// <see cref="MoqtOptions.MaxUnreadBytesPerStream"/> of an older group unread, newer ones may not arrive then.
     /// </remarks>
     /// <param name="cancellationToken">Stops the loop, but not the readers that it has returned. Another loop can go on after it.</param>
     /// <exception cref="MoqtException">The subscription has ended before the track.</exception>
