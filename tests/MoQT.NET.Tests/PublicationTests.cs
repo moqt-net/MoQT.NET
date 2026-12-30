@@ -329,7 +329,7 @@ public class PublicationTests
         (Publication publication, Subscription subscription) = await SubscribeAsync(new());
 
         SubgroupSender sender = publication.OpenSubgroup(groupId: 3, hasProperties: true);
-        await sender.WriteAsync(0, new byte[] { 0xaa }, properties: new byte[] { 0x0e, 0x05 });
+        await sender.WriteAsync(0, new byte[] { 0xaa }, properties: new byte[] { 0x20, 0x05 });
         await sender.WriteAsync(4, default, ObjectStatus.EndOfGroup);
         await sender.EndAsync();
         await publication.EndAsync(PublishDoneStatus.TrackEnded, "end");
@@ -337,7 +337,7 @@ public class PublicationTests
         SubgroupReader reader = Assert.Single(await subscription.ReadSubgroupsAsync(Cancel).ToArrayAsync(Cancel));
         Assert.Equal((3ul, 0ul, (byte?)128, true), (reader.Header.GroupId, reader.Header.SubgroupId!.Value, reader.Header.Priority, reader.Header.StartsSubgroup));
         Assert.True(await reader.ReadAsync());
-        Assert.Equal([0x0e, 0x05], reader.Properties.ToArray());
+        Assert.Equal([0x20, 0x05], reader.Properties.ToArray());
         Assert.False(await reader.ReadAsync());
         Assert.Equal((4ul, ObjectStatus.EndOfGroup), (reader.ObjectId, reader.Status));
         Assert.Equal(1ul, (await subscription.Done)!.StreamCount);

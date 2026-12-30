@@ -1,6 +1,6 @@
 namespace MoQT.NET;
 
-/// <summary>Why a request failed. Drafts 18 and 22 name more of them in the section "Request Error Codes".</summary>
+/// <summary>Why a request failed. Drafts 18, 22 and 23 name more of them in the section "Request Error Codes".</summary>
 public enum RequestError : ulong
 {
     /// <summary>Something went wrong that has no code of its own.</summary>

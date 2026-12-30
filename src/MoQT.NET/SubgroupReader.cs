@@ -169,10 +169,7 @@ public sealed class SubgroupReader
 
         _propertiesLength = (int)length;
         ReadOnlyMemory<byte> properties = await _reader.ReadBytesAsync(_propertiesLength).ConfigureAwait(false);
-        if (new MessageReader(properties.Span, SessionError.MalformedObject).SkipProperties())
-        {
-            throw new MalformedTrackException("An object has a property that only a track can have."); // Section "Mandatory Track Properties"
-        }
+        new MessageReader(properties.Span, SessionError.MalformedObject).SkipProperties(onObject: true);
 
         if (_properties.Length < _propertiesLength)
         {

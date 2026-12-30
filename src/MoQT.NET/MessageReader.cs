@@ -138,19 +138,56 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body, SessionError malforme
 
     /// <summary>
     /// Drafts 18 and 22, section "Track and Object Properties": keys and values up to the end.
-    /// Returns whether one of them is a mandatory track property. This library knows none of those.
+    /// Throws if the track is malformed: a property this library knows is there twice, or a track-only
+    /// one is on an object. Returns whether an unknown mandatory track property is there, which this
+    /// library knows none of, so a track that has one can't be forwarded.
     /// </summary>
-    public bool SkipProperties()
+    /// <param name="onObject">Whether these are an object's properties, where a track-only property is malformed.</param>
+    public bool SkipProperties(bool onObject = false)
     {
         bool hasMandatory = false;
+        byte known = 0;
         _lastKey = 0;
         while (!IsAtEnd)
         {
             ulong key = ReadKey();
+            if (KnownProperty(key) is { } bit)
+            {
+                if ((known & bit) != 0)
+                {
+                    throw new MalformedTrackException("A track has a property that this library knows twice."); // Section "Track and Object Properties"
+                }
+
+                known |= bit;
+                if (onObject && key == (ulong)PropertyType.DefaultPublisherPriority) // The one property this library knows that only a track can have.
+                {
+                    throw new MalformedTrackException("An object has a property that only a track can have.");
+                }
+            }
+            else if (key is >= FirstMandatoryProperty and <= LastMandatoryProperty && !IsGrease(key)) // Section "Mandatory Track Properties": grease values in the range don't count.
+            {
+                hasMandatory = true;
+                if (onObject)
+                {
+                    throw new MalformedTrackException("An object has a property that only a track can have.");
+                }
+            }
+
             SkipValue(key);
-            hasMandatory |= key is >= FirstMandatoryProperty and <= LastMandatoryProperty;
         }
 
         return hasMandatory;
     }
+
+    // Section "Grease": values follow 0x7f * N + 0x9d, and carry no meaning.
+    private static bool IsGrease(ulong key) => key >= 0x9D && (key - 0x9D) % 0x7F == 0;
+
+    // The three properties this library knows, each as its own bit, so a repeat can be caught.
+    private static byte? KnownProperty(ulong key) => (PropertyType)key switch
+    {
+        PropertyType.ObjectDeliveryTimeout => 1,
+        PropertyType.SubgroupDeliveryTimeout => 2,
+        PropertyType.DefaultPublisherPriority => 4,
+        _ => null,
+    };
 }

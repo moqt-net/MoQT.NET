@@ -629,7 +629,17 @@ public sealed class MoqtSession : IAsyncDisposable
             throw new RequestException(new(RequestError.Uninterested, "This side doesn't take offers."));
         }
 
-        if (new MessageReader(message.Properties).SkipProperties())
+        bool hasMandatory;
+        try
+        {
+            hasMandatory = new MessageReader(message.Properties).SkipProperties();
+        }
+        catch (MalformedTrackException e)
+        {
+            throw new RequestException(new(RequestError.InternalError, e.Message)); // Section "Malformed Tracks": the offer can't be taken.
+        }
+
+        if (hasMandatory)
         {
             throw new RequestException(new(RequestError.UnsupportedExtension, "The track has an unknown mandatory property."));
         }
