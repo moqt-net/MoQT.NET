@@ -1,7 +1,17 @@
 namespace MoQT.NET;
 
-internal sealed class MoqtDraft22() : MoqtDraft(22)
+internal class MoqtDraft22 : MoqtDraft
 {
+    public MoqtDraft22()
+        : base(22)
+    {
+    }
+
+    private protected MoqtDraft22(int number)
+        : base(number)
+    {
+    }
+
     // Section "Delivery Timeouts and Data Reliability"
     internal override bool HasTimeoutsOnObjects => true;
 

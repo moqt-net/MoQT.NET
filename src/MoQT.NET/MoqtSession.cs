@@ -128,7 +128,7 @@ public sealed class MoqtSession : IAsyncDisposable
         ITransportConnection connection, bool isServer, SetupMessage setup, CancellationToken cancellationToken, MoqtOptions? options = null)
     {
         var session = new MoqtSession(connection, isServer, options ?? new() { AcceptsOffers = true });
-        var writer = new MessageWriter();
+        var writer = new MessageWriter(session.Draft);
         setup.Write(writer);
         _ = session.RunAsync(session.OpenControlStreamAsync(writer));
         _ = session.RunAsync(session.AcceptStreamsAsync());
@@ -322,7 +322,7 @@ public sealed class MoqtSession : IAsyncDisposable
         }
 
         ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: true, RequestStream.Priority, cancellationToken).ConfigureAwait(false);
-        var request = new RequestStream(stream, _isServer);
+        var request = new RequestStream(stream, _isServer, draft: _connection.Draft);
         using CancellationTokenRegistration giveUp = cancellationToken.UnsafeRegister(static request => ((RequestStream)request!).Cancel(), request);
         try
         {
@@ -448,7 +448,7 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             if (_streamCount - 1 <= _options.MaxWaitingStreams)
             {
-                await ReadStreamAsync(stream, new TransportReader(stream), earlier, handedOn).ConfigureAwait(false);
+                await ReadStreamAsync(stream, new TransportReader(stream, _connection.Draft), earlier, handedOn).ConfigureAwait(false);
                 return;
             }
 
@@ -498,7 +498,7 @@ public sealed class MoqtSession : IAsyncDisposable
         else if (type is { } request && RequestStream.IsType(request) && stream.IsBidirectional)
         {
             await _peerSetup.Task.ConfigureAwait(false);
-            await ReadRequestAsync(new RequestStream(stream, _isServer, reader), request, await reader.ReadBodyAsync().ConfigureAwait(false)).ConfigureAwait(false);
+            await ReadRequestAsync(new RequestStream(stream, _isServer, reader, _connection.Draft), request, await reader.ReadBodyAsync().ConfigureAwait(false)).ConfigureAwait(false);
         }
         else if (type == PaddingType && !stream.IsBidirectional)
         {

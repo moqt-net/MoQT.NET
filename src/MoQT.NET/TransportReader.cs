@@ -7,8 +7,9 @@ namespace MoQT.NET;
 /// Reads numbers and messages from a stream. Its buffer only grows to hold bytes that have arrived.
 /// The methods with a pooled builder run for each object, and use their memory again even when they have to wait.
 /// </summary>
-internal sealed class TransportReader(ITransportStream stream)
+internal sealed class TransportReader(ITransportStream stream, MoqtDraft? draft = null)
 {
+    private readonly bool _variableLength = draft?.HasVariableControlMessageLength ?? false;
     private byte[] _buffer = new byte[256];
     private int _start;
     private int _end;
@@ -42,11 +43,26 @@ internal sealed class TransportReader(ITransportStream stream)
 
     /// <summary>
     /// Reads the rest of a message, after its type. The body can be used until the next read.
-    /// Drafts 18 and 22, section "Control Messages".
+    /// The length is 16 bits in drafts 18 and 22, and a variable-length integer in draft 23 (sections "Control Messages").
     /// </summary>
     public async ValueTask<ReadOnlyMemory<byte>> ReadBodyAsync()
     {
-        int length = BinaryPrimitives.ReadUInt16BigEndian((await ReadBytesAsync(sizeof(ushort)).ConfigureAwait(false)).Span);
+        int length;
+        if (_variableLength)
+        {
+            ulong value = await ReadFieldAsync().ConfigureAwait(false);
+            if (value > ushort.MaxValue) // Longer than the default MAX_CONTROL_MESSAGE_SIZE of 65535.
+            {
+                throw new SessionException(SessionError.FieldLengthExceeded, "A control message is longer than the limit.");
+            }
+
+            length = (int)value;
+        }
+        else
+        {
+            length = BinaryPrimitives.ReadUInt16BigEndian((await ReadBytesAsync(sizeof(ushort)).ConfigureAwait(false)).Span);
+        }
+
         return await ReadBytesAsync(length).ConfigureAwait(false);
     }
 
