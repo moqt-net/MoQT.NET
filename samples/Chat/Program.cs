@@ -12,12 +12,21 @@ await File.WriteAllTextAsync(trustedFile, certificate.ExportCertificatePem());
 
 WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(args);
 Uri? relay = builder.Configuration["relay"] is { } address ? new(address) : null;
-builder.Services.AddMoqtServer<ChatHandler>(Port, certificate);
-var chat = new PublishedTrack(new(["moqt-net", "chat"], Guid.NewGuid().ToString())); // A name that nobody else uses at a public relay.
+var relayOptions = new MoqtOptions { Drafts = builder.Configuration["draft"] == "18" ? [MoqtDraft.Draft18] : [MoqtDraft.Draft22, MoqtDraft.Draft18] };
+var chat = new PublishedTrack(new(["moqt-net", "chat"], Guid.NewGuid().ToString("N"))); // A name that nobody else uses at a public relay.
 builder.Services.AddSingleton(chat);
-if (relay is not null)
+TrackName followedName = chat.Name;
+if (builder.Configuration["follow"] is { } name)
 {
-    builder.Services.AddHostedService(services => ActivatorUtilities.CreateInstance<RelayPublisher>(services, relay));
+    followedName = new(["moqt-net", "chat"], name); // The chat of another application, which this one only follows.
+}
+else
+{
+    builder.Services.AddMoqtServer<ChatHandler>(Port, certificate);
+    if (relay is not null)
+    {
+        builder.Services.AddHostedService(services => ActivatorUtilities.CreateInstance<RelayPublisher>(services, relay, relayOptions));
+    }
 }
 
 await using WebApplication app = builder.Build();
@@ -38,8 +47,9 @@ async IAsyncEnumerable<string> FollowAsync([EnumeratorCancellation] Cancellation
 {
     await using MoqtSession session = relay is null
         ? await MoqtSession.ConnectAsync(new($"moqt://localhost:{Port}"), new() { TrustedCertificateFile = trustedFile }, aborted)
-        : await MoqtSession.ConnectAsync(relay, cancellationToken: aborted);
-    await using SubscribedTrack followed = await session.SubscribeAsync(chat.Name, cancellationToken: aborted);
+        : await MoqtSession.ConnectAsync(relay, relayOptions, aborted);
+    Console.WriteLine($"Following {followedName} over {session.Draft}.");
+    await using SubscribedTrack followed = await session.SubscribeAsync(followedName, cancellationToken: aborted);
     await foreach (MoqtObject message in followed.WithCancellation(aborted))
     {
         yield return Encoding.UTF8.GetString(message.Payload.Span);
