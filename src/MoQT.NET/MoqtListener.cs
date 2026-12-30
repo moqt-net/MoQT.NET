@@ -87,7 +87,7 @@ public sealed class MoqtListener : IAsyncEnumerable<MoqtSession>, IAsyncDisposab
     {
         _listener.Dispose();
         _started.Writer.TryComplete();
-        KeyValuePair<QuicConnection, MoqtSession?>[] left = [.. _waiting];
+        KeyValuePair<QuicConnection, MoqtSession?>[] left = _waiting.ToArray(); // A spread would copy in two steps, and leave empty places if clients go in between.
         _waiting.Clear();
         await _over.CancelAsync().ConfigureAwait(false); // Those that are still starting close themselves.
         await Task.WhenAll(left.Select(one => one.Value?.CloseAsync() ?? one.Key.Closed)).ConfigureAwait(false);
