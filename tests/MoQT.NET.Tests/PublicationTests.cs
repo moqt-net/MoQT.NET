@@ -269,6 +269,21 @@ public class PublicationTests
         }
     }
 
+    // Draft 23, section "Fill Semantics": a fill fetch stream from an offer we don't serve is reset, not a reason to close the session.
+    [Fact]
+    public async Task Draft_23_resets_a_fill_fetch_stream()
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(23);
+        await OpenAsync("af0000", bidirectional: false); // The client's control stream; draft 23 frames the setup length as a variable-length integer.
+        MoqtSession session = await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel, new() { Time = _time });
+
+        await OpenAsync("05", bidirectional: false); // A fill fetch stream.
+
+        await OpenAsync("0307" + "00" + Track + "00"); // A normal subscribe still arrives, so the session stayed open.
+        _ = await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        Assert.False(session.Closed.IsCompleted);
+    }
+
     // Section "Session initialization": "Bidirectional streams MUST NOT begin with any other message type".
     [Theory]
     [InlineData("040002" + "0700", true, 0x303)]
