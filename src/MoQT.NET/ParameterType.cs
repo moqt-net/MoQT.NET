@@ -9,6 +9,7 @@ internal enum ParameterType : byte
     Expires = 0x08,
     LargestObject = 0x09,
     Forward = 0x10,
+    Paused = 0x11,
     SubscriberPriority = 0x20,
     LocationFilter = 0x21,
     GroupOrder = 0x22,

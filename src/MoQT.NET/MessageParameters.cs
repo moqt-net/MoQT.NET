@@ -70,7 +70,15 @@ internal sealed class MessageParameters
                 throw new SessionException(SessionError.InvalidParameter, $"A message has the parameter 0x{key:x}, which can't be there.");
             }
 
-            parameters._values.Add((type, ReadValue(ref reader, type, draft)));
+            object value = ReadValue(ref reader, type, draft);
+            if (type == draft.PauseParameter)
+            {
+                // Keep it internally as FORWARD, so the rest of the library asks one question. Draft 23's PAUSED is the opposite, so flip it.
+                value = (byte)(draft.OneMeansPaused ? 1 - (byte)value : (byte)value);
+                type = ParameterType.Forward;
+            }
+
+            parameters._values.Add((type, value));
             last = key;
         }
 
@@ -84,13 +92,21 @@ internal sealed class MessageParameters
         writer.WriteNumber((ulong)_values.Count);
         foreach ((ParameterType type, object value) in _values)
         {
-            if (!allowed.Contains(type))
+            ParameterType wire = type;
+            object written = value;
+            if (type == ParameterType.Forward && draft.PauseParameter != ParameterType.Forward)
             {
-                throw new NotSupportedException($"{draft} has no {type} in {scope}.");
+                wire = draft.PauseParameter; // Draft 23 writes it as PAUSED, with the opposite value.
+                written = (byte)(draft.OneMeansPaused ? 1 - (byte)value : (byte)value);
             }
 
-            writer.WriteKey((ulong)type);
-            switch (value)
+            if (!allowed.Contains(wire))
+            {
+                throw new NotSupportedException($"{draft} has no {wire} in {scope}.");
+            }
+
+            writer.WriteKey((ulong)wire);
+            switch (written)
             {
                 case ulong number:
                     writer.WriteNumber(number);
@@ -130,7 +146,7 @@ internal sealed class MessageParameters
     private static object ReadValue(ref MessageReader reader, ParameterType type, MoqtDraft draft) => type switch
     {
         ParameterType.LargestObject => new Location(reader.ReadNumber(), reader.ReadNumber()),
-        ParameterType.Forward or ParameterType.IncludeProperties => reader.ReadByte(0, 1),
+        ParameterType.Forward or ParameterType.Paused or ParameterType.IncludeProperties => reader.ReadByte(0, 1),
         ParameterType.SubscriberPriority => reader.ReadByte(0, byte.MaxValue),
         ParameterType.GroupOrder => reader.ReadByte(1, 2),
         ParameterType.LocationFilter => draft.ReadFilter(ref reader),
