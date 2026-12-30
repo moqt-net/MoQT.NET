@@ -1,7 +1,7 @@
 namespace MoQT.NET;
 
 /// <summary>The other side asks for a track, and waits until you accept or reject that. Only the first answer counts.</summary>
-/// <remarks>If whoever asked has left by then, both do nothing. Drafts 18 and 22, section "SUBSCRIBE".</remarks>
+/// <remarks>If whoever asked has left by then, both do nothing. Drafts 18, 22 and 23, section "SUBSCRIBE".</remarks>
 public sealed class SubscribeRequest
 {
     private readonly RequestStream _request;

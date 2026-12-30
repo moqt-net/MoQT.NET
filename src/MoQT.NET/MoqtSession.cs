@@ -6,7 +6,7 @@ using MoQT.NET.Quic;
 namespace MoQT.NET;
 
 /// <summary>A connection to another side that speaks MoQT, like a relay. Dispose of it to end it.</summary>
-/// <remarks>Drafts 18 and 22, section "Session initialization": each side opens a control stream, which starts with its setup message.</remarks>
+/// <remarks>Drafts 18, 22 and 23, section "Session initialization": each side opens a control stream, which starts with its setup message.</remarks>
 public sealed class MoqtSession : IAsyncDisposable
 {
     private const int DefaultPort = 443; // Section "MOQT URI Scheme"
@@ -169,7 +169,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// Asks the other side to move to a new session, for example before a server restarts. Its new requests are turned down from here on.
     /// Completes when it has closed this session, or closes it when the time is up. To close it any earlier, dispose of it.
     /// </summary>
-    /// <remarks>Drafts 18 and 22, section "GOAWAY".</remarks>
+    /// <remarks>Drafts 18, 22 and 23, section "GOAWAY".</remarks>
     /// <param name="timeout">How long the other side has, or null for as long as it needs.</param>
     /// <param name="newServer">Where the new session is, like moqt://relay.example.com/app, or null if that's where this one is. Only a server can name one.</param>
     /// <exception cref="InvalidOperationException">The other side was asked before.</exception>
@@ -214,6 +214,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="cancellationToken">Gives up on an answer.</param>
     /// <exception cref="RequestException">The other side doesn't have the track, or doesn't allow it.</exception>
     /// <exception cref="MoqtException">The session has ended.</exception>
+    /// <exception cref="InvalidOperationException">The track's name is empty and the session uses draft 23.</exception>
     public async Task<SubscribedTrack> SubscribeAsync(TrackName track, Delivery? delivery = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(track);
@@ -261,6 +262,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="cancellationToken">Gives up on an answer.</param>
     /// <exception cref="RequestException">The other side doesn't want the track, or its answer has held up the track for longer than <see cref="PublishedTrack.SubscriberTimeout"/>.</exception>
     /// <exception cref="MoqtException">The session has ended.</exception>
+    /// <exception cref="InvalidOperationException">The track's name is empty and the session uses draft 23.</exception>
     public async Task PublishAsync(PublishedTrack track, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(track);

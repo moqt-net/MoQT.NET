@@ -100,7 +100,7 @@ The port is a UDP port, so open it for UDP in the firewall.
 
 ## Browsers
 
-Web pages connect to the same port over WebTransport, at an address like `https://example.com:4443`, with a JavaScript library for draft 18 or 22. All websites are refused until you list them:
+Web pages connect to the same port over WebTransport, at an address like `https://example.com:4443`, with a JavaScript library for draft 18, 22 or 23. All websites are refused until you list them:
 
 ```csharp
 builder.Services.AddMoqtServer<CameraHandler>(4443, certificate, new MoqtOptions { AllowedOrigins = ["https://example.com"] });
@@ -141,7 +141,7 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 
 | Setting | What it means | Default |
 |---|---|---|
-| `Drafts` | The versions of MoQT to offer. Both sides use the newest one that they share. | 22 and 18 |
+| `Drafts` | The versions of MoQT to offer. Both sides use the newest one that they share. | 23, 22 and 18 |
 | `AcceptsOffers` | Whether the other side can offer you tracks. | no |
 | `AllowedOrigins` | The websites whose pages can connect. Only for servers. | not set |
 | `TrustedCertificateFile` | A PEM file with a certificate to trust in place of the system's. Only for clients. | not set |

@@ -23,7 +23,9 @@ public class GuideTests
         int size when size >= 1 << 10 && size % (1 << 10) == 0 => $"{size >> 10} KiB",
         int or byte => $"{value}",
         Enum => $"`{value}`",
-        IReadOnlyList<MoqtDraft> drafts => string.Join(" and ", drafts.Select(draft => draft.Number)),
+        IReadOnlyList<MoqtDraft> drafts => drafts.Count == 1
+            ? $"{drafts[0].Number}"
+            : $"{string.Join(", ", drafts.Take(drafts.Count - 1).Select(draft => draft.Number))} and {drafts[^1].Number}",
         _ => throw new NotSupportedException($"{value} has no words here."),
     };
 }

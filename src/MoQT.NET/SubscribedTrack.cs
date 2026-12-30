@@ -248,7 +248,7 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
         return _buffer.AsMemory(0, size);
     }
 
-    /// <summary>Drafts 18 and 22, section "PUBLISH_DONE": only TRACK_ENDED means that there is nothing more.</summary>
+    /// <summary>Drafts 18, 22 and 23, section "PUBLISH_DONE": only TRACK_ENDED means that there is nothing more.</summary>
     private async Task ThrowIfBrokenAsync()
     {
         PublishDoneMessage? done = await _subscription.Done.ConfigureAwait(false);

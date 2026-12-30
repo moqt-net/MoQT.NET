@@ -39,6 +39,6 @@ public enum RequestError : ulong
     /// <summary>The track is somewhere else.</summary>
     Redirect = 0x34,
 
-    /// <summary>The request asks for a part of the track in a way that the other side can't use. Only draft 22 has this code.</summary>
+    /// <summary>The request asks for a part of the track in a way that the other side can't use. Drafts 22 and 23 have this code.</summary>
     InvalidFilter = 0x36,
 }

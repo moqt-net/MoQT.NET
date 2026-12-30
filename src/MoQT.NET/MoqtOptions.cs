@@ -11,7 +11,7 @@ public sealed class MoqtOptions
     {
         get;
         init => field = [.. value]; // A copy, because the application can change its own list at any time.
-    } = [MoqtDraft.Draft22, MoqtDraft.Draft18];
+    } = [MoqtDraft.Draft23, MoqtDraft.Draft22, MoqtDraft.Draft18];
 
     /// <summary>
     /// Whether the other side can offer tracks, which <see cref="MoqtSession.ReadOffersAsync"/> returns then. Without this, they're all rejected,

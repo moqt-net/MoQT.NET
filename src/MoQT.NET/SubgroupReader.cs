@@ -7,7 +7,7 @@ namespace MoQT.NET;
 /// Reads objects of one group from their stream, straight into your own memory. A publisher can send a group in several of these, called subgroups.
 /// Only one read can run at a time, and its result can be awaited once.
 /// </summary>
-/// <remarks>Drafts 18 and 22, section "Subgroup Header".</remarks>
+/// <remarks>Drafts 18, 22 and 23, section "Subgroup Header".</remarks>
 public sealed class SubgroupReader
 {
     private readonly TransportReader _reader;
