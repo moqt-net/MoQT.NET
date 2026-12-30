@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Microsoft.AspNetCore.Cors.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -19,13 +20,16 @@ internal sealed partial class MoqtServer(
     ILogger<MoqtServer> logger) : BackgroundService, IAsyncDisposable
 {
     private readonly ConcurrentDictionary<MoqtSession, TaskCompletionSource> _open = new(); // Each one completes when its handler is done.
+    private readonly TimeProvider _time = services.GetService<TimeProvider>() ?? TimeProvider.System;
     private MoqtListener? _listener;
+    private long _lastRefusal;
 
     /// <summary>Starts to listen. If that fails, so does the start of the application.</summary>
     public override async Task StartAsync(CancellationToken cancellationToken)
     {
         _listener = listen(services);
-        _listener.ClientFailed += (_, error) => LogClientFailed(error);
+        _listener.IsOriginAllowed ??= IsAllowedByPolicy;
+        _listener.ClientFailed += (_, error) => Log(error);
         LogListening(_listener.Port);
         await base.StartAsync(cancellationToken).ConfigureAwait(false);
     }
@@ -68,6 +72,30 @@ internal sealed partial class MoqtServer(
         await Task.WhenAll(_open.Values.Select(served => served.Task)).ConfigureAwait(false);
     }
 
+    /// <summary>Asks the application's default CORS policy, as ASP.NET Core does itself for a request to another website.</summary>
+    private bool IsAllowedByPolicy(string origin)
+    {
+        CorsOptions cors = services.GetRequiredService<IOptions<CorsOptions>>().Value;
+        return cors.GetPolicy(cors.DefaultPolicyName) is { } policy && (policy.AllowAnyOrigin || policy.IsOriginAllowed(origin));
+    }
+
+    /// <summary>A page that is refused can be a mistake in the settings, so it's a warning. But anyone can cause it, so there's only one each minute.</summary>
+    private void Log(MoqtException error)
+    {
+        long last = Volatile.Read(ref _lastRefusal);
+        long now = _time.GetTimestamp();
+        if (error is OriginRefusedException
+            && (last == 0 || _time.GetElapsedTime(last, now) >= TimeSpan.FromMinutes(1))
+            && Interlocked.CompareExchange(ref _lastRefusal, now, last) == last)
+        {
+            LogOriginRefused(error.Message);
+        }
+        else
+        {
+            LogClientFailed(error);
+        }
+    }
+
     private async Task ServeAsync(MoqtSession session, CancellationToken stopping)
     {
         try
@@ -104,6 +132,9 @@ internal sealed partial class MoqtServer(
 
     [LoggerMessage(LogLevel.Information, "Listening for MoQT on UDP port {Port}.")]
     private partial void LogListening(int port);
+
+    [LoggerMessage(LogLevel.Warning, "{Reason} It can be added to MoqtOptions.AllowedOrigins, or to the default CORS policy if those aren't set.")]
+    private partial void LogOriginRefused(string reason);
 
     [LoggerMessage(LogLevel.Debug, "A client connected but didn't start a session.")]
     private partial void LogClientFailed(Exception error);

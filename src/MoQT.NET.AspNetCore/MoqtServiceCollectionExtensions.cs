@@ -17,6 +17,11 @@ namespace Microsoft.Extensions.DependencyInjection;
 /// What was written last still arrives then, if nothing has used the track before the server started. So add the server before other services
 /// that start with the application and use a track, and don't ask for a track before <c>app.Run()</c>.
 /// <para>
+/// Web pages can only connect from the websites in <see cref="MoqtOptions.AllowedOrigins"/>. If that isn't set, those in the application's default
+/// CORS policy can, from <c>AddCors(cors =&gt; cors.AddDefaultPolicy(...))</c>. Policies with a name don't count. The application's own website
+/// has to be in there too, though ordinary requests to it don't need that.
+/// </para>
+/// <para>
 /// Nothing limits how many sessions a server takes, and each of them can hold up to 48 MiB with the default
 /// <see cref="MoqtOptions"/>, where <see cref="MoqtOptions.MaxUnreadBytes"/> says how that adds up. A handler can close a session by returning at once.
 /// </para>
