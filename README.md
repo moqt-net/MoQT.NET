@@ -27,6 +27,8 @@ Without an address, it tries two public test relays.
 
 ## See it work
 
+The [guide](https://github.com/moqt-net/MoQT.NET/blob/main/docs/guide.md) shows how to publish and subscribe, run a server and let browsers in.
+
 [samples/Chat](https://github.com/moqt-net/MoQT.NET/tree/main/samples/Chat) is an ASP.NET Core application with a chat that others can follow over MoQT. Each of these needs a terminal of its own:
 
 ```sh
