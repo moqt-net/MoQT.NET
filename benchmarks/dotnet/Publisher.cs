@@ -9,6 +9,9 @@ namespace Bench;
 /// <summary>Serves one track, and writes its objects at a fixed rate or as fast as the subscribers read.</summary>
 internal sealed class Publisher(Arguments args, SharedMemory memory, MoqtOptions options, PublishedTrack track)
 {
+    // Task.Delay can be late by this much on Linux, so short waits use Thread.Sleep, which takes about 1 ms like in the Rust and Go programs.
+    private static readonly TimeSpan s_timerStep = TimeSpan.FromMilliseconds(5);
+
     private readonly ulong _size = (ulong)args.Number("size");
     private readonly int _subscribers = args.Number("subs");
     private int _accepted;
@@ -64,14 +67,18 @@ internal sealed class Publisher(Arguments args, SharedMemory memory, MoqtOptions
             if (rate > 0)
             {
                 TimeSpan wait = TimeSpan.FromSeconds(number / rate) - Stopwatch.GetElapsedTime(start);
-                if (wait > TimeSpan.Zero)
+                if (wait > s_timerStep)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(Math.Ceiling(wait.TotalMilliseconds)));
+                }
+                else if (wait > TimeSpan.Zero)
+                {
+                    Thread.Sleep(1);
                 }
             }
             else
             {
-                await WaitForSubscribersAsync(number);
+                WaitForSubscribers(number);
             }
 
             if (!args.UsesDatagrams && number % objectsInGroup == 0)
@@ -101,7 +108,7 @@ internal sealed class Publisher(Arguments args, SharedMemory memory, MoqtOptions
     }
 
     /// <summary>Lets the writer get only so many bytes ahead of the slowest subscriber.</summary>
-    private async Task WaitForSubscribersAsync(ulong number)
+    private void WaitForSubscribers(ulong number)
     {
         ulong needed = (number + 1) * _size;
         while (needed - _slowest > memory[SharedMemory.Window] && memory[SharedMemory.Stop] == 0)
@@ -109,7 +116,7 @@ internal sealed class Publisher(Arguments args, SharedMemory memory, MoqtOptions
             _slowest = Enumerable.Range(SharedMemory.BytesRead, _subscribers).Min(place => memory[place]);
             if (needed - _slowest > memory[SharedMemory.Window])
             {
-                await Task.Delay(1);
+                Thread.Sleep(1);
             }
         }
     }
