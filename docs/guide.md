@@ -1,6 +1,12 @@
 # Guide
 
-A **track** is a series of **objects**, for example the pictures of a camera. They come in **groups**, and each group can be understood without the ones before it. One side publishes a track, and others subscribe to it, directly or through a relay. The library moves bytes and doesn't care what's in them.
+MoQT sends live data, like video, sound or chat, from one place to many as it's made.
+
+- **Publishing** means offering a stream of data under a name, for example the video of the camera in the garden. You write each picture once, and everyone who wants it gets it.
+- **Subscribing** means asking for such a stream by its name. From then on, new data arrives by itself, without asking again.
+- A **relay** can stand in between. The publisher sends everything once to the relay, and the relay passes it on to all subscribers. Without one, subscribers connect to the publisher.
+
+Such a stream is a **track**. It consists of **objects**, for example one for each picture. They come in **groups**, and each group can be understood without the ones before it, so a new subscriber can start with any of them. The library moves bytes and doesn't care what's in them.
 
 ## Install
 
@@ -8,9 +14,11 @@ A **track** is a series of **objects**, for example the pictures of a camera. Th
 dotnet add package MoQT.NET --prerelease
 ```
 
-For a server in an ASP.NET Core application, add `MoQT.NET.AspNetCore` in the same way. You need .NET 10 and Microsoft's QUIC library, MsQuic 2.4.3 or later:
+For a server in an ASP.NET Core application, add `MoQT.NET.AspNetCore` in the same way.
 
-- **Windows:** it comes with .NET.
+You also need .NET 10 and MsQuic 2.4.3 or later, which is Microsoft's library for QUIC. Our packages don't bring it along. Without it, connecting or listening fails with an error that says what to install.
+
+- **Windows:** nothing to do, because it's a part of .NET.
 - **Linux:** install `libmsquic` from Microsoft's package repository, [packages.microsoft.com](https://packages.microsoft.com). We test on Ubuntu.
 - **macOS:** `brew install libmsquic`, and set `DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib` so that .NET finds it. We only test a server there, with Safari.
 
@@ -115,9 +123,64 @@ Without that list, the websites in the application's default CORS policy count. 
 
 ## Settings
 
-Every limit and timeout of ours can be changed in `MoqtOptions` and `PublishedTrack`, and their descriptions say what each one costs. These are worth knowing:
+Every limit and timeout of ours can be changed in `MoqtOptions` and `PublishedTrack`, and their descriptions say what each one costs. [All of them](#all-settings) are in the tables below. These are worth knowing first:
 
 - `CongestionControl`: choose `Bbr` to send video over links that lose about 1 in 100 packets, like some mobile networks. The default, `Cubic`, can fall far behind there.
 - `StreamWindow`: how much of a group can arrive before a round trip is needed. With 256 KiB, larger objects take longer over long distances.
 - `MaxRetainedBufferSize`: a track keeps the memory of objects up to 1 MiB for the next ones. If yours are larger, raise it.
 - `MaxUnreadBytes`: how much a session can hold before you read it. With the defaults, a client can make a server hold up to 48 MiB.
+
+## All settings
+
+Times are a `TimeSpan` and sizes are in bytes. 1 KiB is 1024 bytes, and 1 MiB is 1024 KiB.
+
+### For each connection
+
+These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `AddMoqtServer`.
+
+| Setting | What it means | Default |
+|---|---|---|
+| `Drafts` | The versions of MoQT to offer. Both sides use the newest one that they share. | 22 and 18 |
+| `AcceptsOffers` | Whether the other side can offer you tracks. | no |
+| `AllowedOrigins` | The websites whose pages can connect. Only for servers. | not set |
+| `TrustedCertificateFile` | A PEM file with a certificate to trust in place of the system's. Only for clients. | not set |
+| `ListenBacklog` | How many clients can be starting or wait for you to take them. Only for servers. | 1000 |
+| `HandshakeTimeout` | How long starting a session can take. | 10 seconds |
+| `IdleTimeout` | How long a connection stays open when nothing arrives. | 30 seconds |
+| `KeepAliveInterval` | How often a quiet connection sends something, so that it stays open. | 10 seconds |
+| `CloseTimeout` | How long closing a session waits for subscribers to get the end of their tracks. | 5 seconds |
+| `MaxInboundBidirectionalStreams` | How many requests the other side can have open. Each track that it subscribes to or offers is one. | 256 |
+| `MaxInboundUnidirectionalStreams` | How many groups the other side can be sending at the same time, over all tracks. | 256 |
+| `MaxUnreadBytesPerStream` | How much of a group is taken before you read it. | 64 KiB |
+| `MaxUnreadBytes` | How much more can arrive in a session before you read it. | 16 MiB |
+| `StreamWindow` | How much of a new group can arrive before a round trip is needed. | 256 KiB |
+| `CongestionControl` | How this side finds out how fast it can send. | `Cubic` |
+| `ReorderingTimeout` | How long data waits for the message that says which track it belongs to. | 5 seconds |
+| `DrainTimeout` | How long to wait for the last groups of a track that has ended. | 1 minute |
+| `MaxPendingRequests` | How many requests for tracks can wait for you, and how many offers can be open. | 1000 |
+| `RetryAfter` | When the other side can try again if too many requests were waiting. | 1 second |
+| `MaxObjectSize` | The largest object that you can read as a whole. | 64 MiB |
+| `MaxObjectPropertiesSize` | How large the properties of an object can be. | 64 KiB |
+| `MaxWaitingDatagrams` | How many datagrams can wait to be sent, to be taken off a connection, and to be read on each track. | 256 |
+| `MaxRequestHeadersSize` | How large the headers of a browser's request can be. Only for servers. | 16 KiB |
+
+### For each track that you publish
+
+These are in `PublishedTrack`. Whether it's live or complete is in its constructor, and it's complete by default.
+
+| Setting | What it means | Default |
+|---|---|---|
+| `Priority` | Which track is sent first when there isn't room for all: 0 is first and 255 is last. | 128 |
+| `GroupScheduling` | Which group is sent first when several wait for a subscriber. | `OldestFirst` |
+| `MaxSubscriberBuffer` | How much can wait for one subscriber. After that, a complete track makes you wait, and a live one skips the oldest group. | 8 MiB |
+| `SubscriberTimeout` | How long a subscriber can hold you up while it takes less than `MinSubscriberBytes`. Then its subscription ends. | 10 seconds |
+| `MinSubscriberBytes` | How much such a subscriber has to take in that time. | 64 KiB |
+| `MaxRetainedBuffers` | For how many objects the track keeps the memory, to use it again. | 16 |
+| `MaxRetainedBufferSize` | The largest object whose memory is kept. | 1 MiB |
+
+### Elsewhere
+
+| Setting | What it means | Default |
+|---|---|---|
+| `delivery` in `SubscribeAsync` and `PublishRequest.AcceptAsync` | Whether a track that you subscribe to is live or complete for you. | complete |
+| `IsOriginAllowed` in `MoqtListener` | Decides about each website while `AllowedOrigins` isn't set. With `AddMoqtServer`, the default CORS policy does. | none is allowed |
