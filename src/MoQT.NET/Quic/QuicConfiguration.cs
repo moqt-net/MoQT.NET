@@ -17,15 +17,17 @@ internal sealed unsafe class QuicConfiguration : IDisposable
     private QuicConfiguration(MoqtOptions options, MsQuic.CredentialConfig credential)
     {
         MsQuic.Load();
+        ThrowIfMissing(options.CongestionControl, MsQuic.GetVersion());
         nint handle;
         MsQuic.Settings settings = new()
         {
-            IsSet = MsQuic.Settings.TimeoutsSet | MsQuic.Settings.ConnectionWindowSet | MsQuic.Settings.KeepAliveIntervalSet | MsQuic.Settings.PeerStreamCountsSet
+            IsSet = MsQuic.Settings.TimeoutsSet | MsQuic.Settings.ConnectionWindowSet | MsQuic.Settings.KeepAliveIntervalSet | MsQuic.Settings.CongestionControlSet | MsQuic.Settings.PeerStreamCountsSet
                 | MsQuic.Settings.DatagramReceiveSet | MsQuic.Settings.UnidirectionalStreamWindowSet | MsQuic.Settings.StreamMultiReceiveSet,
             HandshakeIdleTimeout = ToMilliseconds(options.HandshakeTimeout),
             IdleTimeout = ToMilliseconds(options.IdleTimeout),
             ConnectionWindow = (uint)options.MaxUnreadBytes,
             KeepAliveInterval = ToMilliseconds(options.KeepAliveInterval),
+            CongestionControl = (ushort)options.CongestionControl, // MsQuic has the same numbers.
             PeerBidirectionalStreams = (ushort)options.MaxInboundBidirectionalStreams,
             PeerUnidirectionalStreams = (ushort)options.MaxInboundUnidirectionalStreams,
             Flags = MsQuic.Settings.DatagramReceiveFlag,
@@ -53,6 +55,15 @@ internal sealed unsafe class QuicConfiguration : IDisposable
     }
 
     public nint Handle { get; }
+
+    /// <summary>Checks the version, because an older MsQuic would go on with Cubic without a word.</summary>
+    public static void ThrowIfMissing(CongestionControl congestionControl, Version version)
+    {
+        if (congestionControl == CongestionControl.Bbr && version < new Version(2, 2))
+        {
+            throw new QuicException($"BBR needs MsQuic 2.2 or later, and this is version {version}.");
+        }
+    }
 
     /// <param name="options">With a certificate to trust, MsQuic leaves the check to the connection.</param>
     public static QuicConfiguration ForClient(MoqtOptions options) =>

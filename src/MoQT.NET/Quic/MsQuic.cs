@@ -20,6 +20,9 @@ internal static unsafe class MsQuic
     /// <summary>QUIC_PARAM_CONN_STATISTICS_V2.</summary>
     public const uint ConnectionStatistics = 0x05000016;
 
+    /// <summary>QUIC_PARAM_GLOBAL_LIBRARY_VERSION.</summary>
+    private const uint LibraryVersion = 0x01000004;
+
     /// <summary>QUIC_PARAM_STREAM_PRIORITY.</summary>
     public const uint StreamPriority = 0x08000003;
 
@@ -63,6 +66,14 @@ internal static unsafe class MsQuic
             throw new QuicException(
                 "MsQuic 2 doesn't load. On Linux and macOS, install libmsquic. On Windows, msquic.dll comes with .NET.", inner: e.InnerException);
         }
+    }
+
+    public static Version GetVersion()
+    {
+        uint* parts = stackalloc uint[4];
+        uint size = 4 * sizeof(uint);
+        ThrowIfFailed(Api->GetParam(0, LibraryVersion, &size, parts), "Reading MsQuic's version");
+        return new((int)parts[0], (int)parts[1], (int)parts[2]);
     }
 
     public static void ThrowIfFailed(int status, string action)
@@ -320,6 +331,7 @@ internal static unsafe class MsQuic
         public const ulong TimeoutsSet = 0x6;
         public const ulong ConnectionWindowSet = 0x100;
         public const ulong KeepAliveIntervalSet = 0x10000;
+        public const ulong CongestionControlSet = 0x20000;
         public const ulong PeerStreamCountsSet = 0xC0000;
         public const ulong DatagramReceiveSet = 0x8000000;
         public const ulong UnidirectionalStreamWindowSet = 0x2000000000;
@@ -341,6 +353,9 @@ internal static unsafe class MsQuic
 
         [FieldOffset(88)]
         public uint KeepAliveInterval;
+
+        [FieldOffset(92)]
+        public ushort CongestionControl;
 
         [FieldOffset(94)]
         public ushort PeerBidirectionalStreams;
