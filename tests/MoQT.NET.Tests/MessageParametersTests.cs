@@ -70,6 +70,27 @@ public class MessageParametersTests
         Assert.Equal(in22, Record.Exception(() => Read(bytes, MoqtDraft.Draft22, Enum.Parse<ParameterScope>(scope))) is null);
     }
 
+    // Draft 23, section "PAUSED Parameter": FORWARD (0x10) becomes PAUSED (0x11), where 1 means paused instead of forwarding.
+    [Theory]
+    [InlineData(false, "1101", "1000")] // A paused subscription.
+    [InlineData(true, "1100", "1001")] // A forwarding one.
+    public void Draft_23_writes_a_pause_as_the_paused_parameter(bool forward, string on23, string on22)
+    {
+        var parameters = new MessageParameters { Forward = forward };
+
+        Assert.Equal("01" + on23, Write(parameters, Drafts.Get(23)));
+        Assert.Equal("01" + on22, Write(parameters, MoqtDraft.Draft22));
+        Assert.Equal(forward, Read("01" + on23, Drafts.Get(23)).Forward);
+        Assert.Equal(forward, Read("01" + on22, MoqtDraft.Draft22).Forward);
+    }
+
+    [Theory]
+    [InlineData("01" + "1001", 23)] // FORWARD can't be in a draft 23 message.
+    [InlineData("01" + "1101", 22)] // PAUSED can't be in a draft 22 message.
+    [InlineData("01" + "1102", 23)] // PAUSED is 0 or 1.
+    public void A_pause_in_the_wrong_draft_or_out_of_range_closes_the_session(string bytes, int draft) =>
+        Assert.Equal(0x305ul, Assert.Throws<SessionException>(() => Read(bytes, Drafts.Get(draft))).ErrorCode);
+
     private static string Write(
         MessageParameters parameters, MoqtDraft draft, ParameterScope scope = ParameterScope.Subscribe)
     {
