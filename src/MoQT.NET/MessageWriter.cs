@@ -1,25 +1,35 @@
+using System.Buffers;
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Unicode;
 
 namespace MoQT.NET;
 
-/// <summary>Writes control messages one after another into a buffer that's used again after <see cref="Clear"/>.</summary>
+/// <summary>Writes control messages one after another into a buffer that's used again after <see cref="Clear"/>. A longer one is only borrowed until then.</summary>
 internal sealed class MessageWriter
 {
     /// <summary>Drafts 18 and 22, section "Reason Phrase Structure".</summary>
     public const int MaxReasonLength = 1024;
 
-    private byte[] _buffer = new byte[256];
+    private readonly byte[] _own = new byte[256];
+    private byte[] _buffer;
     private int _length;
     private int _bodyStart;
     private ulong _lastKey;
 
+    public MessageWriter() => _buffer = _own;
+
     public ReadOnlySpan<byte> Written => _buffer.AsSpan(0, _length);
 
-    public void Clear() => _length = 0;
+    public void Clear()
+    {
+        GiveBack();
+        (_buffer, _length) = (_own, 0);
+    }
 
     /// <summary>Sends what's written, then clears it.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     public async ValueTask SendAsync(ITransportStream stream, bool endStream = false)
     {
         await stream.WriteAsync(_buffer.AsMemory(0, _length), endStream).ConfigureAwait(false);
@@ -88,9 +98,20 @@ internal sealed class MessageWriter
     {
         if (_buffer.Length - _length < count)
         {
-            Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, _length + count));
+            byte[] longer = ArrayPool<byte>.Shared.Rent(Math.Max(_buffer.Length * 2, _length + count));
+            Written.CopyTo(longer);
+            GiveBack();
+            _buffer = longer;
         }
 
         return _buffer.AsSpan(_length);
+    }
+
+    private void GiveBack()
+    {
+        if (_buffer != _own)
+        {
+            ArrayPool<byte>.Shared.Return(_buffer);
+        }
     }
 }

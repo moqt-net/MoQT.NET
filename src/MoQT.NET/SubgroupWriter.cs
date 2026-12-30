@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace MoQT.NET;
 
 /// <summary>Writes the objects of a subgroup to a stream of its own. Drafts 18 and 22, section "Subgroup Header".</summary>
@@ -5,6 +7,8 @@ internal sealed class SubgroupWriter
 {
     /// <summary>A longer payload is written in parts of this length, so that it shows how far the other side is.</summary>
     public const int MaxPartLength = 64 << 10;
+
+    private const int MaxCopiedLength = 16 << 10; // Up to here, copying a payload behind its fields is faster than another write.
 
     private readonly ITransportStream _stream;
     private readonly bool _hasProperties;
@@ -25,6 +29,7 @@ internal sealed class SubgroupWriter
     /// <param name="payload">Only a normal object can have one.</param>
     /// <param name="status">What the object says about its group or track.</param>
     /// <param name="properties">Keys and values as in a message. Only a normal object can have them, and only if the header says so.</param>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     public async ValueTask WriteAsync(
         ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default)
     {
@@ -46,11 +51,21 @@ internal sealed class SubgroupWriter
             _fields.WriteNumber((ulong)status);
         }
 
+        bool isCopied = payload.Length <= MaxCopiedLength;
+        if (isCopied)
+        {
+            _fields.WriteRaw(payload.Span);
+        }
+
         await _fields.SendAsync(_stream).ConfigureAwait(false);
         while (!payload.IsEmpty)
         {
             int length = Math.Min(payload.Length, MaxPartLength);
-            await _stream.WriteAsync(payload[..length], endStream: false).ConfigureAwait(false);
+            if (!isCopied)
+            {
+                await _stream.WriteAsync(payload[..length], endStream: false).ConfigureAwait(false);
+            }
+
             payload = payload[length..];
             _onPartSent?.Invoke(length);
         }

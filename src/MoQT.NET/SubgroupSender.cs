@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET;
@@ -26,6 +27,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     /// If the track is live and the object waits too long, it's given up, and so is the rest of the subgroup.
     /// Before this call, it can have <paramref name="waited"/> already.
     /// </summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     public async ValueTask WriteAsync(
         ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default, TimeSpan waited = default)
     {
