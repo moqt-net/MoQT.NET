@@ -15,7 +15,10 @@ import (
 	"github.com/mengelbart/moqtransport"
 	"github.com/mengelbart/moqtransport/quic"
 	"github.com/mengelbart/moqtransport/quic/quicgo"
+	"github.com/mengelbart/moqtransport/quic/webtransportgo"
 	quicgoquic "github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/webtransport-go"
 )
 
 func subscribe() {
@@ -30,15 +33,24 @@ func subscribe() {
 	all.Wait()
 }
 
+func dial(ctx context.Context, roots *x509.CertPool) quic.Connection {
+	address := fmt.Sprintf("127.0.0.1:%d", *port)
+	security := &tls.Config{RootCAs: roots, ServerName: "localhost", NextProtos: []string{http3.NextProtoH3}}
+	if *web == "webtransport" {
+		dialer := webtransport.Transport{TLSClientConfig: security, QUICConfig: quicConfig(), ApplicationProtocols: []string{quic.MOQT23.String()}}
+		_, session, err := dialer.Dial(ctx, "https://"+address+"/", nil)
+		must(err)
+		return webtransportgo.NewClient(session)
+	}
+	security.NextProtos = []string{quic.MOQT23.String()}
+	connection, err := quicgoquic.DialAddr(ctx, address, security, quicConfig())
+	must(err)
+	return quicgo.NewClient(connection)
+}
+
 func read(index int, roots *x509.CertPool) {
 	ctx := context.Background()
-	connection, err := quicgoquic.DialAddr(
-		ctx,
-		fmt.Sprintf("127.0.0.1:%d", *port),
-		&tls.Config{RootCAs: roots, ServerName: "localhost", NextProtos: []string{quic.MOQT23.String()}},
-		quicConfig())
-	must(err)
-	session, err := moqtransport.NewSession(quicgo.NewClient(connection), "", moqtransport.WithHandler(&handler{}))
+	session, err := moqtransport.NewSession(dial(ctx, roots), "", moqtransport.WithHandler(&handler{}))
 	must(err)
 	track, err := session.Subscribe(ctx, [][]byte{[]byte("bench")}, "data")
 	must(err)

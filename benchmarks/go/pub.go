@@ -6,13 +6,17 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
 	"github.com/mengelbart/moqtransport"
 	"github.com/mengelbart/moqtransport/quic"
 	"github.com/mengelbart/moqtransport/quic/quicgo"
+	"github.com/mengelbart/moqtransport/quic/webtransportgo"
 	quicgoquic "github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
+	"github.com/quic-go/webtransport-go"
 )
 
 type handler struct {
@@ -33,6 +37,10 @@ type writer struct {
 }
 
 func (w *writer) write(number uint64, payload []byte) {
+	if *dgram == 1 {
+		must(w.request.SendDatagram(number, 0, 128, true, payload))
+		return
+	}
 	perGroup := uint64(*group)
 	if number%perGroup == 0 {
 		if w.subgroup != nil {
@@ -70,18 +78,31 @@ func publish() {
 	must(err)
 	listener, err := quicgoquic.ListenAddr(
 		fmt.Sprintf("127.0.0.1:%d", *port),
-		&tls.Config{Certificates: []tls.Certificate{certificate}, NextProtos: []string{quic.MOQT23.String()}},
+		&tls.Config{Certificates: []tls.Certificate{certificate}, NextProtos: []string{quic.MOQT23.String(), http3.NextProtoH3}},
 		quicConfig())
 	must(err)
 	h := &handler{make(chan *moqtransport.IncomingSubscribeRequest, *subs)}
+	start := func(connection quic.Connection) {
+		_, err := moqtransport.NewSession(connection, "", moqtransport.WithHandler(h))
+		must(err)
+	}
+	mux := http.NewServeMux()
+	web := webtransport.Server{H3: &http3.Server{Handler: mux}, ApplicationProtocols: []string{quic.MOQT23.String()}}
+	webtransport.ConfigureHTTP3Server(web.H3)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		session, err := web.Upgrade(w, r)
+		must(err)
+		start(webtransportgo.NewServer(session))
+	})
 	go func() {
 		for {
 			connection, err := listener.Accept(context.Background())
 			must(err)
-			go func() {
-				_, err := moqtransport.NewSession(quicgo.NewServer(connection), "", moqtransport.WithHandler(h))
-				must(err)
-			}()
+			if connection.ConnectionState().TLS.NegotiatedProtocol == http3.NextProtoH3 {
+				go func() { _ = web.ServeQUICConn(connection) }()
+			} else {
+				go start(quicgo.NewServer(connection))
+			}
 		}
 	}()
 

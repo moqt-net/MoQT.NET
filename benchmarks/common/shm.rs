@@ -33,6 +33,17 @@ pub struct Args {
     pub draft: String,
     pub cert: String,
     pub key: String,
+    /// Whether to connect over WebTransport rather than plain QUIC. The publisher takes both.
+    pub web: bool,
+    /// Whether each object goes in a datagram rather than in the stream of its group.
+    pub datagrams: bool,
+}
+
+impl Args {
+    /// Where the subscribers connect to.
+    pub fn address(&self) -> String {
+        format!("{}://localhost:{}", if self.web { "https" } else { "moqt" }, self.port)
+    }
 }
 
 /// Reads the arguments and opens the shared memory.
@@ -59,6 +70,8 @@ pub fn args() -> Args {
         draft: get("draft"),
         cert: get("cert"),
         key: get("key"),
+        web: get("transport") == "webtransport",
+        datagrams: get("datagrams") == "1",
     }
 }
 
@@ -116,7 +129,10 @@ impl Pace {
 
         if args.rate > 0.0 {
             let due = Duration::from_secs_f64(self.number as f64 / args.rate);
-            tokio::time::sleep(due.saturating_sub(self.start.elapsed())).await;
+            let wait = due.saturating_sub(self.start.elapsed());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await; // Even for no time, this would take about 1 ms.
+            }
         } else {
             let needed = (self.number + 1) * args.size as u64;
             while needed - self.slowest > self.window && !stopped() {

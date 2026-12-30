@@ -19,6 +19,8 @@ var (
 	shm   = flags.String("shm", "", "the file that is the shared memory")
 	cert  = flags.String("cert", "", "the certificate")
 	key   = flags.String("key", "", "its private key")
+	web   = flags.String("transport", "quic", "how the subscribers connect: quic or webtransport. The publisher takes both")
+	dgram = flags.Int("datagrams", 0, "1 sends each object in a datagram rather than in the stream of its group")
 	_     = flags.Int("draft", 23, "ignored, because the library only has this one")
 )
 

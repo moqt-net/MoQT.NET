@@ -91,14 +91,14 @@ class Programs:
         command = [f"{OUT}/link", delay, loss, mbit, buffer, *pairs]
         return self._start(command, self._link_log, env=dict(os.environ, SEED=str(seed)))
 
-    def start(self, library, role, port, shared, size, group, rate, subs=1, draft=None, options=()):
+    def start(self, library, role, port, shared, size, group, rate, subs=1, draft=None, transport="quic", datagrams=False, options=()):
         """Starts a publisher ("pub") or subscribers ("sub"), each side on processors of its own."""
         command, newest_draft, needs_adapter = LIBRARIES[library]
         environment = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", RUST_LOG="error")
         if needs_adapter:
             environment["LD_PRELOAD"] = f"{OUT}/ipv4.so"
         arguments = {"port": port, "subs": subs, "size": size, "group": group, "rate": float(rate), "draft": draft or newest_draft,
-                     "shm": shared.path, "cert": f"{OUT}/cert.pem", "key": f"{OUT}/key.pem", **dict(options)}
+                     "transport": transport, "datagrams": int(datagrams), "shm": shared.path, "cert": f"{OUT}/cert.pem", "key": f"{OUT}/key.pem", **dict(options)}
         command = [*command, role, *(part for name, value in arguments.items() for part in (f"--{name}", value))]
         side = "publisher" if role == "pub" else "subscriber"
         return self._start(command, self._log, env=environment, preexec_fn=lambda: join_processors(side))

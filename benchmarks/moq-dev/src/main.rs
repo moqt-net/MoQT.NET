@@ -3,7 +3,7 @@
 mod shm;
 
 use anyhow::Context;
-use moq_net::{Timestamp, Version, frame::Frame, group, origin, track};
+use moq_net::{Timestamp, Version, datagram, frame::Frame, group, origin, track};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -22,7 +22,13 @@ async fn publish(args: shm::Args, version: Version) -> anyhow::Result<()> {
 
     let origin = moq_tokio::origin::spawn_config(origin::Config::default());
     let route = origin.route("bench", origin::RouteOptions::default())?;
-    let track = route.broadcast().create_track("data", track::Info::default().with_max_age(None)).context("no track")?;
+    let mut datagrams = None;
+    let mut track = None;
+    if args.datagrams {
+        datagrams = Some(route.broadcast().create_datagrams("data", datagram::Info::default()).context("no track")?);
+    } else {
+        track = Some(route.broadcast().create_track("data", track::Info::default().with_max_age(None)).context("no track")?);
+    }
     route.announce()?;
     let source = origin.consume();
     tokio::spawn(async move {
@@ -43,13 +49,17 @@ async fn publish(args: shm::Args, version: Version) -> anyhow::Result<()> {
     let mut pace = shm::Pace::new(&args);
     let mut current: Option<group::Producer> = None;
     while let Some((number, payload)) = pace.next(&args).await {
+        if let Some(datagrams) = &mut datagrams {
+            datagrams.write(datagram::Datagram::new(Timestamp::unscaled(number), payload))?;
+            continue;
+        }
         let sequence = number / args.group;
         let frame = Frame::new(Timestamp::unscaled(sequence), payload);
         if number % args.group == 0 {
             if let Some(old) = current.take() {
                 old.finish_at(sequence)?;
             }
-            current = Some(track.append_group(frame)?);
+            current = Some(track.as_ref().unwrap().append_group(frame)?);
         } else {
             current.as_mut().unwrap().write_frame(frame)?;
         }
@@ -79,16 +89,27 @@ async fn read(args: &'static shm::Args, version: Version, index: usize) -> anyho
     config.bind = Some("[::]:0".parse()?);
     config.version = vec![version];
     config.tls.root = vec![args.cert.clone().into()];
-    let address = url::Url::parse(&format!("moqt://localhost:{}", args.port))?;
+    let address = url::Url::parse(&args.address())?;
     let session = config.init(Default::default())?.with_subscriber(sink.clone()).connect(address).await?;
 
     let consumer = sink.consume();
     let mut following = consumer.follow("bench", None)?;
     let broadcast = following.available().await?.context("The publisher is gone.")?;
+    let mut meter = shm::Meter::new(index, args);
+    if args.datagrams {
+        let mut datagrams = broadcast.datagrams("data")?;
+        datagrams.info().await?; // Which is there once the subscription is accepted.
+        shm::add(shm::READY, 1);
+        while let Some(datagram) = datagrams.recv().await? {
+            meter.read(&datagram.payload);
+        }
+        session.close().await?;
+        return Ok(());
+    }
+
     let range = track::Range::ALL.with_order(track::Order::Ascending);
     let mut groups = broadcast.track("data")?.subscribe(range).await?.ordered();
     shm::add(shm::READY, 1);
-    let mut meter = shm::Meter::new(index, args);
     while let Some(mut group) = groups.next_group().await? {
         while let Some(frame) = group.read_frame().await? {
             meter.read(&frame.payload);

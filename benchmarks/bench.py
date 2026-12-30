@@ -16,7 +16,7 @@ def snapshot(shared, subs, processes):
             "objects": sum(shared.values(OBJECTS_READ, subs)), "cpu": [cpu_seconds(process) for process in processes]}
 
 
-def run(library, size, group, rate=0, subs=1, window=4 << 20, warm=2, seconds=5, link=None, seed=0, port=5000, bbr=False):
+def run(library, size, group, rate=0, subs=1, window=4 << 20, warm=2, seconds=5, link=None, seed=0, port=5000, bbr=False, transport="quic", datagrams=False):
     """Everything is for each subscriber: "mbit" and "objects" per second, and the delays in ms if there is a rate."""
     options = {"bbr": 1} if bbr else {}
     with Programs() as programs:
@@ -25,7 +25,7 @@ def run(library, size, group, rate=0, subs=1, window=4 << 20, warm=2, seconds=5,
         if link:
             subscriber_port = port + 1
             programs.link(*link, [(subscriber_port, port)], seed)
-        load = {"size": size, "group": group, "rate": rate, "subs": subs, "options": options}
+        load = {"size": size, "group": group, "rate": rate, "subs": subs, "transport": transport, "datagrams": datagrams, "options": options}
         publisher = programs.start(library, "pub", port, shared, **load)
         time.sleep(0.7)
         subscriber = programs.start(library, "sub", subscriber_port, shared, **load)
@@ -66,6 +66,8 @@ def main():
     parser.add_argument("--link", type=lambda text: text.split(","), metavar="DELAY,LOSS,MBIT,BUFFER",
                         help="a simulated line: ms one way, %% lost, Mbit/s, and ms of buffer")
     parser.add_argument("--seed", type=int, default=0, help="for other losses")
+    parser.add_argument("--transport", choices=("quic", "webtransport"), default="quic", help="how the subscribers connect")
+    parser.add_argument("--datagrams", action="store_true", help="each object in a datagram, which needs a rate, because lost ones would hold up the publisher")
     parser.add_argument("--port", type=int, default=5000)
     parser.add_argument("--bbr", action="store_true", help="BBR in place of CUBIC, for MoQT.NET only")
     print(json.dumps(run(**vars(parser.parse_args()))))

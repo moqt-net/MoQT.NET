@@ -74,7 +74,7 @@ internal sealed class Publisher(Arguments args, SharedMemory memory, MoqtOptions
                 await WaitForSubscribersAsync(number);
             }
 
-            if (number % objectsInGroup == 0)
+            if (!args.UsesDatagrams && number % objectsInGroup == 0)
             {
                 if (group is not null)
                 {
@@ -87,7 +87,15 @@ internal sealed class Publisher(Arguments args, SharedMemory memory, MoqtOptions
             ulong time = isFromDueTime ? startTime + (ulong)(number / rate * 1e9) : SharedMemory.Now;
             BinaryPrimitives.WriteUInt64LittleEndian(payload, time);
             BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(8), number);
-            await group!.WriteAsync(payload);
+            if (args.UsesDatagrams)
+            {
+                track.TrySendDatagram(payload); // What it drops is missing at the subscribers, which count.
+            }
+            else
+            {
+                await group!.WriteAsync(payload);
+            }
+
             memory[SharedMemory.Written] = number + 1;
         }
     }

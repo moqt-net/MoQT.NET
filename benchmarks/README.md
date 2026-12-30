@@ -28,6 +28,7 @@ Nothing here needs root, apart from the optional `cpus.sh`.
 | Script | What it does |
 |---|---|
 | `readme.py` | The runs behind the table in the README, and the table |
+| `transports.py` | WebTransport against plain QUIC, and datagrams against streams |
 | `bench.py` | One run of one library, with any load |
 | `missing.py` | Counts the objects that subscribers never got |
 | `congestion.py` | Compares CUBIC and BBR in MoQT.NET, also with several connections over one line |
@@ -51,12 +52,21 @@ For one load, like live video over a line with 20 ms one way, 1% of packets lost
 ./congestion.py --link 20,1,50,100 --runs 8 cubic:live
 ```
 
+With `--transport webtransport`, the subscribers connect like browsers do. With `--datagrams`, each object goes in a datagram:
+
+```sh
+./bench.py moqt-net --transport webtransport
+./bench.py moqt-net --datagrams --size 160 --group 1 --rate 50
+```
+
 `--help` lists the rest.
 
 ## How it measures
 
 - The programs count what the application gets, not packets. They share the counts through a file in `/dev/shm`, so nothing is printed or sent during a run.
 - Without a rate, the publisher writes as fast as it can, but stays at most 4 MiB ahead of the slowest subscriber, or 1.6 MB with small objects. With a rate, the delay is from writing an object to reading it.
+- MoQT.NET accepts WebTransport but has no client for it, so `dotnet/WebTransportClient.cs` puts one together from the library's own parts. The other libraries bring theirs.
+- Datagrams need a rate. The publisher would otherwise wait for lost ones.
 - `net/link.c` simulates the line, because not every kernel can do it with `tc`. The same `--seed` gives the same pattern of losses.
 - `net/ipv4.c` lets MsQuic and the Rust programs work without IPv6. It's used everywhere, so that every library runs over IPv4.
 

@@ -9,6 +9,12 @@ internal sealed class Arguments(string[] args)
 
     public bool IsPublisher { get; } = args[0] == "pub";
 
+    /// <summary>Whether to connect over WebTransport rather than plain QUIC. The publisher takes both.</summary>
+    public bool IsWebTransport => _values["transport"] == "webtransport";
+
+    /// <summary>Whether each object goes in a datagram rather than in the stream of its group.</summary>
+    public bool UsesDatagrams => _values["datagrams"] == "1";
+
     public string this[string name] => _values[name];
 
     public int Number(string name) => int.Parse(_values[name], CultureInfo.InvariantCulture);
