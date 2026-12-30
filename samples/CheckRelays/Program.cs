@@ -1,4 +1,4 @@
-// Sends a message through MoQT relays, from one session to another, and prints how each step went: dotnet run --project samples/CheckRelays [host:port/path ...]
+// Sends a message through MoQT relays, from one session to another, over QUIC and over WebTransport, and prints how each step went: dotnet run --project samples/CheckRelays [host:port/path ...]
 using System.Diagnostics;
 using System.Text;
 using MoQT.NET;
@@ -8,20 +8,23 @@ MoqtDraft[][] offers = [[MoqtDraft.Draft22, MoqtDraft.Draft18], [MoqtDraft.Draft
 bool allWork = true;
 foreach (string relay in relays)
 {
-    bool works = false;
-    foreach (MoqtDraft[] offer in offers)
+    foreach (string scheme in (string[])["moqt", "https"])
     {
-        works |= await SendAsync(new Uri($"moqt://{relay}"), offer);
-    }
+        bool works = false;
+        foreach (MoqtDraft[] offer in offers)
+        {
+            works |= await SendAsync(new Uri($"{scheme}://{relay}"), offer);
+        }
 
-    allWork &= works;
+        allWork &= works;
+    }
 }
 
 return allWork ? 0 : 1;
 
 static async Task<bool> SendAsync(Uri relay, MoqtDraft[] offer)
 {
-    Console.Write($"{relay.Authority}, offering {string.Join(" and ", offer)}: ");
+    Console.Write($"{relay.Scheme}://{relay.Authority}, offering {string.Join(" and ", offer)}: ");
     using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
     long start = Stopwatch.GetTimestamp();
     try
