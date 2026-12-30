@@ -61,6 +61,15 @@ public abstract class MoqtDraft
     /// <summary>Whether a track can only have one subscription at a time in each direction.</summary>
     internal virtual bool HasOneSubscriptionPerTrack => false;
 
+    /// <summary>Whether a session can't ask for namespaces twice, not even if one prefix is only a part of the other.</summary>
+    internal virtual bool ForbidsNamespaceOverlap => true;
+
+    /// <summary>Whether whoever asked for namespaces cancels that by ending its side of the stream. Otherwise, it can only reset it.</summary>
+    internal virtual bool EndCancelsNamespaceRequest => false;
+
+    /// <summary>Whether NAMESPACE has parameters.</summary>
+    internal virtual bool HasParametersInNamespace => false;
+
     /// <summary>Whether the first object of a subgroup can have delivery timeouts of its own.</summary>
     internal virtual bool HasTimeoutsOnObjects => false;
 

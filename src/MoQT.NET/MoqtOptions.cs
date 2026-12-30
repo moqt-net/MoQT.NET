@@ -20,6 +20,12 @@ public sealed class MoqtOptions
     public bool AcceptsOffers { get; init; }
 
     /// <summary>
+    /// The namespaces that the other side can ask for, to find out which tracks it could subscribe to. Without this, it's told that such questions aren't supported.
+    /// Everyone who gets a session can see all of them, so leave out what only some may know. A subscription to a track works either way.
+    /// </summary>
+    public PublishedNamespaces? Namespaces { get; init; }
+
+    /// <summary>
     /// The websites whose pages can connect, like https://example.com. All other pages are refused, also those of the application itself.
     /// Clients that aren't browsers don't name a website, and can always connect. Only for listening.
     /// </summary>
@@ -140,7 +146,7 @@ public sealed class MoqtOptions
     } = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// How many requests the other side can have open at once, from 1 to 65,535. Each track that it subscribes to or offers is one. The default is 256.
+    /// How many requests the other side can have open at once, from 1 to 65,535. Each track that it subscribes to or offers is one, and each question for namespaces. The default is 256.
     /// It counts for the memory that <see cref="MaxUnreadBytes"/> is about. A browser needs one more for its session.
     /// </summary>
     public int MaxInboundBidirectionalStreams

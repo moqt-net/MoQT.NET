@@ -33,6 +33,9 @@ public enum RequestError : ulong
     /// <summary>The other side doesn't want the track that it was offered.</summary>
     Uninterested = 0x20,
 
+    /// <summary>The session has asked for these namespaces already, or for some of them. Only drafts 18 and 22 have this code.</summary>
+    PrefixOverlap = 0x30,
+
     /// <summary>The track has a property that the other side would have to know, but doesn't.</summary>
     UnsupportedExtension = 0x33,
 
