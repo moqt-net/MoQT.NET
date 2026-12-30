@@ -81,7 +81,7 @@ public class MessageTests
         Assert.Throws<MalformedTrackException>(() => new MessageReader(writer.Written).SkipProperties());
     }
 
-    // Section "Grease": an unknown property can repeat, since the library leaves it alone.
+    // Section "Track and Object Properties": a receiver "MUST allow multiple instances" of a property this library doesn't know.
     [Fact]
     public void An_unknown_property_can_repeat()
     {

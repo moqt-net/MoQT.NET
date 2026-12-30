@@ -151,6 +151,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body, SessionError malforme
         while (!IsAtEnd)
         {
             ulong key = ReadKey();
+            bool trackOnly = key == (ulong)PropertyType.DefaultPublisherPriority; // The one property this library knows that only a track can have.
             if (KnownProperty(key) is { } bit)
             {
                 if ((known & bit) != 0)
@@ -159,18 +160,16 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body, SessionError malforme
                 }
 
                 known |= bit;
-                if (onObject && key == (ulong)PropertyType.DefaultPublisherPriority) // The one property this library knows that only a track can have.
-                {
-                    throw new MalformedTrackException("An object has a property that only a track can have.");
-                }
             }
             else if (key is >= FirstMandatoryProperty and <= LastMandatoryProperty && !IsGrease(key)) // Section "Mandatory Track Properties": grease values in the range don't count.
             {
                 hasMandatory = true;
-                if (onObject)
-                {
-                    throw new MalformedTrackException("An object has a property that only a track can have.");
-                }
+                trackOnly = true;
+            }
+
+            if (onObject && trackOnly)
+            {
+                throw new MalformedTrackException("An object has a property that only a track can have."); // Sections "Track and Object Properties" and "Mandatory Track Properties"
             }
 
             SkipValue(key);

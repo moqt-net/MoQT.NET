@@ -619,6 +619,10 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             await request.SendAsync(e.Answer.Write, endStream: true).ConfigureAwait(false);
         }
+        catch (MalformedTrackException e) // Section "Malformed Tracks": a bad property in the request itself, read before the offer is handled.
+        {
+            await request.SendAsync(new RequestErrorMessage(RequestError.InternalError, e.Message).Write, endStream: true).ConfigureAwait(false);
+        }
     }
 
     /// <summary>Hands an offer to the application. The track's objects can already come in while that thinks about it.</summary>
@@ -629,17 +633,7 @@ public sealed class MoqtSession : IAsyncDisposable
             throw new RequestException(new(RequestError.Uninterested, "This side doesn't take offers."));
         }
 
-        bool hasMandatory;
-        try
-        {
-            hasMandatory = new MessageReader(message.Properties).SkipProperties();
-        }
-        catch (MalformedTrackException e)
-        {
-            throw new RequestException(new(RequestError.InternalError, e.Message)); // Section "Malformed Tracks": the offer can't be taken.
-        }
-
-        if (hasMandatory)
+        if (new MessageReader(message.Properties).SkipProperties())
         {
             throw new RequestException(new(RequestError.UnsupportedExtension, "The track has an unknown mandatory property."));
         }
