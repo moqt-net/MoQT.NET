@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""WebTransport against plain QUIC, and datagrams against streams: ./transports.py run <results.jsonl> [rounds], then ./transports.py table <results.jsonl>
+"""WebTransport against plain QUIC, and datagrams against streams: ./transports.py run <results.jsonl> [rounds] [loads], then ./transports.py table <results.jsonl>
 
-The runs take about 45 minutes with 5 rounds. Leave the machine alone meanwhile."""
+The runs take about 55 minutes with 5 rounds. Leave the machine alone meanwhile. The loads are names like small, and all of them if there are none."""
 import collections
 import json
+import statistics
 import sys
 
 import bench
 from harness import spread
-from readme import LOADS, NAMES
+from readme import CLOSER, LOADS, NAMES
 
 FAST = {"size": 1000, "group": 1, "seconds": 5}
 AUDIO_LOSSY = {"size": 160, "group": 1, "rate": 50, "link": (20, 2, 50, 100), "warm": 3, "seconds": 12}
@@ -31,9 +32,18 @@ def name_of(way):
     return "webtransport" if way is WEB else "datagrams" if way is DATAGRAMS else "quic"
 
 
-def measure(path, rounds):
+def loads(names):
+    """The options and the ways of each load. Small objects come with both limits for how far the publisher may be ahead, like in readme.py."""
+    for name in names or RUNS:
+        _, _, options, ways = RUNS[name]
+        yield name, options, ways
+        if name in CLOSER:
+            yield CLOSER[name], LOADS[CLOSER[name]], ways
+
+
+def measure(path, rounds, names):
     for number in range(rounds):
-        for load, (_, _, options, ways) in RUNS.items():
+        for load, options, ways in loads(names):
             # Go has no call for several subscribers, so those rows would measure the test program.
             entries = [(library, way) for library in NAMES if library != "go" or options.get("subs", 1) == 1 for way in ways]
             first = number * len(ways) % len(entries) + number % len(ways)  # They take turns at being first.
@@ -53,11 +63,17 @@ def table(path):
             run = json.loads(line)
             runs[run["load"], run["library"], run["way"]].append(run)
 
-    def cell(load, library, way, key):
+    def find_good(load, library, way):
         everything = runs[load, library, way]
         good = [run for run in everything if "error" not in run and run["mbit"] > 0]
         if len(good) < len(everything):
             print(f"{load}, {library}, {way}: {len(everything) - len(good)} of {len(everything)} runs failed", file=sys.stderr)
+        return good
+
+    def cell(load, library, way, key):
+        good = find_good(load, library, way)
+        if load in CLOSER:
+            good = max(good, find_good(CLOSER[load], library, way), key=lambda some: statistics.median(run[key] for run in some) if some else 0)
         if not good:
             return "-"
         if key == "arrived":  # Objects under way at both ends of the measurement can make this a little more or less than it is.
@@ -78,6 +94,6 @@ if __name__ == "__main__":
     if len(sys.argv) < 3 or sys.argv[1] not in ("run", "table"):
         sys.exit(__doc__)
     if sys.argv[1] == "run":
-        measure(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 5)
+        measure(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 5, sys.argv[4:])
     else:
         table(sys.argv[2])
