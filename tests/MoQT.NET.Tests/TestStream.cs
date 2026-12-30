@@ -14,9 +14,9 @@ internal sealed class TestStream(byte[] bytes, int atATime, Action<int>? onWrite
 
     public Task ReadingEnded => throw new NotSupportedException();
 
-    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream, ReadOnlyMemory<byte> more = default)
     {
-        onWrite?.Invoke(bytes.Length);
+        onWrite?.Invoke(bytes.Length + more.Length);
         return ValueTask.CompletedTask;
     }
 

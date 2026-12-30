@@ -48,7 +48,7 @@ internal sealed class WebTransportStream(
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    public async ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
+    public async ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream, ReadOnlyMemory<byte> more = default)
     {
         if (_header is { } header)
         {
@@ -58,7 +58,7 @@ internal sealed class WebTransportStream(
 
         try
         {
-            await stream.WriteAsync(bytes, endStream).ConfigureAwait(false);
+            await stream.WriteAsync(bytes, endStream, more).ConfigureAwait(false);
         }
         catch (QuicException e)
         {

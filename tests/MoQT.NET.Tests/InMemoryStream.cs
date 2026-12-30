@@ -76,8 +76,8 @@ internal sealed class InMemoryStream(
     }
 
     /// <summary>If the stream has ended, this fails at once and not in its task, as on a real stream.</summary>
-    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream) =>
-        writingEnded.Task.IsCompleted || ended.IsCancellationRequested ? throw new QuicException("The stream has ended.") : SendAsync(bytes, endStream);
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream, ReadOnlyMemory<byte> more = default) =>
+        writingEnded.Task.IsCompleted || ended.IsCancellationRequested ? throw new QuicException("The stream has ended.") : SendAsync(more.IsEmpty ? bytes : (byte[])[.. bytes.Span, .. more.Span], endStream);
 
     private async ValueTask SendAsync(ReadOnlyMemory<byte> bytes, bool endStream)
     {

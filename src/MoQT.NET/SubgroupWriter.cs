@@ -8,7 +8,7 @@ internal sealed class SubgroupWriter
     /// <summary>A longer payload is written in parts of this length, so that it shows how far the other side is.</summary>
     public const int MaxPartLength = 64 << 10;
 
-    private const int MaxCopiedLength = 16 << 10; // Up to here, copying a payload behind its fields is faster than another write. Small objects are only collected up to here too.
+    private const int MaxCopiedLength = 16 << 10; // Up to here, copying a payload behind its fields is faster than handing it over by itself. Small objects are only collected up to here too.
 
     private readonly ITransportStream _stream;
     private readonly bool _hasProperties;
@@ -70,26 +70,28 @@ internal sealed class SubgroupWriter
             return;
         }
 
-        await FlushAsync().ConfigureAwait(false);
-        while (!payload.IsEmpty)
+        int length = Math.Min(payload.Length, MaxPartLength);
+        await FlushAsync(payload[..length]).ConfigureAwait(false); // The fields would be a packet of their own otherwise.
+        for (payload = payload[length..]; !payload.IsEmpty; payload = payload[length..])
         {
-            int length = Math.Min(payload.Length, MaxPartLength);
+            length = Math.Min(payload.Length, MaxPartLength);
             await _stream.WriteAsync(payload[..length], endStream: false).ConfigureAwait(false);
-            payload = payload[length..];
             _onPartSent?.Invoke(length);
         }
     }
 
     /// <summary>Sends the objects that wait for the next one.</summary>
+    /// <param name="payload">The first part of the next one's payload, if it isn't copied.</param>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    public async ValueTask FlushAsync()
+    public async ValueTask FlushAsync(ReadOnlyMemory<byte> payload = default)
     {
         HasUnsent = false;
-        await _fields.SendAsync(_stream).ConfigureAwait(false);
-        if (_copied > 0)
+        await _fields.SendAsync(_stream, more: payload).ConfigureAwait(false);
+        int sent = _copied + payload.Length;
+        if (sent > 0)
         {
-            _onPartSent?.Invoke(_copied);
             _copied = 0;
+            _onPartSent?.Invoke(sent);
         }
     }
 

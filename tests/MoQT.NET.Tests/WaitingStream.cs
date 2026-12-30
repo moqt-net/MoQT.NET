@@ -35,7 +35,7 @@ internal sealed class WaitingStream : ITransportStream, IValueTaskSource<int>, I
 
     public void FinishWrite() => _write.SetResult(0);
 
-    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream, ReadOnlyMemory<byte> more = default)
     {
         _write.Reset();
         return new(this, _write.Version);

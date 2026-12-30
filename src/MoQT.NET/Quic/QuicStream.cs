@@ -25,8 +25,9 @@ internal sealed class QuicStream : ITransportStream
     private readonly GCHandle _self;
     private readonly QuicOperation _read = new();
     private readonly QuicOperation _write = new();
-    private readonly MsQuic.Buffer[] _sending = GC.AllocateArray<MsQuic.Buffer>(1, pinned: true); // MsQuic uses it until the write is over.
+    private readonly MsQuic.Buffer[] _sending = GC.AllocateArray<MsQuic.Buffer>(2, pinned: true); // MsQuic uses them until the write is over.
     private MemoryHandle _pinned;
+    private MemoryHandle _morePinned;
     private readonly UnreadBytes _unread = new();
     private bool _isHeldBack;
     private ulong _untaken; // Bytes that are copied, though MsQuic doesn't know yet that they were taken.
@@ -127,20 +128,20 @@ internal sealed class QuicStream : ITransportStream
         }
     }
 
-    /// <summary>Sends bytes, which have to stay as they are until this completes.</summary>
-    public unsafe ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
+    public unsafe ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream, ReadOnlyMemory<byte> more = default)
     {
         lock (_lock)
         {
             ThrowIfEnded(_writeError);
             short token = _write.Start();
-            _pinned = bytes.Pin();
+            (_pinned, _morePinned) = (bytes.Pin(), more.Pin());
             _sending[0] = new() { Length = (uint)bytes.Length, Data = (byte*)_pinned.Pointer };
+            _sending[1] = new() { Length = (uint)more.Length, Data = (byte*)_morePinned.Pointer };
             fixed (MsQuic.Buffer* buffer = _sending)
             {
-                if (MsQuic.Failed(MsQuic.Api->StreamSend(_handle, buffer, 1, endStream ? MsQuic.EndOfStream : 0, 0)))
+                if (MsQuic.Failed(MsQuic.Api->StreamSend(_handle, buffer, more.IsEmpty ? 1u : 2u, endStream ? MsQuic.EndOfStream : 0, 0)))
                 {
-                    _pinned.Dispose();
+                    Unpin();
                     _write.Fail(Ended());
                 }
             }
@@ -305,9 +306,15 @@ internal sealed class QuicStream : ITransportStream
         _unread.Clear();
     }
 
-    private void FinishWrite(bool canceled)
+    private void Unpin()
     {
         _pinned.Dispose();
+        _morePinned.Dispose();
+    }
+
+    private void FinishWrite(bool canceled)
+    {
+        Unpin();
         if (_writeError is not null)
         {
             _write.Fail(_writeError);
