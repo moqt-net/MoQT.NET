@@ -59,6 +59,45 @@ public sealed class MoqtOptions
     } = 1000;
 
     /// <summary>
+    /// The most clients that can be connected at once, over plain QUIC and WebTransport together, or null for no limit, which is the default.
+    /// A client counts from the moment its address is known until its connection has fully closed, a handshake that fails or times out included.
+    /// One over the limit is refused like one over <see cref="ListenBacklog"/>. A public server should set it, because each client costs memory,
+    /// see <see cref="MaxUnreadBytes"/>. It can be 1 or more. Only for servers.
+    /// </summary>
+    public int? MaxSessions
+    {
+        get;
+        init
+        {
+            if (value is { } limit)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+            }
+
+            field = value;
+        }
+    }
+
+    /// <summary>
+    /// The most clients that can be connected at once from one address, or null for no limit, which is the default. An IPv6 client counts against
+    /// its /64, so one machine can't get around it. In every other way it is like <see cref="MaxSessions"/>. People behind one office or mobile
+    /// network share an address, so leave room above the clients you expect from a single one. It can be 1 or more. Only for servers.
+    /// </summary>
+    public int? MaxSessionsPerAddress
+    {
+        get;
+        init
+        {
+            if (value is { } limit)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+            }
+
+            field = value;
+        }
+    }
+
+    /// <summary>
     /// How long both sides have to start a session, from the first packet on. The default is 10 seconds.
     /// It can be a millisecond to about 24 days, or <see cref="Timeout.InfiniteTimeSpan"/>, with which a client that says nothing keeps its place.
     /// </summary>

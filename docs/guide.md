@@ -129,6 +129,7 @@ Every limit and timeout of ours can be changed in `MoqtOptions` and `PublishedTr
 - `StreamWindow`: how much of a group can arrive before a round trip is needed. With 256 KiB, larger objects take longer over long distances.
 - `MaxRetainedBufferSize`: a track keeps the memory of objects up to 1 MiB for the next ones. If yours are larger, raise it.
 - `MaxUnreadBytes`: how much a session can hold before you read it. With the defaults, a client can make MoQT.NET hold up to 36 MiB; MsQuic holds its own received memory besides, which grows with this setting, so the process can hold more. A smaller value, or fewer streams, lowers it. Raise it for hundreds of Mbit/s over a single far connection, where this value divided by the round trip is the ceiling (about 335 Mbit/s at 100 ms).
+- `MaxSessions` and `MaxSessionsPerAddress`: on a public server, set these to cap how many clients are connected at once, in total and from one address, so that no one can use up its memory. They are off by default. `MaxSessionsPerAddress` counts an IPv6 client against its /64; leave it well above the clients you expect from a single one, because people behind one office or mobile network share an address.
 
 ## All settings
 
@@ -145,6 +146,8 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 | `AllowedOrigins` | The websites whose pages can connect. Only for servers. | not set |
 | `TrustedCertificateFile` | A PEM file with a certificate to trust in place of the system's. Only for clients. | not set |
 | `ListenBacklog` | How many clients can be starting or wait for you to take them. Only for servers. | 1000 |
+| `MaxSessions` | How many clients can be connected at once. Set it on a public server. Only for servers. | not set |
+| `MaxSessionsPerAddress` | How many clients one address can have connected at once. Only for servers. | not set |
 | `HandshakeTimeout` | How long starting a session can take. | 10 seconds |
 | `IdleTimeout` | How long a connection stays open when nothing arrives. | 30 seconds |
 | `KeepAliveInterval` | How often a quiet connection sends something, so that it stays open. | 10 seconds |
