@@ -67,6 +67,9 @@ public class MoqtSessionTests
     [InlineData("a/b", "/", 0x1Aul)]
     [InlineData("[::1", "/", 0x1Aul)]
     [InlineData("a\n", "/", 0x1Aul)]
+    [InlineData("a:99999", "/?token=secret", 0x19ul)] // The syntax is right, but nothing can have these addresses.
+    [InlineData("[::::]", "/?token=secret", 0x19ul)]
+    [InlineData("a%20b", "/?token=secret", 0x19ul)]
     public async Task A_client_has_to_send_the_parts_of_a_valid_uri(string? authority, string? path, ulong? code)
     {
         _ = MoqtSession.StartAsync(_client, isServer: false, new(authority, path), Cancel);
@@ -78,7 +81,29 @@ public class MoqtSessionTests
         if (code is not null)
         {
             Assert.Equal(code, (await _client.Closed.WaitAsync(Cancel)).ErrorCode);
+            Assert.DoesNotContain("secret", error!.ToString(), StringComparison.Ordinal); // An error can get into a log.
         }
+    }
+
+    // Section "Native QUIC": "the `authority`, `path-abempty` and `query` portions of the URI are transmitted in Setup Options".
+    // A token in the query has to stay as it is.
+    [Theory]
+    [InlineData("example.com:4443", "/a/../b?token=%2f%41+%20~&x=", "moqt://example.com:4443", "/a/../b", "?token=%2f%41+%20~&x=")]
+    [InlineData("user@[2001:db8::1]:443", "", "moqt://[2001:db8::1]:443", "", "")]
+    [InlineData("192.0.2.1:", "?x", "moqt://192.0.2.1", "", "?x")]
+    [InlineData("example.com", null, "moqt://example.com", "", "")]
+    [InlineData(null, "/a", null, null, null)]
+    [InlineData(null, null, null, null, null)]
+    public async Task A_server_knows_which_address_the_client_asked_for(string? authority, string? path, string? server, string? localPath, string? query)
+    {
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(_client, isServer: false, new(authority, path), Cancel);
+        MoqtSession session = await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
+
+        Uri? address = session.RequestedAddress;
+
+        Assert.Equal((server, localPath, query), (address is null ? null : $"{address.Scheme}://{address.Authority}", address?.AbsolutePath, address?.Query));
+        Assert.Null(session.Origin);
+        Assert.Null((await connecting).RequestedAddress);
     }
 
     [Fact]

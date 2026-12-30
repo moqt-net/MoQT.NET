@@ -1,11 +1,13 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 
 namespace MoQT.NET.WebTransport;
 
 /// <summary>A client's request for a session.</summary>
+/// <param name="Address">What it asks for.</param>
 /// <param name="Origin">The website whose page asks, like https://example.com. Null if it isn't a page.</param>
 /// <param name="Protocols">The names of the protocols that the client offers, each in quotes.</param>
-internal sealed record WebTransportRequest(string? Origin, IReadOnlyList<string> Protocols)
+internal sealed record WebTransportRequest(Uri Address, string? Origin, IReadOnlyList<string> Protocols)
 {
     // RFC 9110, section 5.6.2, "Tokens", without the upper case.
     private static readonly SearchValues<char> s_nameCharacters = SearchValues.Create("!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz");
@@ -27,21 +29,23 @@ internal sealed record WebTransportRequest(string? Origin, IReadOnlyList<string>
             isStart = isControl;
         }
 
-        // These two can get into a log.
-        bool isPrintable = !all["origin"].Concat(all["wt-available-protocols"]).Any(value => value.AsSpan().ContainsAnyExceptInRange(' ', '~'));
+        // The application gets these, and they can get into a log.
+        string[] visible = [":authority", ":path", "origin", "wt-available-protocols"];
+        bool isPrintable = !visible.SelectMany(name => all[name]).Any(value => value.AsSpan().ContainsAnyExceptInRange(' ', '~'));
         ThrowIfMalformed(!isPrintable || all["origin"].Count() > 1 || !all.Contains(":method"));
         if (!all[":method"].Contains("CONNECT") || !all[":protocol"].Contains("webtransport"))
         {
             return null;
         }
 
-        // RFC 9114, section 4.3.1: a request with an address has to have all of these.
-        ThrowIfMalformed(!all[":scheme"].Contains("https") || !all[":authority"].Any(value => value.Length > 0) || !all[":path"].Any(value => value.Length > 0));
+        // RFC 9114, section 4.3.1: a request with an address has to have all of its parts, and no name of a user.
+        Uri? address = ClientAddress.Read("https", all[":authority"].FirstOrDefault(""), all[":path"].FirstOrDefault(""));
+        ThrowIfMalformed(!all[":scheme"].Contains("https") || address is not { UserInfo: "", AbsolutePath: ['/', ..] });
         IEnumerable<string> protocols = all["wt-available-protocols"].SelectMany(value => value.Split(',')).Select(protocol => protocol.Split(';')[0].Trim());
-        return new(all["origin"].SingleOrDefault(), [.. protocols]);
+        return new(address, all["origin"].SingleOrDefault(), [.. protocols]);
     }
 
-    private static void ThrowIfMalformed(bool isMalformed)
+    private static void ThrowIfMalformed([DoesNotReturnIf(true)] bool isMalformed)
     {
         if (isMalformed)
         {

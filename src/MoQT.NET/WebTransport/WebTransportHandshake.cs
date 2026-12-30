@@ -85,7 +85,7 @@ internal static class WebTransportHandshake
 
             // These are the names that browsers look for. Only the drafts after 12 have the second one, but they all send and take it.
             await WriteAsync(stream, endStream: false, (":status", "200"), ("sec-webtransport-http3-draft", "draft02"), ("wt-protocol", NameOf(draft))).ConfigureAwait(false);
-            connection.Start(stream, request, id, draft);
+            connection.Start(stream, request, id, draft, wanted);
         }
 
         // Waits until the client has the answer, because the connection can end after that.

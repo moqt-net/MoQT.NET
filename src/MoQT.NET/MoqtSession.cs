@@ -46,10 +46,28 @@ public sealed class MoqtSession : IAsyncDisposable
         (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
         _afterPeerRequests = _nextPeerRequestId;
         GoingAway = WaitForGoawayAsync();
+        RequestedAddress = connection.RequestedAddress;
     }
 
     /// <summary>The draft that both sides use.</summary>
     public MoqtDraft Draft => _connection.Draft;
+
+    /// <summary>
+    /// The address that the client asked for, like moqt://example.com/app?token=1, or with https:// if it's a browser.
+    /// Null on the client's side, and if the client didn't name a server.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Uri.AbsolutePath"/> and <see cref="Uri.Query"/> have exactly what the client sent. So a path can still have ".." in it, and nothing is unescaped.
+    /// The query can hold a token, so don't write the address to a log. The client can claim any address, also one of another server.
+    /// </remarks>
+    public Uri? RequestedAddress { get; private set; }
+
+    /// <summary>The website whose page connected, like https://example.com. Null if the client doesn't say, which only browsers have to.</summary>
+    /// <remarks>
+    /// A browser tells the truth here, but any other client can send whatever it wants. So this doesn't prove who connects.
+    /// It's the word "null" if the browser doesn't want to name the website, for example of a page that was opened from a file.
+    /// </remarks>
+    public string? Origin => _connection.Origin;
 
     /// <summary>The setup message from the other side.</summary>
     internal SetupMessage PeerSetup => _peerSetup.Task.Result;
@@ -731,19 +749,20 @@ public sealed class MoqtSession : IAsyncDisposable
 
     private void OnSetup(SetupMessage setup)
     {
-        if (!_isServer && setup.Authority is not null)
+        bool isAllowed = _isServer && _connection.RequestedAddress is null;
+        if (!isAllowed && setup.Authority is not null)
         {
-            throw new SessionException(SessionError.InvalidAuthority, "The server sent an authority.");
+            throw new SessionException(SessionError.InvalidAuthority, "The other side sent an authority, which only a client over plain QUIC can do.");
         }
 
-        if (!_isServer && setup.Path is not null)
+        if (!isAllowed && setup.Path is not null)
         {
-            throw new SessionException(SessionError.InvalidPath, "The server sent a path.");
+            throw new SessionException(SessionError.InvalidPath, "The other side sent a path, which only a client over plain QUIC can do.");
         }
 
-        if (_isServer)
+        if (isAllowed)
         {
-            setup.ThrowIfMalformed();
+            RequestedAddress = setup.ReadAddress();
         }
 
         if (!_peerSetup.TrySetResult(setup))
