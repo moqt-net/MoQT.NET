@@ -53,13 +53,13 @@ public class TrackNameTests
 
     // At most 32 fields, none of them empty, and 4,096 bytes in all with the name.
     [Theory]
-    [InlineData(32, 1, 0, true)]
-    [InlineData(33, 1, 0, false)]
-    [InlineData(1, 0, 1, false)]
-    [InlineData(2, 1024, 2048, true)]
-    [InlineData(2, 1024, 2049, false)]
-    [InlineData(1, 4097, 0, false)]
-    public void Names_have_limits(int fields, int fieldLength, int nameLength, bool isAllowed)
+    [InlineData(32, 1, 0, null)]
+    [InlineData(33, 1, 0, 0x302ul)]
+    [InlineData(1, 0, 1, 0x302ul)]
+    [InlineData(2, 1024, 2048, null)]
+    [InlineData(2, 1024, 2049, 0x401ul)]
+    [InlineData(1, 4097, 0, 0x401ul)]
+    public void Names_have_limits(int fields, int fieldLength, int nameLength, ulong? code)
     {
         string[] space = [.. Enumerable.Repeat(new string('a', fieldLength), fields)];
         string name = new('b', nameLength);
@@ -73,12 +73,12 @@ public class TrackNameTests
         Exception? created = Record.Exception(() => _ = new TrackName(space, name));
         Exception? read = Record.Exception(() => _ = Read(writer.Written.ToArray()));
 
-        Assert.Equal(isAllowed ? null : typeof(ArgumentException), created?.GetType());
-        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (read as SessionException)?.Error);
+        Assert.Equal(code is null ? null : typeof(ArgumentException), created?.GetType());
+        Assert.Equal(code, (read as SessionException)?.ErrorCode);
     }
 
     [Fact]
-    public void Random_bytes_are_read_or_are_a_protocol_violation()
+    public void Random_bytes_are_read_or_break_a_rule()
     {
         var random = new Random(22);
         for (int i = 0; i < 20_000; i++)
@@ -88,7 +88,7 @@ public class TrackNameTests
 
             if (Record.Exception(() => _ = Read(bytes)) is { } error)
             {
-                Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(error).Error);
+                Assert.InRange(Assert.IsType<SessionException>(error).ErrorCode!.Value, 0x300ul, 0x401ul);
             }
         }
     }

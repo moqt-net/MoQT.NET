@@ -43,10 +43,8 @@ public class SubgroupHeaderTests
     [InlineData("1007")]
     [InlineData("100705")]
     [InlineData("34070581")]
-    public async Task A_header_that_ends_early_is_a_protocol_violation(string bytes) =>
-        Assert.Equal(
-            SessionError.ProtocolViolation,
-            (await Assert.ThrowsAsync<SessionException>(async () => await ReadAsync(Convert.FromHexString(bytes)))).Error);
+    public async Task A_header_that_ends_early_breaks_a_rule(string bytes) =>
+        Assert.Equal(0x203ul, (await Assert.ThrowsAsync<SessionException>(async () => await ReadAsync(Convert.FromHexString(bytes)))).ErrorCode);
 
     private static async Task<SubgroupHeader> ReadAsync(byte[] bytes)
     {

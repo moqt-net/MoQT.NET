@@ -130,7 +130,7 @@ internal sealed class Publication(
         {
             while (await request.ReadAsync().ConfigureAwait(false) is ({ } type, var body))
             {
-                var update = RequestUpdateMessage.Read(type == RequestUpdateMessage.Type ? body.Span : throw RequestStream.Unexpected(type), connection.Draft);
+                var update = RequestUpdateMessage.Read(type == RequestUpdateMessage.Type ? body.Span : throw RequestStream.Unexpected(type, isPublisher: true), connection.Draft);
                 checkRequestId(update.RequestId);
                 await UpdateAsync(update.Parameters).ConfigureAwait(false);
                 if (update.Parameters.HasFill)

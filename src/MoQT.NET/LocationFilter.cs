@@ -56,7 +56,7 @@ internal readonly record struct LocationFilter(LocationFilterType Type, Location
         ulong groups = reader.ReadNumber();
         if (groups > ulong.MaxValue - start.Group)
         {
-            throw new SessionException(SessionError.ProtocolViolation, "A filter ends at a group over 2^64 - 1.");
+            throw new SessionException(SessionError.DeltaEncodingOverflow, "A filter ends at a group over 2^64 - 1.");
         }
 
         return new(type, start, new(start.Group + groups, type == LocationFilterType.Range ? reader.ReadNumber() : 0));

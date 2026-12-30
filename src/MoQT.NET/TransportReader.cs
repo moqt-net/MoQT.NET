@@ -16,6 +16,9 @@ internal sealed class TransportReader(ITransportStream stream)
     /// <inheritdoc cref="ITransportStream.ReadingEnded"/>
     public Task Ended => stream.ReadingEnded;
 
+    /// <summary>Whether the rest of the stream is a subgroup, and not messages.</summary>
+    public bool HasObjects { get; set; }
+
     /// <summary>Tells the other side to stop sending. A waiting read fails.</summary>
     public void Cancel() => stream.StopReading((ulong)StreamError.Cancelled);
 
@@ -99,7 +102,7 @@ internal sealed class TransportReader(ITransportStream stream)
         }
     }
 
-    private static SessionException EndedEarly() => new(SessionError.ProtocolViolation, "A stream ends in the middle of a message.");
+    private SessionException EndedEarly() => new(HasObjects ? SessionError.TruncatedObject : SessionError.MalformedMessage, "A stream ends in the middle of a message.");
 
     /// <summary>Waits for more bytes. Returns false if the stream has ended.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]

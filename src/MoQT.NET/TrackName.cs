@@ -22,7 +22,7 @@ public sealed record TrackName
 
     private TrackName(byte[][] fields, byte[] name)
     {
-        if (fields.Length > MaxFields || fields.Any(field => field.Length == 0) || fields.Sum(field => field.Length) + name.Length > MaxLength)
+        if (!IsNamespace(fields) || fields.Sum(field => field.Length) + name.Length > MaxLength)
         {
             throw new ArgumentException($"A track name has at most {MaxFields} fields, none of them empty, and {MaxLength} bytes.");
         }
@@ -53,20 +53,20 @@ public sealed record TrackName
 
     internal static TrackName Read(ref MessageReader reader)
     {
+        // One field more than allowed is enough to be refused.
+        byte[][] fields = new byte[Math.Min(reader.ReadNumber(), MaxFields + 1)][];
+        for (int i = 0; i < fields.Length; i++)
+        {
+            fields[i] = reader.ReadBytes().ToArray();
+        }
+
         try
         {
-            // One field more than allowed is enough to be refused.
-            byte[][] fields = new byte[Math.Min(reader.ReadNumber(), MaxFields + 1)][];
-            for (int i = 0; i < fields.Length; i++)
-            {
-                fields[i] = reader.ReadBytes().ToArray();
-            }
-
             return new(fields, reader.ReadBytes().ToArray());
         }
         catch (ArgumentException e)
         {
-            throw new SessionException(SessionError.ProtocolViolation, e.Message);
+            throw new SessionException(IsNamespace(fields) ? SessionError.FieldLengthExceeded : SessionError.InvalidTrackNamespace, e.Message);
         }
     }
 
@@ -79,6 +79,8 @@ public sealed record TrackName
             writer.WriteBytes(ToBytes(field));
         }
     }
+
+    private static bool IsNamespace(byte[][] fields) => fields.Length <= MaxFields && fields.All(field => field.Length > 0);
 
     /// <summary>Section "Representing Namespace and Track Names": letters, digits and _ stay, and other bytes become a dot and two hex digits.</summary>
     private static string ToText(byte[] bytes) =>

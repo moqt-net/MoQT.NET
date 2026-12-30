@@ -45,13 +45,13 @@ public class ObjectDatagramTests
     [Theory]
     [InlineData("")]
     [InlineData("80")]
-    [InlineData("10070503")] // Bit 4 is reserved.
-    [InlineData("40070503")] // Bits 6 and 7 have no meaning.
-    [InlineData("8088070503")]
-    [InlineData("2a07050300")] // A status and the end of the group.
+    [InlineData("10070503", 0x200)] // Bit 4 is reserved.
+    [InlineData("40070503", 0x200)] // Bits 6 and 7 have no meaning.
+    [InlineData("8088070503", 0x200)]
+    [InlineData("2a07050300", 0x200)] // A status and the end of the group.
     [InlineData("0907050300aa")] // Properties without any.
-    [InlineData("2907050302220303")] // Properties of an object that isn't normal.
-    [InlineData("2807050301")] // An unknown status.
+    [InlineData("2907050302220303", 0x202)] // Properties of an object that isn't normal.
+    [InlineData("2807050301", 0x202)] // An unknown status.
     [InlineData("2807050300aa")] // A payload after a status.
     [InlineData("08")]
     [InlineData("0807")]
@@ -59,10 +59,8 @@ public class ObjectDatagramTests
     [InlineData("00070503")]
     [InlineData("090705030222")]
     [InlineData("28070503")]
-    public void Some_datagrams_are_protocol_violations(string bytes) =>
-        Assert.Equal(
-            SessionError.ProtocolViolation,
-            Assert.Throws<SessionException>(() => ObjectDatagram.Read(Convert.FromHexString(bytes))).Error);
+    public void Some_datagrams_break_a_rule(string bytes, ulong code = 0x201) =>
+        Assert.Equal(code, Assert.Throws<SessionException>(() => ObjectDatagram.Read(Convert.FromHexString(bytes))).ErrorCode);
 
     // Section "Padding Datagrams": "The receiver MUST discard all data received in a padding datagram".
     [Fact]

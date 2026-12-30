@@ -59,7 +59,7 @@ public class SetupMessageTests
     }
 
     [Fact]
-    public void Random_bytes_are_read_or_are_a_protocol_violation()
+    public void Random_bytes_are_read_or_break_a_rule()
     {
         var random = new Random(22);
         for (int i = 0; i < 20_000; i++)
@@ -69,7 +69,7 @@ public class SetupMessageTests
 
             if (Record.Exception(() => _ = SetupMessage.Read(body)) is { } error)
             {
-                Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(error).Error);
+                Assert.InRange(Assert.IsType<SessionException>(error).ErrorCode!.Value, 0x300ul, 0x401ul);
             }
         }
     }

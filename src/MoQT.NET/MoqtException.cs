@@ -10,6 +10,8 @@ public class MoqtException : Exception
     /// <remarks>
     /// The drafts have separate codes for sessions, requests and streams, and one number can mean something else in each.
     /// A <see cref="RequestException"/> always has the code of a request.
+    /// If this side found that the other one broke a rule, it's the code of draft 23, which has one for each kind of mistake. In a session
+    /// with an older draft, the other side gets the general one of that draft instead, which is 3.
     /// </remarks>
     public ulong? ErrorCode { get; }
 }

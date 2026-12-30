@@ -41,7 +41,7 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
             SubscriptionFilterType.AbsoluteRange => LocationFilter.ReadFields(ref value, LocationFilterType.GroupRange),
             var type => throw UnknownFilter((ulong)type),
         };
-        return value.IsAtEnd ? filter : throw new SessionException(SessionError.ProtocolViolation, "A filter is longer than its fields.");
+        return value.IsAtEnd ? filter : throw new SessionException(SessionError.MalformedMessage, "A filter is longer than its fields.");
     }
 
     // Section "Message Parameters": each parameter names the messages it can be in.

@@ -49,7 +49,7 @@ public class MessageTests
 
         Exception? error = Record.Exception(() => new MessageReader(writer.Written).SkipProperties());
 
-        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (error as SessionException)?.Error);
+        Assert.Equal(isAllowed ? null : 0x401ul, (error as SessionException)?.ErrorCode);
     }
 
     // Drafts 18 and 22, section "Key-Value-Pair Structure": each type is the difference from the one before.
@@ -74,11 +74,11 @@ public class MessageTests
 
     // The same section: these are the ways a sequence of pairs can be broken.
     [Theory]
-    [InlineData("ffffffffffffffffff0001")] // The second key would be 2^64.
-    [InlineData("01")] // A key without its value.
-    [InlineData("0105616263")] // A value of 5 bytes with 3 there.
-    [InlineData("01ffffffffffffffffff")] // A value of 2^64 - 1 bytes.
-    public void Broken_pairs_are_a_protocol_violation(string body)
+    [InlineData("ffffffffffffffffff0001", 0x400)] // The second key would be 2^64.
+    [InlineData("01", 0x300)] // A key without its value.
+    [InlineData("0105616263", 0x300)] // A value of 5 bytes with 3 there.
+    [InlineData("01ffffffffffffffffff", 0x300)] // A value of 2^64 - 1 bytes.
+    public void Broken_pairs_break_a_rule(string body, ulong code)
     {
         SessionException error = Assert.Throws<SessionException>(() =>
         {
@@ -89,6 +89,6 @@ public class MessageTests
             }
         });
 
-        Assert.Equal(SessionError.ProtocolViolation, error.Error);
+        Assert.Equal(code, error.ErrorCode);
     }
 }

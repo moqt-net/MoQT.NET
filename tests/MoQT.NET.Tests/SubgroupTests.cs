@@ -68,13 +68,13 @@ public class SubgroupTests
     }
 
     [Theory]
-    [InlineData("310705" + "00020e10" + "0003")] // Section "Object Properties": only a normal object can have them.
-    [InlineData("310705" + "00020e80" + "0161")] // A property that ends early.
-    [InlineData("300705" + "000001")] // Section "Object Status": an unknown one.
-    [InlineData("300705" + "0000")] // It ends inside an object.
-    [InlineData("300705" + "0002aa")]
-    [InlineData("300705" + "ffffffffffffffffff0161" + "000161")] // An object ID over 2^64 - 1.
-    public async Task Breaking_a_rule_is_a_protocol_violation(string bytes)
+    [InlineData("310705" + "00020e10" + "0003", 0x202)] // Section "Object Properties": only a normal object can have them.
+    [InlineData("310705" + "00020e80" + "0161", 0x201)] // A property that ends early.
+    [InlineData("300705" + "000001", 0x202)] // Section "Object Status": an unknown one.
+    [InlineData("300705" + "0000", 0x203)] // It ends inside an object.
+    [InlineData("300705" + "0002aa", 0x203)]
+    [InlineData("300705" + "ffffffffffffffffff0161" + "000161", 0x400)] // An object ID over 2^64 - 1.
+    public async Task Breaking_a_rule_closes_the_session(string bytes, ulong code)
     {
         ITransportStream stream = await OpenAsync();
         await stream.WriteAsync(Convert.FromHexString(bytes), endStream: true);
@@ -87,7 +87,7 @@ public class SubgroupTests
             }
         });
 
-        Assert.Equal(SessionError.ProtocolViolation, error.Error);
+        Assert.Equal(code, error.ErrorCode);
     }
 
     [Theory]
