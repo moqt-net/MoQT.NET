@@ -13,7 +13,7 @@ internal sealed class TrackSubscriber
     private const int GroupCost = 2 << 10;
 
     private readonly Dictionary<GroupWriter, (GroupQueue Queue, Task Sending)> _groups = [];
-    private readonly List<GroupQueue> _turns = []; // Those with objects that wait. The one that started first can send.
+    private readonly List<GroupQueue> _turns = []; // Those with objects that wait and aren't on their way. The one that started first can send.
     private readonly TaskCompletionSource<Publication?> _publication = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly PublishedTrack _track;
     private readonly CancellationTokenSource _asking;
@@ -75,8 +75,10 @@ internal sealed class TrackSubscriber
             GiveUp(_groups.Where(group => group.Value.Queue.Cost > 0).MinBy(group => group.Key.Id).Value.Queue);
         }
 
-        if (!open.Queue.GivenUp.IsCompleted && open.Queue.Waiting++ == 0)
+        open.Queue.Waiting++;
+        if (!open.Queue.GivenUp.IsCompleted && !open.Queue.TakesTurns)
         {
+            open.Queue.TakesTurns = true;
             int index = _turns.Count;
             while (index > 0 && _turns[index - 1].Number > open.Queue.Number)
             {
@@ -133,10 +135,22 @@ internal sealed class TrackSubscriber
         return queue.Turn.Task;
     }
 
+    /// <summary>
+    /// An object takes its last write. If nothing else waits in its group, the next one can start: short groups would be slow if each waited until
+    /// the one before it has arrived, and small objects would leave in a packet each.
+    /// </summary>
+    public void OnWriting(GroupQueue queue)
+    {
+        if (queue.Waiting == 1)
+        {
+            PassTurn(queue);
+        }
+    }
+
     public void OnSent(GroupQueue queue, QueuedObject item)
     {
         Free(queue, ObjectCost + item.Payload.Length);
-        if (!queue.GivenUp.IsCompleted && --queue.Waiting == 0)
+        if (--queue.Waiting == 0)
         {
             PassTurn(queue);
         }
@@ -224,6 +238,7 @@ internal sealed class TrackSubscriber
 
     private void PassTurn(GroupQueue queue)
     {
+        queue.TakesTurns = false;
         _turns.Remove(queue);
         _turns.FirstOrDefault()?.Turn?.TrySetResult();
     }
@@ -265,7 +280,8 @@ internal sealed class TrackSubscriber
             first => publication?.OpenSubgroup(
                 group.Id, priority: _track.Priority, startsSubgroup: first.Id == 0, endsGroup: true, onPartSent: length => _track.OnPartSent(this, length)),
             item => _track.OnSent(this, queue, item),
-            () => _track.WaitForTurn(this, queue)).ConfigureAwait(false);
+            () => _track.WaitForTurn(this, queue),
+            () => _track.OnWriting(this, queue)).ConfigureAwait(false);
         _track.OnSent(this, group);
     }
 }

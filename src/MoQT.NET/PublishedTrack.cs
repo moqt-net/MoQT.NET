@@ -280,6 +280,14 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     }
 
+    internal void OnWriting(TrackSubscriber subscriber, GroupQueue queue)
+    {
+        lock (_lock)
+        {
+            subscriber.OnWriting(queue);
+        }
+    }
+
     internal void OnSent(TrackSubscriber subscriber, GroupQueue queue, QueuedObject item)
     {
         lock (_lock)
