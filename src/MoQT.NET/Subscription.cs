@@ -305,7 +305,7 @@ internal sealed class Subscription(
         }
         else
         {
-            update.SetException(new RequestException(RequestErrorMessage.Read(body, request.IsServer)));
+            update.SetException(new RequestException(RequestErrorMessage.Read(body, request.IsServer, draft)));
         }
     }
 

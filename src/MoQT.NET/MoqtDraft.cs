@@ -45,6 +45,9 @@ public abstract class MoqtDraft
     /// <summary>Whether only the receiver of a request may send a GOAWAY on its request stream.</summary>
     internal virtual bool ForbidsGoawayToRequestReceiver => false;
 
+    /// <summary>Draft 23, section "Error Details": a REQUEST_ERROR ends in key-value error details, not a bare redirect.</summary>
+    internal virtual bool HasErrorDetails => false;
+
     /// <summary>The parameter that says whether a subscription is paused. Draft 23 renames FORWARD (0x10) to PAUSED (0x11) and flips its meaning.</summary>
     internal virtual ParameterType PauseParameter => ParameterType.Forward;
 
