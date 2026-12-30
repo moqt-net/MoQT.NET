@@ -180,6 +180,16 @@ public sealed class MoqtOptions
         }
     } = 256 << 10;
 
+    /// <summary>How this side finds out how fast it can send. The default is <see cref="CongestionControl.Cubic"/>.</summary>
+    /// <remarks>
+    /// With <see cref="CongestionControl.Bbr"/>, connecting or listening fails with a <see cref="MoqtException"/> if the MsQuic on this machine doesn't have it.
+    /// </remarks>
+    public CongestionControl CongestionControl
+    {
+        get;
+        init => field = Enum.IsDefined(value) ? value : throw new ArgumentOutOfRangeException(nameof(value), value, message: null);
+    }
+
     /// <summary>
     /// How long streams and datagrams wait for a message that they have overtaken, or for streams that were opened before them. The default is 5 seconds.
     /// After that, objects are dropped if nothing says which track they belong to. It can be 0 to about 24 days.
