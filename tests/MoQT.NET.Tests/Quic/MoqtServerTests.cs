@@ -188,7 +188,7 @@ public sealed class MoqtServerTests : IAsyncDisposable
     [Fact]
     public async Task Refused_pages_give_one_warning_each_minute()
     {
-        var log = new TestLog();
+        var log = new TestLog(TestPage.Origin);
         var time = new FakeTimeProvider();
         _builder.Logging.AddProvider(log).SetMinimumLevel(LogLevel.Debug);
         _builder.Services.AddSingleton<TimeProvider>(time);
@@ -203,8 +203,27 @@ public sealed class MoqtServerTests : IAsyncDisposable
         {
             TestPage page = await TestPage.ConnectAsync(_listener!, _trustedFile);
             Assert.Equal("403", await page.AskAsync(MoqtDraft.Draft22));
-            return await log.Levels.ReadAsync(Cancel);
+            return (await log.Lines.ReadAsync(Cancel)).Level;
         }
+    }
+
+    [Fact]
+    public async Task A_session_leaves_a_line_in_the_log_when_it_ends()
+    {
+        var log = new TestLog("session ended");
+        var time = new FakeTimeProvider();
+        _builder.Logging.AddProvider(log).SetMinimumLevel(LogLevel.Debug);
+        _builder.Services.AddSingleton<TimeProvider>(time);
+        await StartAsync(AcceptAsync);
+        MoqtSession client = await ConnectAsync();
+        await Wait.UntilAsync(() => _calls.Made == 1);
+        time.Advance(TimeSpan.FromSeconds(90));
+
+        await client.DisposeAsync();
+
+        (LogLevel level, string text) = await log.Lines.ReadAsync(Cancel);
+        Assert.Equal(LogLevel.Debug, level);
+        Assert.Matches(@"^A session ended after 00:01:30 with the code 0x0\. Round trip 00:00:00\.\d+, [1-9]\d* bytes sent, [1-9]\d* received, \d+ of [1-9]\d* packets lost\. $", text);
     }
 
     private static async Task AcceptAsync(TestHandler handler, MoqtSession session, CancellationToken stopping)
