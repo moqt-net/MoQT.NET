@@ -93,9 +93,21 @@ public class TrackNameTests
         }
     }
 
-    private static TrackName Read(byte[] bytes)
+    // Draft 23, section "Track Naming": a received empty name closes the session, but drafts 18 and 22 allow it.
+    [Theory]
+    [InlineData(18, null)]
+    [InlineData(22, null)]
+    [InlineData(23, 0x3ul)]
+    public void Draft_23_refuses_a_received_empty_track_name(int draft, object? code)
+    {
+        Exception? error = Record.Exception(() => _ = Read(Convert.FromHexString("01016100"), Drafts.Get(draft)));
+
+        Assert.Equal((ulong?)code, (error as SessionException)?.ErrorCode);
+    }
+
+    private static TrackName Read(byte[] bytes, MoqtDraft? draft = null)
     {
         var reader = new MessageReader(bytes);
-        return TrackName.Read(ref reader);
+        return TrackName.Read(ref reader, draft);
     }
 }

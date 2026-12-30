@@ -7,18 +7,20 @@ namespace MoQT.NET;
 /// <param name="stream">The stream.</param>
 /// <param name="isServer">Whether this side is the server, which can't be sent to another URI.</param>
 /// <param name="reader">What has read the start of the stream, if anything has.</param>
+/// <param name="draft">The draft whose framing to read and write.</param>
 [SuppressMessage("Design", "CA1001", Justification = "A semaphore without a wait handle has nothing to dispose of.")]
-internal sealed class RequestStream(ITransportStream stream, bool isServer = false, TransportReader? reader = null)
+internal sealed class RequestStream(ITransportStream stream, bool isServer = false, TransportReader? reader = null, MoqtDraft? draft = null)
 {
     public const ushort Priority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
 
     /// <summary>Section "PUBLISH_STATE_NOTIFY": only a publisher can send it.</summary>
     public const ulong PublishStateNotify = 0x22;
 
-    private readonly MessageWriter _writer = new();
+    private readonly MessageWriter _writer = new(draft);
     private readonly SemaphoreSlim _sending = new(1);
-    private readonly TransportReader _reader = reader ?? new(stream);
+    private readonly TransportReader _reader = reader ?? new(stream, draft);
     private readonly TaskCompletionSource<GoawayMessage> _goaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly bool _received = reader is not null; // The start is already read, so the peer opened the stream and this side received the request.
     private bool _hasEnded;
 
     public bool IsServer => isServer;
@@ -69,6 +71,11 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
             if (type != GoawayMessage.Type)
             {
                 return (type, body);
+            }
+
+            if (_received && draft?.ForbidsGoawayToRequestReceiver == true) // Draft 23, section "GOAWAY".
+            {
+                throw new SessionException(SessionError.ProtocolViolation, "Only the receiver of a request can send a GOAWAY on its request stream.");
             }
 
             if (!_goaway.TrySetResult(GoawayMessage.Read(body.Span, isServer)))

@@ -42,6 +42,9 @@ public sealed record TrackName
 
     private string LastPart => _text[(End + 2)..];
 
+    /// <summary>Whether the track's name has no bytes, which draft 23 doesn't allow.</summary>
+    internal bool HasEmptyName => LastPart.Length == 0;
+
     /// <summary>The name as text, in which a byte that isn't a letter, a digit or _ is a dot and two hex digits.</summary>
     public override string ToString() => _text;
 
@@ -51,7 +54,7 @@ public sealed record TrackName
     /// </summary>
     internal static bool IsSessionLevel(MessageReader reader) => reader.ReadNumber() > 0 && reader.ReadBytes().SequenceEqual(".session"u8);
 
-    internal static TrackName Read(ref MessageReader reader)
+    internal static TrackName Read(ref MessageReader reader, MoqtDraft? draft = null)
     {
         // One field more than allowed is enough to be refused.
         byte[][] fields = new byte[Math.Min(reader.ReadNumber(), MaxFields + 1)][];
@@ -60,14 +63,22 @@ public sealed record TrackName
             fields[i] = reader.ReadBytes().ToArray();
         }
 
+        TrackName track;
         try
         {
-            return new(fields, reader.ReadBytes().ToArray());
+            track = new(fields, reader.ReadBytes().ToArray());
         }
         catch (ArgumentException e)
         {
             throw new SessionException(IsNamespace(fields) ? SessionError.FieldLengthExceeded : SessionError.InvalidTrackNamespace, e.Message);
         }
+
+        if (draft?.ForbidsEmptyTrackName == true && track.HasEmptyName) // Section "Track Naming".
+        {
+            throw new SessionException(SessionError.ProtocolViolation, "Draft 23 doesn't allow an empty track name.");
+        }
+
+        return track;
     }
 
     internal void Write(MessageWriter writer)

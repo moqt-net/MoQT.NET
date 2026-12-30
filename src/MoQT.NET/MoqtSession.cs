@@ -128,7 +128,7 @@ public sealed class MoqtSession : IAsyncDisposable
         ITransportConnection connection, bool isServer, SetupMessage setup, CancellationToken cancellationToken, MoqtOptions? options = null)
     {
         var session = new MoqtSession(connection, isServer, options ?? new() { AcceptsOffers = true });
-        var writer = new MessageWriter();
+        var writer = new MessageWriter(session.Draft);
         setup.Write(writer);
         _ = session.RunAsync(session.OpenControlStreamAsync(writer));
         _ = session.RunAsync(session.AcceptStreamsAsync());
@@ -216,6 +216,7 @@ public sealed class MoqtSession : IAsyncDisposable
     public async Task<SubscribedTrack> SubscribeAsync(TrackName track, Delivery? delivery = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(track);
+        ThrowIfEmptyName(track);
         return new(await RequestTrackAsync(track, (delivery ?? Delivery.Complete).ToParameters(), cancellationToken).ConfigureAwait(false));
     }
 
@@ -262,8 +263,18 @@ public sealed class MoqtSession : IAsyncDisposable
     public async Task PublishAsync(PublishedTrack track, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(track);
+        ThrowIfEmptyName(track.Name);
         await track.AddSubscriberAsync(
             (largest, properties, withdrawn) => PublishAsync(track.Name, new() { LargestObject = largest }, properties, withdrawn), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Draft 23, section "Track Naming": a track's name can't be empty. This stops before anything is sent, so the session goes on.</summary>
+    private void ThrowIfEmptyName(TrackName track)
+    {
+        if (Draft.ForbidsEmptyTrackName && track.HasEmptyName)
+        {
+            throw new InvalidOperationException("Draft 23 doesn't allow an empty track name.");
+        }
     }
 
     /// <summary>Offers a track to the other side. Fails with a <see cref="RequestException"/> if it says no.</summary>
@@ -322,7 +333,7 @@ public sealed class MoqtSession : IAsyncDisposable
         }
 
         ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: true, RequestStream.Priority, cancellationToken).ConfigureAwait(false);
-        var request = new RequestStream(stream, _isServer);
+        var request = new RequestStream(stream, _isServer, draft: _connection.Draft);
         using CancellationTokenRegistration giveUp = cancellationToken.UnsafeRegister(static request => ((RequestStream)request!).Cancel(), request);
         try
         {
@@ -448,7 +459,7 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             if (_streamCount - 1 <= _options.MaxWaitingStreams)
             {
-                await ReadStreamAsync(stream, new TransportReader(stream), earlier, handedOn).ConfigureAwait(false);
+                await ReadStreamAsync(stream, new TransportReader(stream, _connection.Draft), earlier, handedOn).ConfigureAwait(false);
                 return;
             }
 
@@ -498,7 +509,7 @@ public sealed class MoqtSession : IAsyncDisposable
         else if (type is { } request && RequestStream.IsType(request) && stream.IsBidirectional)
         {
             await _peerSetup.Task.ConfigureAwait(false);
-            await ReadRequestAsync(new RequestStream(stream, _isServer, reader), request, await reader.ReadBodyAsync().ConfigureAwait(false)).ConfigureAwait(false);
+            await ReadRequestAsync(new RequestStream(stream, _isServer, reader, _connection.Draft), request, await reader.ReadBodyAsync().ConfigureAwait(false)).ConfigureAwait(false);
         }
         else if (type == PaddingType && !stream.IsBidirectional)
         {

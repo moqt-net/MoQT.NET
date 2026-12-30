@@ -78,4 +78,38 @@ public class TransportReaderTests
         Allocations.AssertNoneSince(before);
         Assert.Equal(1000, read);
     }
+
+    // Draft 23, section "Control Messages": the length is a variable-length integer.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(200)]
+    [InlineData(16_384)]
+    [InlineData(65_535)]
+    public async Task A_draft_23_message_length_is_a_variable_length_integer(int length)
+    {
+        byte[] body = new byte[length];
+        new Random(23).NextBytes(body);
+        var writer = new MessageWriter(Drafts.Get(23));
+        writer.Begin(0x2F00);
+        writer.WriteRaw(body);
+        writer.End();
+        var reader = new TransportReader(new TestStream(writer.Written.ToArray(), atATime: 1), Drafts.Get(23));
+
+        Assert.Equal(0x2F00ul, await reader.ReadNumberAsync());
+        Assert.Equal(body, (await reader.ReadBodyAsync()).ToArray());
+        Assert.Null(await reader.ReadNumberAsync());
+    }
+
+    // Draft 23, section "MAX_CONTROL_MESSAGE_SIZE": a longer message closes the session with FIELD_LENGTH_EXCEEDED.
+    [Fact]
+    public async Task A_draft_23_message_longer_than_the_limit_breaks_a_rule()
+    {
+        var reader = new TransportReader(new TestStream(Convert.FromHexString("03" + "c10000"), atATime: 1), Drafts.Get(23));
+
+        await reader.ReadNumberAsync();
+        SessionException error = await Assert.ThrowsAsync<SessionException>(() => reader.ReadBodyAsync().AsTask());
+
+        Assert.Equal(0x401ul, error.ErrorCode);
+    }
 }

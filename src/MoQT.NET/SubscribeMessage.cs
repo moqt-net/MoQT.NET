@@ -9,7 +9,7 @@ internal sealed record SubscribeMessage(ulong RequestId, TrackName Track, Messag
     {
         var reader = new MessageReader(body);
         var message = new SubscribeMessage(
-            reader.ReadNumber(), TrackName.Read(ref reader), MessageParameters.Read(ref reader, draft, ParameterScope.Subscribe));
+            reader.ReadNumber(), TrackName.Read(ref reader, draft), MessageParameters.Read(ref reader, draft, ParameterScope.Subscribe));
         reader.End();
         return message;
     }
