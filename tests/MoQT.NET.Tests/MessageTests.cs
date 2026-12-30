@@ -18,6 +18,22 @@ public class MessageTests
         Assert.Equal("af000005812c02c3a9" + "030000", Convert.ToHexStringLower(writer.Written));
     }
 
+    // Draft 23, section "Control Messages": the length is a variable-length integer, not 16 bits.
+    [Fact]
+    public void A_draft_23_message_has_its_length_as_a_variable_length_integer()
+    {
+        var writer = new MessageWriter(Drafts.Get(23));
+
+        writer.Begin(0x2F00);
+        writer.WriteNumber(300);
+        writer.WriteString("é");
+        writer.End();
+        writer.Begin(0x3);
+        writer.End();
+
+        Assert.Equal("af0005812c02c3a9" + "0300", Convert.ToHexStringLower(writer.Written));
+    }
+
     [Fact]
     public void A_long_message_makes_the_writer_grow()
     {
