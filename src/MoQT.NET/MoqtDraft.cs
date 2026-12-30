@@ -51,6 +51,9 @@ public abstract class MoqtDraft
     /// <summary>Whether 1 on <see cref="PauseParameter"/> means paused (draft 23) rather than forwarding (drafts 18 and 22).</summary>
     internal virtual bool OneMeansPaused => false;
 
+    /// <summary>Whether FILL_PARAMETERS carries a count of parameters (draft 23) rather than a length in bytes (drafts 18 and 22).</summary>
+    internal virtual bool HasCountedFillParameters => false;
+
     /// <summary>Whether a track can only have one subscription at a time in each direction.</summary>
     internal virtual bool HasOneSubscriptionPerTrack => false;
 

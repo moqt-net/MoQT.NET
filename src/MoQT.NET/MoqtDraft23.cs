@@ -21,7 +21,10 @@ internal sealed class MoqtDraft23 : MoqtDraft22
 
     internal override bool OneMeansPaused => true;
 
-    // The same parameters as draft 22, but with PAUSED in place of FORWARD.
+    // Section "FILL PARAMETERS Parameter": its value is a count of parameters, not a length in bytes.
+    internal override bool HasCountedFillParameters => true;
+
+    // The same parameters as draft 22, but with PAUSED in place of FORWARD, and FILL_PARAMETERS and SUBSCRIBE_TRACKS_ID allowed in PUBLISH.
     internal override ReadOnlySpan<ParameterType> ParametersOf(ParameterScope scope) => scope switch
     {
         ParameterScope.Subscribe =>
@@ -43,7 +46,12 @@ internal sealed class MoqtDraft23 : MoqtDraft22
         [
             ParameterType.ObjectDeliveryTimeout, ParameterType.AuthorizationToken, ParameterType.SubgroupDeliveryTimeout,
             ParameterType.Expires, ParameterType.LargestObject, ParameterType.Paused, ParameterType.SubscriberPriority,
-            ParameterType.LocationFilter, ParameterType.GroupOrder,
+            ParameterType.LocationFilter, ParameterType.GroupOrder, ParameterType.FillParameters, ParameterType.SubscribeTracksId,
+        ],
+        ParameterScope.Fill => // Section "FILL PARAMETERS Parameter": the only parameters that can be inside FILL_PARAMETERS.
+        [
+            ParameterType.FillTimeout, ParameterType.SubscriberPriority, ParameterType.LocationFilter, ParameterType.GroupOrder,
+            ParameterType.SubgroupFilter, ParameterType.ObjectIdFilter, ParameterType.PriorityFilter, ParameterType.ObjectPropertyFilter,
         ],
         _ => base.ParametersOf(scope),
     };

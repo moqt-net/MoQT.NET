@@ -95,6 +95,14 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body, SessionError malforme
         return _lastKey += difference;
     }
 
+    /// <summary>Sets the last key for key deltas and returns the old one, so a nested set of parameters can start fresh and then restore it.</summary>
+    public ulong SwapLastKey(ulong value)
+    {
+        ulong old = _lastKey;
+        _lastKey = value;
+        return old;
+    }
+
     /// <summary>Passes over the value of a key that isn't known here: bytes for an odd key, a number for an even one.</summary>
     public void SkipValue(ulong key)
     {

@@ -8,6 +8,7 @@ internal enum ParameterType : byte
     SubgroupDeliveryTimeout = 0x06,
     Expires = 0x08,
     LargestObject = 0x09,
+    FillTimeout = 0x0A,
     Forward = 0x10,
     Paused = 0x11,
     SubscriberPriority = 0x20,
@@ -20,4 +21,5 @@ internal enum ParameterType : byte
     ObjectPropertyFilter = 0x28,
     NewGroupRequest = 0x32,
     IncludeProperties = 0x35,
+    SubscribeTracksId = 0x36,
 }
