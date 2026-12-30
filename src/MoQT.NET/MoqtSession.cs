@@ -57,7 +57,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>Completes when the session has ended, with the reason. It never fails.</summary>
     /// <remarks>
     /// If <see cref="MoqtException.ErrorCode"/> is 0, one of the sides ended the session on purpose, for example by disposing of it.
-    /// Any other code is an error, and without a code the connection was lost.
+    /// Any other code is an error. Without a code the connection was lost, or a browser closed it without giving its reason in time.
     /// </remarks>
     public Task<MoqtException> Closed => _closed.Task;
 

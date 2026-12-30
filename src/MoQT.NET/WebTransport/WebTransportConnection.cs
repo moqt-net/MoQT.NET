@@ -28,7 +28,7 @@ internal sealed class WebTransportConnection : ITransportConnection
         ITransportConnection connection, MoqtOptions options, Func<WebTransportConnection, ITransportStream, HttpRequestStream, ulong, Task> answer)
     {
         (_connection, _options) = (connection, options);
-        _http = new(connection, (stream, request, id) => answer(this, stream, request, id));
+        _http = new(connection, options.MaxRequestHeadersSize, (stream, request, id) => answer(this, stream, request, id));
         _acceptingStreams = AcceptStreamsAsync();
     }
 
@@ -178,7 +178,9 @@ internal sealed class WebTransportConnection : ITransportConnection
         catch (QuicException e)
         {
             await _requestOver.ConfigureAwait(false); // The other side can have given a reason just before.
-            End(new(_http.Error?.Message ?? e.Message, e.ErrorCode == (ulong)HttpError.NoError ? 0 : null, e)
+
+            // The session's code is unknown. MsQuic drops it if it arrives together with the connection's end, as it can from Firefox 162.
+            End(new(_http.Error?.Message ?? e.Message, inner: e)
             {
                 IsLocal = e.IsLocal || await HasSaidGoodbyeAsync().ConfigureAwait(false), // The other side can answer by closing the connection.
             });

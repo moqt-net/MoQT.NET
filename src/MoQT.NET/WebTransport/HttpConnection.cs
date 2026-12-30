@@ -6,22 +6,24 @@ namespace MoQT.NET.WebTransport;
 /// <summary>What HTTP/3 needs of a connection, besides the streams of a WebTransport session. RFC 9114, section 6, "Stream Mapping and Usage".</summary>
 internal sealed class HttpConnection
 {
-    /// <summary>How many bytes the settings or the headers of a request can have.</summary>
-    public const int MaxFrameLength = 16 << 10;
-
     private readonly ITransportConnection _connection;
+    private readonly int _maxFrameLength;
     private readonly Func<ITransportStream, HttpRequestStream, ulong, Task> _answer;
     private readonly ConcurrentDictionary<HttpStreamType, bool> _critical = new();
     private readonly TaskCompletionSource<IReadOnlyDictionary<HttpSetting, ulong>> _peerSettings = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private HttpException? _error;
 
     /// <param name="connection">The connection. Someone else accepts its streams, and gives each one to <see cref="ReadSessionIdAsync"/>.</param>
+    /// <param name="maxFrameLength">How many bytes the settings or the headers of a request can have.</param>
     /// <param name="answer">Gets each request, with its stream and that one's ID.</param>
-    public HttpConnection(ITransportConnection connection, Func<ITransportStream, HttpRequestStream, ulong, Task> answer)
+    public HttpConnection(ITransportConnection connection, int maxFrameLength, Func<ITransportStream, HttpRequestStream, ulong, Task> answer)
     {
-        (_connection, _answer) = (connection, answer);
+        (_connection, _maxFrameLength, _answer) = (connection, maxFrameLength, answer);
         _ = RunAsync(SendSettingsAsync());
     }
+
+    /// <summary>RFC 9114, section 3.1, "Discovering an HTTP/3 Endpoint": the name of the protocol while connecting. It stays at one address.</summary>
+    public static ReadOnlySpan<byte> Alpn => "h3"u8;
 
     /// <summary>Completes when the other side's settings are there.</summary>
     public Task<IReadOnlyDictionary<HttpSetting, ulong>> PeerSettings => _peerSettings.Task;
@@ -77,7 +79,7 @@ internal sealed class HttpConnection
     {
         ITransportStream control = await _connection.OpenStreamAsync(bidirectional: false, priority: ushort.MaxValue, CancellationToken.None).ConfigureAwait(false);
         byte[] settings = HttpWriter.WriteSettings(
-            (HttpSetting.MaxFieldSectionSize, (ulong)MaxFrameLength),
+            (HttpSetting.MaxFieldSectionSize, (ulong)_maxFrameLength),
             (HttpSetting.EnableConnectProtocol, 1ul),
             (HttpSetting.Datagram, 1ul),
             (HttpSetting.WebTransport02, 1ul),
@@ -134,7 +136,7 @@ internal sealed class HttpConnection
         {
             if (type == HttpStreamType.Control)
             {
-                _peerSettings.TrySetResult(await HttpControlStream.ReadSettingsAsync(reader, MaxFrameLength).ConfigureAwait(false));
+                _peerSettings.TrySetResult(await HttpControlStream.ReadSettingsAsync(reader, _maxFrameLength).ConfigureAwait(false));
                 await HttpControlStream.ReadRestAsync(reader).ConfigureAwait(false);
             }
 

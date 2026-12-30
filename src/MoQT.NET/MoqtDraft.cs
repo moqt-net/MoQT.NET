@@ -30,7 +30,8 @@ public abstract class MoqtDraft
     /// <summary>The name that both sides use to agree on a draft while connecting. It stays at one address.</summary>
     internal ReadOnlySpan<byte> Alpn => _alpn;
 
-    internal static MoqtDraft FromAlpn(ReadOnlySpan<byte> alpn) => alpn.SequenceEqual(Draft22.Alpn) ? Draft22 : Draft18;
+    /// <summary>Returns null for a name that isn't one of a draft.</summary>
+    internal static MoqtDraft? FromAlpn(ReadOnlySpan<byte> alpn) => alpn.SequenceEqual(Draft22.Alpn) ? Draft22 : alpn.SequenceEqual(Draft18.Alpn) ? Draft18 : null;
 
     /// <summary>Whether a GOAWAY for the whole session ends with a request ID.</summary>
     internal virtual bool HasRequestIdInGoaway => false;

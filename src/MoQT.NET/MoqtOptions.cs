@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace MoQT.NET;
 
 /// <summary>How to connect to a server, or how to accept clients. Each choice is about one session, and counts for both unless it says otherwise.</summary>
@@ -15,6 +17,31 @@ public sealed class MoqtOptions
     /// so that nobody waits for an answer from an application that doesn't read them.
     /// </summary>
     public bool AcceptsOffers { get; init; }
+
+    /// <summary>
+    /// The websites whose pages can connect, like https://example.com. All other pages are refused, also those of the application itself.
+    /// Clients that aren't browsers don't name a website, and can always connect. Only for listening.
+    /// </summary>
+    /// <remarks>
+    /// If this isn't set, <see cref="MoqtListener.IsOriginAllowed"/> decides, and without that no page can connect. An empty list allows none either way.
+    /// </remarks>
+    /// <exception cref="ArgumentException">One of them isn't what a browser sends: a scheme, a host and maybe a port, without a slash at the end.</exception>
+    public IReadOnlyList<string>? AllowedOrigins
+    {
+        get;
+        init
+        {
+            foreach (string origin in value ?? [])
+            {
+                if (!Uri.TryCreate(origin, UriKind.Absolute, out Uri? uri) || uri.GetLeftPart(UriPartial.Authority) != origin || uri.UserInfo.Length > 0 || !Ascii.IsValid(origin))
+                {
+                    throw new ArgumentException($"{origin} isn't an origin like https://example.com, in lower case and without a slash at the end.", nameof(value));
+                }
+            }
+
+            field = value is null ? null : [.. value];
+        }
+    }
 
     /// <summary>A PEM file with a certificate to trust in place of the system's, as for a server of your own while testing. Only for connecting.</summary>
     public string? TrustedCertificateFile { get; init; }
@@ -74,7 +101,7 @@ public sealed class MoqtOptions
 
     /// <summary>
     /// How many requests the other side can have open at once, from 1 to 65,535. Each track that it subscribes to or offers is one. The default is 256.
-    /// It counts for the memory that <see cref="MaxUnreadBytes"/> is about.
+    /// It counts for the memory that <see cref="MaxUnreadBytes"/> is about. A browser needs one more for its session.
     /// </summary>
     public int MaxInboundBidirectionalStreams
     {
@@ -89,7 +116,8 @@ public sealed class MoqtOptions
 
     /// <summary>
     /// How many groups the other side can have under way at once, over all its tracks. One less, in fact, because its control stream counts too.
-    /// It can be 2 to 65,535, and the default is 256. It counts for the memory that <see cref="MaxUnreadBytes"/> is about.
+    /// A browser has up to three more of its own. It can be 2 to 65,535, and the default is 256.
+    /// It counts for the memory that <see cref="MaxUnreadBytes"/> is about.
     /// </summary>
     public int MaxInboundUnidirectionalStreams
     {
@@ -158,6 +186,7 @@ public sealed class MoqtOptions
 
     /// <summary>
     /// How long disposing of a session waits at most for subscribers that don't say whether they have the end of a track.
+    /// After that, a browser has as long again to take the reason why the session ends.
     /// The default is 5 seconds. It can be 0 to about 24 days, and with 0 they can lose the end.
     /// </summary>
     public TimeSpan CloseTimeout
@@ -240,6 +269,21 @@ public sealed class MoqtOptions
             field = value;
         }
     } = 256;
+
+    /// <summary>
+    /// How many bytes the headers of a browser's request can have, and what comes before it, from 1 KiB to about 2 GiB. The default is 16 KiB.
+    /// With more, the connection ends. Only for listening.
+    /// </summary>
+    public int MaxRequestHeadersSize
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1 << 10);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, Array.MaxLength);
+            field = value;
+        }
+    } = 16 << 10;
 
     /// <summary>What the limits inside a session are measured with. MsQuic has a clock of its own.</summary>
     internal TimeProvider Time { get; init; } = TimeProvider.System;

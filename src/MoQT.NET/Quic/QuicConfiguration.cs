@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using MoQT.NET.WebTransport;
 
 namespace MoQT.NET.Quic;
 
@@ -30,10 +31,11 @@ internal sealed unsafe class QuicConfiguration : IDisposable
             Flags = MsQuic.Settings.DatagramReceiveFlag,
             MoreFlags = MsQuic.Settings.StreamMultiReceiveFlag, // Hands over bytes while others count as untaken. MsQuic can only do it since version 2.4.
         };
-        fixed (MsQuic.Buffer* alpns = ToAlpns(options.Drafts))
+        MsQuic.Buffer[] names = ToAlpns(options.Drafts, isServer: (credential.Flags & ClientFlag) == 0);
+        fixed (MsQuic.Buffer* alpns = names)
         {
             MsQuic.ThrowIfFailed(
-                MsQuic.Api->ConfigurationOpen(MsQuic.Registration, alpns, (uint)options.Drafts.Count, &settings, (uint)sizeof(MsQuic.Settings), null, &handle),
+                MsQuic.Api->ConfigurationOpen(MsQuic.Registration, alpns, (uint)names.Length, &settings, (uint)sizeof(MsQuic.Settings), null, &handle),
                 "Creating a QUIC configuration");
         }
 
@@ -72,12 +74,14 @@ internal sealed unsafe class QuicConfiguration : IDisposable
         }
     }
 
-    public static MsQuic.Buffer[] ToAlpns(IEnumerable<MoqtDraft> drafts) =>
-        [.. drafts.OrderByDescending(draft => draft.Number).Select(draft => new MsQuic.Buffer
-        {
-            Length = (uint)draft.Alpn.Length,
-            Data = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(draft.Alpn)),
-        })];
+    /// <summary>The names of the protocols for MsQuic. A server also takes HTTP/3, for browsers.</summary>
+    public static MsQuic.Buffer[] ToAlpns(IEnumerable<MoqtDraft> drafts, bool isServer)
+    {
+        IEnumerable<MsQuic.Buffer> names = drafts.OrderByDescending(draft => draft.Number).Select(draft => ToBuffer(draft.Alpn));
+        return isServer ? [.. names, ToBuffer(HttpConnection.Alpn)] : [.. names];
+
+        static MsQuic.Buffer ToBuffer(ReadOnlySpan<byte> name) => new() { Length = (uint)name.Length, Data = (byte*)Unsafe.AsPointer(ref MemoryMarshal.GetReference(name)) };
+    }
 
     /// <summary>The MsQuic of Windows doesn't take PKCS 12. It has Windows do everything with the private key, which can't have that if it's only in memory here.</summary>
     private static QuicConfiguration ForServerOnWindows(MoqtOptions options, X509Certificate2 certificate)

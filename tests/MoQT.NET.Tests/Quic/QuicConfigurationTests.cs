@@ -9,9 +9,12 @@ public class QuicConfigurationTests
     private static readonly MoqtOptions s_options = new() { Drafts = [MoqtDraft.Draft18, MoqtDraft.Draft22] };
 
     // Draft 18, section "MOQT URI Scheme", and draft 22, section "Dereferencing a MOQT URI": the client offers its ALPNs in preference order.
-    [Fact]
-    public unsafe void The_newest_draft_is_offered_first() =>
-        Assert.Equal(["moqt-22", "moqt-18"], QuicConfiguration.ToAlpns(s_options.Drafts).Select(alpn => Encoding.ASCII.GetString(alpn.Data, (int)alpn.Length)));
+    // RFC 9114, section 3.1: "h3" is the ALPN of HTTP/3, which browsers offer.
+    [Theory]
+    [InlineData(false, "moqt-22 moqt-18")]
+    [InlineData(true, "moqt-22 moqt-18 h3")]
+    public unsafe void The_newest_draft_is_offered_first(bool isServer, string expected) =>
+        Assert.Equal(expected.Split(' '), QuicConfiguration.ToAlpns(s_options.Drafts, isServer).Select(alpn => Encoding.ASCII.GetString(alpn.Data, (int)alpn.Length)));
 
     [Theory]
     [InlineData(true)]

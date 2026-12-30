@@ -15,7 +15,7 @@ public class HttpConnectionTests
     public HttpConnectionTests()
     {
         (_peer, _here) = InMemoryConnection.CreatePair();
-        _connection = new(_here, AnswerAsync);
+        _connection = new(_here, maxFrameLength: 1000, AnswerAsync);
 
         async Task AnswerAsync(ITransportStream stream, HttpRequestStream request, ulong id)
         {
@@ -35,7 +35,7 @@ public class HttpConnectionTests
         IReadOnlyDictionary<HttpSetting, ulong> settings = await HttpControlStream.ReadSettingsAsync(reader, maxLength: 100);
         Assert.Equal((1ul, 1ul), (settings[HttpSetting.WebTransport02], settings[HttpSetting.WebTransport07]));
         Assert.Equal((1ul, 1ul), (settings[HttpSetting.EnableConnectProtocol], settings[HttpSetting.Datagram]));
-        Assert.Equal((ulong)HttpConnection.MaxFrameLength, settings[HttpSetting.MaxFieldSectionSize]);
+        Assert.Equal(1000ul, settings[HttpSetting.MaxFieldSectionSize]);
 
         Assert.Null(await ReadSessionIdAsync("00" + "0402" + "3301"));
         Assert.Equal(1ul, (await _connection.PeerSettings.WaitAsync(Cancel))[HttpSetting.Datagram]);

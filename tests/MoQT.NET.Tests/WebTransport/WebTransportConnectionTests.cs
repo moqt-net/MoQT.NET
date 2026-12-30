@@ -188,6 +188,7 @@ public class WebTransportConnectionTests
 
     [Theory]
     [InlineData("0008" + "6843" + "05" + "0000000361", 0x3)]
+    [InlineData("0007" + "6843" + "04" + "00000000", 0x0)]
     [InlineData("", 0x0)]
     public async Task The_other_side_can_end_a_session(string bytes, ulong code)
     {
@@ -207,18 +208,18 @@ public class WebTransportConnectionTests
         Assert.Equal((ulong)HttpError.NoError, (await _peer.Closed).ErrorCode);
     }
 
-    // For example because the page was closed.
+    // Section "Session Termination": the session's code can get lost if the connection ends at once, so it's unknown here.
     [Theory]
-    [InlineData(0x100, 0x0ul)]
-    [InlineData(0x101, null)]
-    public async Task The_other_side_can_end_the_connection(ulong http, ulong? code)
+    [InlineData(0x100)] // Which is what Firefox 162 does at times.
+    [InlineData(0x101)]
+    public async Task The_connection_can_end_before_the_session(ulong code)
     {
         await StartAsync();
 
-        await _peer.CloseAsync(http);
+        await _peer.CloseAsync(code);
 
         QuicException reason = await Assert.ThrowsAsync<QuicException>(() => _connection.AcceptStreamAsync(Cancel));
-        Assert.Equal((code, false), (reason.ErrorCode, reason.IsLocal));
+        Assert.Equal((null, false), (reason.ErrorCode, reason.IsLocal));
     }
 
     // MoQT closes the session as soon as its control stream has ended, which can be before this side hears of the connection's end.
@@ -236,7 +237,7 @@ public class WebTransportConnectionTests
             await peer.CloseAsync((ulong)HttpError.NoError);
 
             QuicException reason = await closing;
-            Assert.Equal((0ul, false), (reason.ErrorCode, reason.IsLocal));
+            Assert.Equal((null, false), (reason.ErrorCode, reason.IsLocal));
         }
 
         static async Task<QuicException> CloseAfterAsync(WebTransportConnection session, ITransportStream stream)
