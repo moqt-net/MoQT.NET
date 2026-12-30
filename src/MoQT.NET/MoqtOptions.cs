@@ -132,6 +132,13 @@ public sealed class MoqtOptions
     } = 256;
 
     /// <summary>How much of a stream is taken before the application reads it, from 4 KiB. After that, the other side has to wait. The default is 64 KiB.</summary>
+    /// <remarks>
+    /// Each group is a stream of its own. A larger value helps a track that needs more than about 70 Mbit/s over a long distance: with a round trip
+    /// of 100 ms and groups of 2 MiB, one got 68 Mbit/s with 64 KiB, 117 with 256 KiB and 137 with 1 MiB. Larger ones didn't bring more, and up to
+    /// 50 Mbit/s, all of them did the same.
+    /// It costs memory, which matters most for a server that anybody can connect to. With 256 KiB, a client can make it hold 144 MiB for its session
+    /// instead of 48, and with 1 MiB 528, see <see cref="MaxUnreadBytes"/>.
+    /// </remarks>
     public int MaxUnreadBytesPerStream
     {
         get;
