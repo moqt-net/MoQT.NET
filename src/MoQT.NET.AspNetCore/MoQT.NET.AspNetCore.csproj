@@ -1,9 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <IsAotCompatible>true</IsAotCompatible>
-    <!-- It goes to NuGet together with MoQT.NET. -->
-    <IsPackable>false</IsPackable>
+    <Description>Runs a server for Media over QUIC Transport (MoQT) in an ASP.NET Core application, with MoQT.NET.</Description>
   </PropertyGroup>
 
   <ItemGroup>

@@ -21,6 +21,8 @@ jobs:
           global-json-file: global.json
       - run: sudo apt-get update && sudo apt-get install --yes libmsquic
       - run: dotnet build --configuration Release
+      - run: dotnet pack src/MoQT.NET --no-build --configuration Release
+      - run: dotnet pack src/MoQT.NET.AspNetCore --no-build --configuration Release
       - run: dotnet format --no-restore --verify-no-changes
       - run: dotnet test --no-build --configuration Release
       # Fails if something can't be compiled to native code.
