@@ -52,7 +52,7 @@ public sealed class ConnectionLimitsTests : IDisposable
         const int Streams = 10;
         const int Size = 60_000;
         using var listener = new TestListener(
-            new() { MaxInboundUnidirectionalStreams = Streams, MaxUnreadBytesPerStream = perStream, MaxUnreadBytes = perConnection }, _certificate);
+            new() { MaxInboundUnidirectionalStreams = Streams, MaxUnreadBytesPerStream = perStream, MaxUnreadBytes = perConnection, StreamWindow = 64 << 10 }, _certificate);
         await using QuicConnection client = await ConnectAsync(listener.Port);
         await using QuicConnection server = await listener.AcceptAsync(Cancel);
         for (int i = 0; i < Streams; i++)

@@ -19,6 +19,8 @@ public class MoqtOptionsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxInboundUnidirectionalStreams = 65_536 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxUnreadBytesPerStream = 4095 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxUnreadBytes = 65_535 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { StreamWindow = 2048 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { StreamWindow = 5000 }); // MsQuic only takes powers of two.
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { ReorderingTimeout = TimeSpan.FromTicks(-1) });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { ReorderingTimeout = Timeout.InfiniteTimeSpan });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { DrainTimeout = Timeout.InfiniteTimeSpan });
@@ -65,6 +67,20 @@ public class MoqtOptionsTests
         Assert.Equal((1000, 256, 1000), (options.MaxPendingRequests, options.MaxWaitingDatagrams, options.MaxWaitingStreams));
         Assert.Equal((64 << 20, 64 << 10), (options.MaxObjectSize, options.MaxObjectPropertiesSize));
         Assert.Equal((1000, 64 << 10), (options.ListenBacklog, options.MaxUnreadBytesPerStream));
+    }
+
+    // RFC 9000, section 4.1: what a stream receives counts for the connection's limit too.
+    [Theory]
+    [InlineData(256 << 10, 256 << 10, true)]
+    [InlineData(256 << 10, (256 << 10) - 1, false)]
+    public void A_stream_cant_have_a_larger_window_than_its_connection(int stream, int connection, bool fits)
+    {
+        var options = new MoqtOptions { StreamWindow = stream, MaxUnreadBytes = connection };
+
+        string? error = Record.Exception(options.ThrowIfUnusable)?.Message;
+
+        Assert.Equal(fits, error is null);
+        Assert.True(fits || (error!.Contains("StreamWindow", StringComparison.Ordinal) && error.Contains("MaxUnreadBytes", StringComparison.Ordinal)));
     }
 
     // RFC 9000, section 10.1.2, "Deferring Idle Timeout": what keeps a connection open has to come before the timeout.

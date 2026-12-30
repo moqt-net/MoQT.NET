@@ -36,6 +36,7 @@ public class QuicConfigurationTests
         MsQuic.Settings defaults = Read(new());
         Assert.Equal((10_000ul, 30_000ul, 10_000u), (defaults.HandshakeIdleTimeout, defaults.IdleTimeout, defaults.KeepAliveInterval));
         Assert.Equal((256, 256, 16u << 20), (defaults.PeerBidirectionalStreams, defaults.PeerUnidirectionalStreams, defaults.ConnectionWindow));
+        Assert.Equal(256u << 10, defaults.UnidirectionalStreamWindow);
 
         MsQuic.Settings others = Read(new()
         {
@@ -45,9 +46,11 @@ public class QuicConfigurationTests
             MaxInboundBidirectionalStreams = 1,
             MaxInboundUnidirectionalStreams = 65_535,
             MaxUnreadBytes = int.MaxValue,
+            StreamWindow = 4 << 10,
         });
         Assert.Equal((20_000ul, 2_073_600_000ul, 1u), (others.HandshakeIdleTimeout, others.IdleTimeout, others.KeepAliveInterval));
         Assert.Equal((1, 65_535, (uint)int.MaxValue), (others.PeerBidirectionalStreams, others.PeerUnidirectionalStreams, others.ConnectionWindow));
+        Assert.Equal(4u << 10, others.UnidirectionalStreamWindow);
 
         TimeSpan none = Timeout.InfiniteTimeSpan;
         MsQuic.Settings unlimited = Read(new() { HandshakeTimeout = none, IdleTimeout = none, KeepAliveInterval = none });
