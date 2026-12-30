@@ -20,8 +20,20 @@ internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
     /// <summary>Completes when the group has its stream or doesn't need one. The stream may still wait for room.</summary>
     public Task Started => _started.Task;
 
-    /// <summary>How much of the subscriber's room it takes. The track's lock protects this.</summary>
+    /// <summary>A group that started later has a higher one.</summary>
+    public long Number { get; init; }
+
+    /// <summary>How much of the subscriber's room it takes. The track's lock protects this, and what follows.</summary>
     public long Cost { get; set; }
+
+    /// <summary>How many objects it has that aren't sent.</summary>
+    public int Waiting { get; set; }
+
+    /// <summary>Whether it's one of those that take turns.</summary>
+    public bool TakesTurns { get; set; }
+
+    /// <summary>Completes when it's this group's turn to send.</summary>
+    public TaskCompletionSource? Turn { get; set; }
 
     /// <summary>Queues an object. Nothing can be added after <see cref="End"/>.</summary>
     public void Add(QueuedObject item) => _objects.Writer.TryWrite(item);
@@ -53,7 +65,10 @@ internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
     /// <summary>Sends the objects until the group has ended. The result completes when all have arrived or were given up.</summary>
     /// <param name="open">Opens the subgroup that starts with the first object, or returns null if there is no subscriber. Called once at most.</param>
     /// <param name="onSent">Called for each object that doesn't wait any more, even if it wasn't sent.</param>
-    public async Task SendAsync(Func<QueuedObject, SubgroupSender?> open, Action<QueuedObject> onSent)
+    /// <param name="waitForTurn">Called before each write. It returns null if there can be one now.</param>
+    /// <param name="onWriting">Called when an object takes its last write, which hasn't completed.</param>
+    public async Task SendAsync(
+        Func<QueuedObject, SubgroupSender?> open, Action<QueuedObject> onSent, Func<Task?>? waitForTurn = null, Action? onWriting = null)
     {
         bool hasStarted = false;
         await foreach (QueuedObject item in _objects.Reader.ReadAllAsync().ConfigureAwait(false))
@@ -68,11 +83,21 @@ internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
                     await (earlier ?? Task.CompletedTask).ConfigureAwait(false);
                 }
 
-                writing = _sender?.WriteAsync(item.Id, item.Payload, waited: time.GetElapsedTime(item.Since)) ?? ValueTask.CompletedTask;
+                if (_sender?.HasUnsent != true && waitForTurn?.Invoke() is { } turn)
+                {
+                    await turn.ConfigureAwait(false);
+                }
+
+                writing = _sender?.WriteAsync(item.Id, item.Payload, waited: time.GetElapsedTime(item.Since), moreFollows: _objects.Reader.TryPeek(out _)) ?? ValueTask.CompletedTask;
             }
             finally
             {
                 _started.TrySetResult(); // By now, the stream has its place among the others. If this failed, they don't have to wait either.
+            }
+
+            if (!writing.IsCompleted && item.Payload.Length <= SubgroupWriter.MaxPartLength)
+            {
+                onWriting?.Invoke();
             }
 
             await writing.ConfigureAwait(false);

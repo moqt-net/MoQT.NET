@@ -1,7 +1,10 @@
 namespace MoQT.NET.Tests;
 
 /// <summary>Hands out its bytes a few at a time, then ends. What's written to it is lost.</summary>
-internal sealed class TestStream(byte[] bytes, int atATime, Action? onWrite = null) : ITransportStream
+/// <param name="bytes">What to read.</param>
+/// <param name="atATime">How many of them each read gets.</param>
+/// <param name="onWrite">Called with the length of each write.</param>
+internal sealed class TestStream(byte[] bytes, int atATime, Action<int>? onWrite = null) : ITransportStream
 {
     private int _position;
 
@@ -13,7 +16,7 @@ internal sealed class TestStream(byte[] bytes, int atATime, Action? onWrite = nu
 
     public ValueTask WriteAsync(ReadOnlyMemory<byte> bytes, bool endStream)
     {
-        onWrite?.Invoke();
+        onWrite?.Invoke(bytes.Length);
         return ValueTask.CompletedTask;
     }
 

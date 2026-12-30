@@ -54,6 +54,9 @@ internal sealed class Publication(
 
     public TimeProvider Time => time ?? TimeProvider.System;
 
+    /// <summary>Section "GROUP ORDER Parameter": whether the subscriber asked for descending order.</summary>
+    public bool WantsNewestFirst { get; } = wishes.GroupOrder == GroupOrder.Descending;
+
     /// <summary>Whether the first object of a subgroup can have timeouts of its own.</summary>
     public bool HasTimeoutsOnObjects => connection.Draft.HasTimeoutsOnObjects;
 

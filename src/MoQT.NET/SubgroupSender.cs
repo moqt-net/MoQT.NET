@@ -22,14 +22,18 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     /// <summary>After the end, this completes when everything has arrived or was given up.</summary>
     public Task Arrived => _ending ?? Task.CompletedTask;
 
+    /// <inheritdoc cref="SubgroupWriter.HasUnsent"/>
+    public bool HasUnsent => _writer?.HasUnsent == true;
+
     /// <summary>
     /// Sends an object, as <see cref="SubgroupWriter.WriteAsync"/> does. Nothing happens if the subscriber doesn't want it.
     /// If the track is live and the object waits too long, it's given up, and so is the rest of the subgroup.
-    /// Before this call, it can have <paramref name="waited"/> already.
+    /// Before this call, it can have <paramref name="waited"/> already. If it leaves together with the next one, the time goes on until then.
     /// </summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     public async ValueTask WriteAsync(
-        ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default, TimeSpan waited = default)
+        ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default,
+        TimeSpan waited = default, bool moreFollows = false)
     {
         if (!_hasStarted && publication.HasTimeoutsOnObjects)
         {
@@ -39,16 +43,17 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         }
 
         _hasStarted = true;
-        if (!publication.Includes(new(header.GroupId, objectId)) || _isRefused)
+        bool isWanted = publication.Includes(new(header.GroupId, objectId)) && !_isRefused;
+        _hasGap |= !isWanted;
+        if (_isRefused || (!isWanted && !HasUnsent))
         {
-            _hasGap = true;
             return;
         }
 
         TimeSpan timeout = publication.Timeouts.ForObject(_objectTimeout);
         try
         {
-            if (timeout != Timeout.InfiniteTimeSpan)
+            if (timeout != Timeout.InfiniteTimeSpan && !HasUnsent)
             {
                 if (waited >= timeout)
                 {
@@ -62,6 +67,12 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
             }
 
             _giveUp.Token.ThrowIfCancellationRequested(); // Before it opens a stream for nothing.
+            if (!isWanted)
+            {
+                await _writer!.FlushAsync().ConfigureAwait(false);
+                return;
+            }
+
             if (_hasGap)
             {
                 Cut();
@@ -76,7 +87,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
                 _writer = new(_stream, header, onPartSent);
             }
 
-            await _writer.WriteAsync(objectId, payload, status, properties).ConfigureAwait(false);
+            await _writer.WriteAsync(objectId, payload, status, properties, moreFollows).ConfigureAwait(false);
         }
         catch (Exception e) when (e is QuicException or OperationCanceledException)
         {
@@ -84,7 +95,10 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         }
         finally
         {
-            _timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); // The time until the next object doesn't count.
+            if (!HasUnsent)
+            {
+                _timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); // The time until the next object doesn't count.
+            }
         }
     }
 

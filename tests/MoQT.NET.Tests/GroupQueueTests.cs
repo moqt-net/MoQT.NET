@@ -90,6 +90,76 @@ public class GroupQueueTests
         Task SendAsync() => queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0), _ => { });
     }
 
+    // The transport can put each write into a packet of its own, however short that is.
+    [Theory]
+    [InlineData(50, 160, 1)]
+    [InlineData(1000, 160, 10)] // At most 16 KiB and one more object in each.
+    [InlineData(3, 20_000, 6)] // Longer ones aren't copied, so each has a write for its fields and one for its payload.
+    public async Task Small_objects_that_wait_together_are_written_together(int objects, int length, int writes)
+    {
+        (Publication publication, Subscription subscription) = await SubscribeAsync();
+        var queue = new GroupQueue(_time);
+        for (int i = 0; i < objects; i++)
+        {
+            queue.Add(Create((ulong)i, length));
+        }
+
+        int sent = 0;
+        Task sending = queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0), _ => sent++);
+        SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        for (int i = 0; i < objects; i++)
+        {
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(((ulong)i, (ulong)length), (reader.ObjectId, reader.PayloadLength));
+        }
+
+        await Wait.UntilAsync(() => sent == objects);
+        Assert.Equal(writes, _publisher.LastOpened!.Writes);
+        queue.End();
+        Assert.False(await reader.ReadAsync());
+        await sending.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+    }
+
+    // Section "Location Filters": object 2 is out of the range, so nothing follows that could take the ones before it along.
+    [Fact]
+    public async Task Objects_that_wait_together_with_unwanted_ones_are_sent()
+    {
+        (Publication publication, Subscription subscription) = await SubscribeAsync(
+            new() { Filter = new(LocationFilterType.Range, new(0, 0), new(0, 1)) });
+        var queue = new GroupQueue(_time);
+        for (ulong i = 0; i < 3; i++)
+        {
+            queue.Add(Create(i, length: 1));
+        }
+
+        _ = queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0), _ => { });
+
+        SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        Assert.True(await reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel));
+        Assert.True(await reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel));
+        Assert.Equal(1ul, reader.ObjectId);
+    }
+
+    // The same section: DELIVERY_TIMEOUT is 0x2.
+    [Fact]
+    public async Task The_oldest_of_the_objects_that_are_written_together_says_how_long_they_can_wait()
+    {
+        (Publication publication, Subscription subscription) = await SubscribeAsync(new() { ObjectDeliveryTimeout = 1000 });
+        QueuedObject oldest = Create(id: 1, length: 1000);
+        _time.Advance(TimeSpan.FromMilliseconds(700));
+        var queue = new GroupQueue(_time);
+        queue.Add(Create(id: 0, length: 65_000)); // Nearly all that the stream takes before anyone reads it.
+        queue.Add(oldest);
+        queue.Add(Create(id: 2, length: 1000));
+        _ = queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0), _ => { });
+        SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        await Wait.UntilAsync(() => _publisher.LastOpened!.Written > 67_000);
+
+        _time.Advance(TimeSpan.FromMilliseconds(300));
+
+        Assert.Equal(0x2ul, (await Assert.ThrowsAsync<QuicException>(() => ReadAllAsync(reader).WaitAsync(TimeSpan.FromSeconds(30), Cancel))).ErrorCode);
+    }
+
     private QueuedObject Create(ulong id, int length)
     {
         var item = new QueuedObject();

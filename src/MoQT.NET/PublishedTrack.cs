@@ -41,6 +41,17 @@ public sealed class PublishedTrack : IAsyncDisposable
     /// </summary>
     public byte Priority { get; init; } = Publication.DefaultPriority;
 
+    /// <summary>What is sent first when several of its groups wait. The default is <see cref="GroupScheduling.OldestFirst"/>.</summary>
+    /// <remarks>
+    /// The oldest group is the one whose first object was written first. A subscriber can ask for the newest group first.
+    /// That isn't possible yet, so it gets them <see cref="GroupScheduling.SideBySide"/>.
+    /// </remarks>
+    public GroupScheduling GroupScheduling
+    {
+        get;
+        init => field = Enum.IsDefined(value) ? value : throw new ArgumentOutOfRangeException(nameof(value), value, message: null);
+    }
+
     /// <summary>Whether anyone gets the track now, or has been offered it. Without anyone, an application doesn't have to make its objects.</summary>
     public bool HasSubscribers
     {
@@ -258,6 +269,22 @@ public sealed class PublishedTrack : IAsyncDisposable
         lock (_lock)
         {
             subscriber.OnTaken(length);
+        }
+    }
+
+    internal Task? WaitForTurn(TrackSubscriber subscriber, GroupQueue queue)
+    {
+        lock (_lock)
+        {
+            return subscriber.WaitForTurn(queue);
+        }
+    }
+
+    internal void OnWriting(TrackSubscriber subscriber, GroupQueue queue)
+    {
+        lock (_lock)
+        {
+            subscriber.OnWriting(queue);
         }
     }
 

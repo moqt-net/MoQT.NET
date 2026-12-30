@@ -27,7 +27,7 @@ await foreach (MoqtObject item in track)
 
 - `item.Payload` is only valid until the loop goes on, because its memory is used again. Copy what you want to keep.
 - Read all the time. What isn't read holds the publisher back, in the end for all tracks of the session.
-- For objects that are too large to have in memory, use `ReadSubgroupsAsync` in place of the loop.
+- For objects that are too large to have in memory, use `ReadSubgroupsAsync` in place of the loop. Read its groups in order or side by side, because one that you leave unread can keep newer ones from arriving.
 
 ## Publish
 

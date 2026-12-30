@@ -103,6 +103,28 @@ public sealed class ConnectTests : IAsyncDisposable
         }
     }
 
+    // Section "Scheduling Algorithm": older groups go first. Otherwise, newer ones could take all the room before the one that is being read has arrived.
+    [Fact]
+    public async Task Groups_arrive_that_are_much_larger_than_the_room_for_them()
+    {
+        const int Size = 200_000;
+        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(
+            Uri(), new() { MaxUnreadBytes = 128 << 10, StreamWindow = 64 << 10, TrustedCertificateFile = _trustedFile }, Cancel);
+        await using MoqtSession server = await AcceptAsync();
+        await using MoqtSession client = await connecting;
+        await using var published = new PublishedTrack(new(["a"], "b"));
+        Task<SubscribedTrack> subscribing = client.SubscribeAsync(published.Name, cancellationToken: Cancel);
+        await (await server.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(published);
+        await using SubscribedTrack track = await subscribing;
+        for (int i = 0; i < 10; i++)
+        {
+            await using GroupWriter group = published.StartGroup();
+            await group.WriteAsync(new byte[Size], Cancel);
+        }
+
+        Assert.All(await track.Take(10).Select(item => item.Payload.Length).ToArrayAsync(Cancel), length => Assert.Equal(Size, length));
+    }
+
     // Section "Termination": a session "can be terminated at any point", so also before the application has read everything.
     [Theory]
     [InlineData(5, 20, true)]
