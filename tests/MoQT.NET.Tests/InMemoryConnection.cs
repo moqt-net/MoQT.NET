@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO.Pipelines;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
@@ -28,6 +29,9 @@ internal sealed class InMemoryConnection : ITransportConnection
 
     public InMemoryStream? LastOpened { get; private set; }
 
+    /// <summary>How many bytes the stream before each one had by the time that this one opened.</summary>
+    public ConcurrentQueue<long> WrittenBefore { get; } = [];
+
     public static (InMemoryConnection Client, InMemoryConnection Server) CreatePair(MoqtDraft? draft = null)
     {
         draft ??= MoqtDraft.Draft22;
@@ -45,6 +49,7 @@ internal sealed class InMemoryConnection : ITransportConnection
         TaskCompletionSource<QuicException?> thereEnded = new(TaskCreationOptions.RunContinuationsAsynchronously), backEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
         StrongBox<long> thereUnread = new(), backUnread = new();
         var stream = new InMemoryStream(back?.Reader, there.Writer, backEnded, thereEnded, backUnread, thereUnread, _ended.Token);
+        WrittenBefore.Enqueue(LastOpened?.Written ?? 0);
         LastOpened = stream;
         return _peer._accepted.Writer.TryWrite(new InMemoryStream(there.Reader, back?.Writer, thereEnded, backEnded, thereUnread, backUnread, _ended.Token))
             ? Task.FromResult<ITransportStream>(stream)
