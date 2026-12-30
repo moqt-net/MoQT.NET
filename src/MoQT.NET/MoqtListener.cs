@@ -11,8 +11,9 @@ namespace MoQT.NET;
 /// <remarks>
 /// Clients can use plain QUIC or, like browsers, WebTransport. Web pages can only connect from the websites in <see cref="MoqtOptions.AllowedOrigins"/>.
 /// <para>
-/// The other side of a session can make it hold up to 48 MiB with the default <see cref="MoqtOptions"/>, if the application doesn't read
-/// what arrives. So limit how many sessions you take at once, or how many each client can have.
+/// The other side of a session can make MoQT.NET hold up to 48 MiB with the default <see cref="MoqtOptions"/>, if the application doesn't read
+/// what arrives, and MsQuic holds its own received memory besides, which grows with <see cref="MoqtOptions.MaxUnreadBytes"/>. So limit how many
+/// sessions you take at once, or how many each client can have, and lower <see cref="MoqtOptions.MaxUnreadBytes"/> if a session needs less.
 /// </para>
 /// <para>
 /// On Windows, the private key of a certificate can't be only in memory, as it is after reading PEM files, because Windows itself uses the key.

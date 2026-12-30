@@ -22,8 +22,9 @@ namespace Microsoft.Extensions.DependencyInjection;
 /// has to be in there too, though ordinary requests to it don't need that.
 /// </para>
 /// <para>
-/// Nothing limits how many sessions a server takes, and each of them can hold up to 48 MiB with the default
-/// <see cref="MoqtOptions"/>, where <see cref="MoqtOptions.MaxUnreadBytes"/> says how that adds up. A handler can close a session by returning at once.
+/// Nothing limits how many sessions a server takes, and each of them can make MoQT.NET hold up to 48 MiB with the default
+/// <see cref="MoqtOptions"/>, with MsQuic holding its own received memory besides; <see cref="MoqtOptions.MaxUnreadBytes"/> says how that adds up
+/// and how to lower it. A handler can close a session by returning at once.
 /// </para>
 /// </remarks>
 public static class MoqtServiceCollectionExtensions
