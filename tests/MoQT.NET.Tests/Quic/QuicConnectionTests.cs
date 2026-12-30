@@ -89,6 +89,65 @@ public sealed class QuicConnectionTests : IDisposable
         Assert.Null((await client.Closed).ErrorCode);
     }
 
+    [Fact]
+    public async Task A_connection_counts_what_goes_over_the_network()
+    {
+        using TestListener listener = Listen(s_bothDrafts);
+        await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
+        await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
+        MoqtStatistics before = client.GetStatistics();
+        QuicStream stream = await client.OpenStreamAsync(bidirectional: false, Cancel);
+        await stream.WriteAsync(new byte[100_000], endStream: true);
+        await stream.WritingEnded; // By then everything has been confirmed.
+
+        MoqtStatistics after = client.GetStatistics();
+
+        Assert.InRange(after.BytesSent, before.BytesSent + 100_000, long.MaxValue);
+        Assert.InRange(accepted.GetStatistics().BytesReceived, 100_000, long.MaxValue);
+        Assert.InRange(after.BytesReceived, before.BytesReceived + 1, before.BytesReceived + 100_000);
+        Assert.InRange(after.PacketsSent, before.PacketsSent + (100_000 / 1500), before.PacketsSent + 100_000);
+        Assert.InRange(after.PacketsLost, 0, after.PacketsSent);
+        Assert.InRange(after.RoundTripTime, TimeSpan.FromMicroseconds(1), TimeSpan.FromSeconds(10));
+
+        await client.CloseAsync(0);
+
+        Assert.InRange(client.GetStatistics().BytesSent, after.BytesSent + 1, long.MaxValue); // The end of the connection was sent too.
+        Assert.Same(client.GetStatistics(), client.GetStatistics());
+    }
+
+    // MsQuic answers on the connection's own thread, which also ends the connection.
+    [Fact]
+    public async Task Statistics_can_be_read_while_the_connection_ends()
+    {
+        using TestListener listener = Listen(s_bothDrafts);
+        for (int i = 0; i < 20; i++)
+        {
+            await using QuicConnection client = await ConnectAsync(listener, s_bothDrafts);
+            await using QuicConnection accepted = await listener.AcceptAsync(Cancel);
+            using var isReading = new CountdownEvent(4);
+            Task[] reading = [.. new[] { client, client, accepted, accepted }.Select(connection => Task.Factory.StartNew(
+                () =>
+                {
+                    connection.GetStatistics();
+                    isReading.Signal();
+                    while (!connection.Closed.IsCompleted)
+                    {
+                        connection.GetStatistics();
+                    }
+
+                    return connection.GetStatistics();
+                },
+                Cancel,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default))];
+            isReading.Wait(Cancel);
+
+            await client.CloseAsync(0);
+
+            await Task.WhenAll(reading).WaitAsync(Cancel);
+        }
+    }
+
     // Drafts 18 and 22, section "Session establishment": "the QUIC DATAGRAM extension MUST be supported". .NET's own QUIC doesn't.
     [Fact]
     [SupportedOSPlatform("linux")]

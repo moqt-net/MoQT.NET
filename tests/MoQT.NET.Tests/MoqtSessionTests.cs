@@ -306,6 +306,8 @@ public class MoqtSessionTests
 
         public bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait) => inner.TrySendDatagram(bytes, maxWait);
 
+        public MoqtStatistics GetStatistics() => inner.GetStatistics();
+
         public Task<QuicException> CloseAsync(ulong errorCode) => inner.CloseAsync(errorCode);
     }
 }

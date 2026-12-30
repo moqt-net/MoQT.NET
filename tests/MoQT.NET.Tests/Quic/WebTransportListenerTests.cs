@@ -51,6 +51,7 @@ public sealed class WebTransportListenerTests : IDisposable
 
         MoqtObject received = await track.FirstAsync(Cancel);
         Assert.Equal(payload, received.Payload.ToArray());
+        Assert.InRange(server.GetStatistics().BytesSent, payload.Length, long.MaxValue);
 
         await client.CloseAsync();
         Assert.Equal((ulong)SessionError.NoError, Assert.IsType<QuicException>(await server.Closed.WaitAsync(Cancel)).ErrorCode);
