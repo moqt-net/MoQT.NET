@@ -13,6 +13,7 @@ internal sealed class QuicListener : IDisposable
     private readonly MoqtOptions _options;
     private readonly Func<bool> _hasRoom;
     private readonly Action<QuicConnection> _onConnection;
+    private readonly ConnectionLimit _limit;
     private QuicConfiguration _configuration;
     private nint _handle;
     private bool _isDisposed;
@@ -25,6 +26,7 @@ internal sealed class QuicListener : IDisposable
     public unsafe QuicListener(IPEndPoint address, MoqtOptions options, X509Certificate2Collection certificates, Func<bool> hasRoom, Action<QuicConnection> onConnection)
     {
         (_options, _hasRoom, _onConnection) = (options, hasRoom, onConnection);
+        _limit = new ConnectionLimit(options.MaxSessions, options.MaxSessionsPerAddress);
         _configuration = QuicConfiguration.ForServer(options, certificates);
         _self = GCHandle.Alloc(this);
         try
@@ -92,16 +94,22 @@ internal sealed class QuicListener : IDisposable
         var self = (QuicListener)GCHandle.FromIntPtr(context).Target!;
         lock (self._lock) // MsQuic tells about new connections on several threads, and each has to see the ones before it.
         {
-            if (!self._hasRoom())
+            IDisposable? counted;
+            if (!self._hasRoom() || (counted = self._limit.TryAdd(RemoteAddress(e->Info))) is null)
             {
                 return MsQuic.Refused;
             }
 
-            self._onConnection(QuicConnection.Accept(e->Connection, self._configuration, self._options));
+            var connection = QuicConnection.Accept(e->Connection, self._configuration, self._options);
+            _ = connection.Closed.ContinueWith(static (_, token) => ((IDisposable)token!).Dispose(), counted, TaskScheduler.Default); // Free the place once it has fully closed.
+            self._onConnection(connection);
         }
 
         return 0;
     }
+
+    private static unsafe IPAddress RemoteAddress(MsQuic.NewConnectionInfo* info) =>
+        ConnectionLimit.ReadAddress(new ReadOnlySpan<byte>((byte*)info->RemoteAddress, MsQuic.AddressSize), OperatingSystem.IsMacOS());
 
     private unsafe ushort Start(IPEndPoint address)
     {

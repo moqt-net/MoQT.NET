@@ -42,6 +42,54 @@ public sealed class ConnectionLimitsTests : IDisposable
         await Assert.ThrowsAsync<QuicException>(() => ConnectAsync(listener.Port).WaitAsync(TimeSpan.FromSeconds(5), Cancel));
     }
 
+    [Fact]
+    public async Task An_application_can_cap_how_many_clients_connect_at_once()
+    {
+        await using var listener = new MoqtListener(port: 0, _certificate, new() { MaxSessions = 1 });
+        QuicConnection one = await ConnectAsync(listener.Port);
+
+        await Assert.ThrowsAsync<QuicException>(() => ConnectAsync(listener.Port).WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+
+        await one.DisposeAsync(); // Closing it frees the place.
+        await using QuicConnection again = await ReconnectAsync(listener.Port);
+    }
+
+    [Fact]
+    public async Task An_application_can_cap_how_many_clients_one_address_has()
+    {
+        await using var listener = new MoqtListener(port: 0, _certificate, new() { MaxSessionsPerAddress = 1 });
+        await using QuicConnection one = await ConnectAsync(listener.Port); // From the loopback address.
+
+        await Assert.ThrowsAsync<QuicException>(() => ConnectAsync(listener.Port).WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+    }
+
+    [Fact]
+    public async Task A_client_whose_handshake_fails_frees_its_place()
+    {
+        await using var listener = new MoqtListener(port: 0, _certificate, new() { MaxSessions = 1, HandshakeTimeout = TimeSpan.FromMilliseconds(500) });
+        await using QuicConnection silent = await ConnectAsync(listener.Port); // Never starts a session, so the server gives up on it.
+
+        await using QuicConnection next = await ReconnectAsync(listener.Port); // Its place frees once the handshake times out.
+    }
+
+    // Keeps trying until a place is free, so it doesn't rely on how soon a close frees one.
+    private async Task<QuicConnection> ReconnectAsync(int port)
+    {
+        for (int i = 0; i < 50; i++)
+        {
+            try
+            {
+                return await ConnectAsync(port);
+            }
+            catch (QuicException)
+            {
+                await Task.Delay(100, Cancel);
+            }
+        }
+
+        return await ConnectAsync(port); // Let the last failure show.
+    }
+
     // RFC 9000, sections 4.1 and 4.6: a receiver limits how much and how many streams the other side sends.
     [Theory]
     [InlineData(64 << 10, 64 << 10, true)] // Each stream can take all of its bytes ahead.
