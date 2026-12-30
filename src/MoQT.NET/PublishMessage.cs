@@ -10,7 +10,7 @@ internal sealed record PublishMessage(ulong RequestId, TrackName Track, ulong Tr
         var reader = new MessageReader(body);
         return new(
             reader.ReadNumber(),
-            TrackName.Read(ref reader),
+            TrackName.Read(ref reader, draft),
             reader.ReadNumber(),
             MessageParameters.Read(ref reader, draft, ParameterScope.Publish),
             reader.ReadProperties());

@@ -20,6 +20,7 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
     private readonly SemaphoreSlim _sending = new(1);
     private readonly TransportReader _reader = reader ?? new(stream, draft);
     private readonly TaskCompletionSource<GoawayMessage> _goaway = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly bool _received = reader is not null; // The start is already read, so the peer opened the stream and this side received the request.
     private bool _hasEnded;
 
     public bool IsServer => isServer;
@@ -70,6 +71,11 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
             if (type != GoawayMessage.Type)
             {
                 return (type, body);
+            }
+
+            if (_received && draft?.ForbidsGoawayToRequestReceiver == true) // Draft 23, section "GOAWAY".
+            {
+                throw new SessionException(SessionError.ProtocolViolation, "Only the receiver of a request can send a GOAWAY on its request stream.");
             }
 
             if (!_goaway.TrySetResult(GoawayMessage.Read(body.Span, isServer)))

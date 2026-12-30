@@ -216,6 +216,7 @@ public sealed class MoqtSession : IAsyncDisposable
     public async Task<SubscribedTrack> SubscribeAsync(TrackName track, Delivery? delivery = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(track);
+        ThrowIfEmptyName(track);
         return new(await RequestTrackAsync(track, (delivery ?? Delivery.Complete).ToParameters(), cancellationToken).ConfigureAwait(false));
     }
 
@@ -262,8 +263,18 @@ public sealed class MoqtSession : IAsyncDisposable
     public async Task PublishAsync(PublishedTrack track, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(track);
+        ThrowIfEmptyName(track.Name);
         await track.AddSubscriberAsync(
             (largest, properties, withdrawn) => PublishAsync(track.Name, new() { LargestObject = largest }, properties, withdrawn), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Draft 23, section "Track Naming": a track's name can't be empty. This stops before anything is sent, so the session goes on.</summary>
+    private void ThrowIfEmptyName(TrackName track)
+    {
+        if (Draft.ForbidsEmptyTrackName && track.HasEmptyName)
+        {
+            throw new InvalidOperationException("Draft 23 doesn't allow an empty track name.");
+        }
     }
 
     /// <summary>Offers a track to the other side. Fails with a <see cref="RequestException"/> if it says no.</summary>

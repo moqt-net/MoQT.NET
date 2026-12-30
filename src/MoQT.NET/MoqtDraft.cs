@@ -39,6 +39,12 @@ public abstract class MoqtDraft
     /// <summary>Whether a control message's length is a variable-length integer rather than 16 bits.</summary>
     internal virtual bool HasVariableControlMessageLength => false;
 
+    /// <summary>Whether a track's name has to have at least one byte.</summary>
+    internal virtual bool ForbidsEmptyTrackName => false;
+
+    /// <summary>Whether only the receiver of a request may send a GOAWAY on its request stream.</summary>
+    internal virtual bool ForbidsGoawayToRequestReceiver => false;
+
     /// <summary>Whether a track can only have one subscription at a time in each direction.</summary>
     internal virtual bool HasOneSubscriptionPerTrack => false;
 
