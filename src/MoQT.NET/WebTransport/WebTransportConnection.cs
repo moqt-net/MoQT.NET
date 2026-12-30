@@ -40,6 +40,10 @@ internal sealed class WebTransportConnection : ITransportConnection
 
     public MoqtDraft Draft { get; private set; } = null!;
 
+    public Uri? RequestedAddress { get; private set; }
+
+    public string? Origin { get; private set; }
+
     public int MaxDatagramSize => _connection.MaxDatagramSize - _datagramHeader.Length;
 
     public ChannelReader<ReadOnlyMemory<byte>> Datagrams { get; private set; } = null!;
@@ -51,9 +55,10 @@ internal sealed class WebTransportConnection : ITransportConnection
     /// <param name="request">Reads it.</param>
     /// <param name="id">Its ID, which is the session's too.</param>
     /// <param name="draft">The draft that both sides agreed on.</param>
-    public void Start(ITransportStream stream, HttpRequestStream request, ulong id, MoqtDraft draft)
+    /// <param name="wanted">What the client asked for. Null on its own side.</param>
+    public void Start(ITransportStream stream, HttpRequestStream request, ulong id, MoqtDraft draft, WebTransportRequest? wanted = null)
     {
-        (_request, Draft) = (stream, draft);
+        (_request, Draft, RequestedAddress, Origin) = (stream, draft, wanted?.Address, wanted?.Origin);
         Datagrams = new WebTransportDatagrams(_connection.Datagrams, Pool, id);
         _datagramHeader = Write(id / 4);
         _requestOver = _http.RunAsync(WaitForEndAsync(request));

@@ -9,6 +9,12 @@ internal interface ITransportConnection
     /// <summary>The draft both sides agreed on.</summary>
     MoqtDraft Draft { get; }
 
+    /// <summary>The address that a client asked for before the session began. Over plain QUIC it's null, because the setup message has it.</summary>
+    Uri? RequestedAddress => null;
+
+    /// <summary>The website whose page connected, or null.</summary>
+    string? Origin => null;
+
     /// <summary>How many bytes a datagram can hold now. It changes with the network path.</summary>
     int MaxDatagramSize { get; }
 

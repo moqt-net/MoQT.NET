@@ -59,8 +59,8 @@ internal readonly partial record struct SetupMessage(string? Authority = null, s
         return new(authority, path);
     }
 
-    /// <summary>Checks what a client sent against RFC 3986, appendix A. The host can't be empty.</summary>
-    public void ThrowIfMalformed()
+    /// <summary>Checks what a client sent against RFC 3986, appendix A, and returns the address. Without an authority, that's null.</summary>
+    public Uri? ReadAddress()
     {
         if (Authority is not null && !AuthorityFormat.IsMatch(Authority))
         {
@@ -71,6 +71,10 @@ internal readonly partial record struct SetupMessage(string? Authority = null, s
         {
             throw new SessionException(SessionError.MalformedPath, "The client sent a path that can't be part of a URI.");
         }
+
+        // The port can be empty, which means the same as none.
+        return Authority is null ? null : ClientAddress.Read("moqt", Authority.TrimEnd(':'), Path ?? "")
+            ?? throw new SessionException(SessionError.InvalidAuthority, "The client sent an authority that no server can have.");
     }
 
     private static void WriteOption(MessageWriter writer, SetupOption option, string? value)
