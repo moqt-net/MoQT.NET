@@ -67,6 +67,22 @@ public class GroupSchedulingTests
         Assert.Equal((second.Id, 2), await ReadAsync(blocked));
     }
 
+    // Otherwise, each short group would wait until the one before it has arrived.
+    [Fact]
+    public async Task The_next_group_starts_when_all_of_the_one_before_is_on_its_way()
+    {
+        var track = new PublishedTrack(s_name);
+        Subscription subscription = await SubscribeAsync(track);
+        GroupWriter first = track.StartGroup(), second = track.StartGroup();
+        await WriteAsync(first, 1, SubgroupWriter.MaxPartLength); // The stream has no room for more than this until someone reads it.
+        await WriteAsync(second, 1);
+
+        await using IAsyncEnumerator<SubgroupReader> groups = subscription.ReadSubgroupsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        SubgroupReader unread = await NextAsync(groups);
+        Assert.Equal((second.Id, 1), await ReadAsync(await NextAsync(groups)));
+        Assert.Equal((first.Id, 2), await ReadAsync(unread));
+    }
+
     // Section "Delivery Timeouts and Data Reliability": DELIVERY_TIMEOUT is 0x2.
     [Theory]
     [InlineData(false)]

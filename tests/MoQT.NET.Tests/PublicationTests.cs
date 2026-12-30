@@ -1094,10 +1094,11 @@ public class PublicationTests
         public async Task Publishing_objects_to_several_subscribers_allocates_nothing()
         {
             int left = 0;
+            byte[] payload = new byte[1000];
             using var allSent = new AutoResetEvent(false);
-            var connection = new FakeConnection(_ => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0, onWrite: () =>
+            var connection = new FakeConnection(_ => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0, onWrite: length =>
             {
-                if (Interlocked.Decrement(ref left) == 0)
+                if (Interlocked.Add(ref left, -length / payload.Length) == 0) // Several objects can leave together, each with a few bytes more.
                 {
                     allSent.Set();
                 }
@@ -1110,7 +1111,6 @@ public class PublicationTests
                 return new Publication(connection, new(new WaitingStream()), trackAlias: 1, new(), largest: null, properties);
             }))];
             GroupWriter group = track.StartGroup();
-            byte[] payload = new byte[1000];
             await WriteAsync(16); // All of these wait at once, so that there's more memory than one object needs.
             answer.SetResult();
             await Task.WhenAll(subscribing);
@@ -1134,7 +1134,7 @@ public class PublicationTests
 
             async ValueTask WriteAsync(int count)
             {
-                Volatile.Write(ref left, count * 3); // One write to each subscriber.
+                Volatile.Write(ref left, count * 3); // One of each to each subscriber.
                 for (int i = 0; i < count; i++)
                 {
                     await group.WriteAsync(payload, Cancel);

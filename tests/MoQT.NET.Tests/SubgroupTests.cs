@@ -156,7 +156,7 @@ public class SubgroupTests
     {
         int writes = 0;
         int sent = 0;
-        var writer = new SubgroupWriter(new TestStream([], atATime: 0, () => writes++), Header(hasProperties: false), length => sent += length);
+        var writer = new SubgroupWriter(new TestStream([], atATime: 0, _ => writes++), Header(hasProperties: false), length => sent += length);
 
         await writer.WriteAsync(0, new byte[size]);
 

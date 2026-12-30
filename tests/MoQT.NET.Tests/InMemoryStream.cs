@@ -26,6 +26,9 @@ internal sealed class InMemoryStream(
     /// <summary>What was written last, which the other side can't read after a reset.</summary>
     public byte[] LastWrite { get; private set; } = [];
 
+    /// <summary>How many times something was written here.</summary>
+    public int Writes { get; private set; }
+
     /// <summary>How many bytes were written here.</summary>
     public long Written { get; private set; }
 
@@ -79,6 +82,7 @@ internal sealed class InMemoryStream(
     private async ValueTask SendAsync(ReadOnlyMemory<byte> bytes, bool endStream)
     {
         LastWrite = bytes.ToArray();
+        Writes++;
         Written += bytes.Length;
         Interlocked.Add(ref unreadThere.Value, bytes.Length);
         try
