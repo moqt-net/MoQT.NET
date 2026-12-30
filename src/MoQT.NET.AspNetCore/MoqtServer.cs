@@ -60,6 +60,7 @@ internal sealed partial class MoqtServer(
             await foreach (MoqtSession session in _listener!.WithCancellation(stoppingToken).ConfigureAwait(false))
             {
                 _open[session] = new();
+                _ = LogEndAsync(session);
                 _ = Task.Run(() => ServeAsync(session, stoppingToken), CancellationToken.None); // So that a handler that blocks doesn't hold up the others.
             }
         }
@@ -94,6 +95,22 @@ internal sealed partial class MoqtServer(
         {
             LogClientFailed(error);
         }
+    }
+
+    /// <summary>Leaves out the reason's text, because the other side can write anything into that.</summary>
+    private async Task LogEndAsync(MoqtSession session)
+    {
+        long start = _time.GetTimestamp();
+        MoqtException reason = await session.Closed.ConfigureAwait(false);
+        if (!logger.IsEnabled(LogLevel.Debug))
+        {
+            return;
+        }
+
+        string code = reason.ErrorCode is { } number ? $"the code 0x{number:x}" : "no code";
+        MoqtStatistics statistics = session.GetStatistics();
+        LogSessionEnded(
+            _time.GetElapsedTime(start), code, statistics.RoundTripTime, statistics.BytesSent, statistics.BytesReceived, statistics.PacketsLost, statistics.PacketsSent);
     }
 
     private async Task ServeAsync(MoqtSession session, CancellationToken stopping)
@@ -138,6 +155,11 @@ internal sealed partial class MoqtServer(
 
     [LoggerMessage(LogLevel.Debug, "A client connected but didn't start a session.")]
     private partial void LogClientFailed(Exception error);
+
+    [LoggerMessage(
+        LogLevel.Debug,
+        "A session ended after {Duration} with {Code}. Round trip {RoundTripTime}, {BytesSent} bytes sent, {BytesReceived} received, {PacketsLost} of {PacketsSent} packets lost.")]
+    private partial void LogSessionEnded(TimeSpan duration, string code, TimeSpan roundTripTime, long bytesSent, long bytesReceived, long packetsLost, long packetsSent);
 
     [LoggerMessage(LogLevel.Debug, "A client left while its handler was using the session.")]
     private partial void LogClientLeft(Exception error);
