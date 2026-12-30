@@ -62,7 +62,7 @@ public class RequestMessageTests
         var message = new RequestErrorMessage(RequestError.DoesNotExist, Reason: "no");
 
         Assert.Equal("050005" + "1000" + "026e6f", Write((writer, _) => message.Write(writer)));
-        Assert.Equal(message, RequestErrorMessage.Read(Bytes("1000" + "026e6f"), isServer: true));
+        Assert.Equal(message, RequestErrorMessage.Read(Bytes("1000" + "026e6f"), isServer: true, MoqtDraft.Draft22));
     }
 
     // Section "REQUEST_ERROR": the interval is in milliseconds, "plus one. If the value is 0, the request SHOULD NOT be retried."
@@ -76,14 +76,14 @@ public class RequestMessageTests
         string body = "09" + interval + "00";
 
         Assert.Equal($"05{body.Length / 2:x4}{body}", Write((writer, _) => message.Write(writer)));
-        Assert.Equal(message, RequestErrorMessage.Read(Bytes(body), isServer: true));
+        Assert.Equal(message, RequestErrorMessage.Read(Bytes(body), isServer: true, MoqtDraft.Draft22));
     }
 
     // More than 29,000 years, which is all that a TimeSpan can hold, is a valid interval too.
     [Fact]
     public void Request_error_can_have_any_interval() =>
         Assert.InRange(
-            RequestErrorMessage.Read(Bytes("09" + "ffffffffffffffffff" + "00"), isServer: true).RetryInterval!.Value,
+            RequestErrorMessage.Read(Bytes("09" + "ffffffffffffffffff" + "00"), isServer: true, MoqtDraft.Draft22).RetryInterval!.Value,
             TimeSpan.FromDays(10_000_000),
             TimeSpan.MaxValue);
 
@@ -111,10 +111,41 @@ public class RequestMessageTests
         const string Body = "3401" + "00" + "086d6f71743a2f2f61" + Track;
 
         Assert.Equal("050013" + Body, Write((writer, _) => message.Write(writer)));
-        Assert.Equal(message, RequestErrorMessage.Read(Bytes(Body), isServer: false));
-        SessionException violation = Assert.Throws<SessionException>(() => RequestErrorMessage.Read(Bytes(Body), isServer: true));
+        Assert.Equal(message, RequestErrorMessage.Read(Bytes(Body), isServer: false, MoqtDraft.Draft22));
+        SessionException violation = Assert.Throws<SessionException>(() => RequestErrorMessage.Read(Bytes(Body), isServer: true, MoqtDraft.Draft22));
         Assert.Equal(0x304ul, violation.ErrorCode); // Only a client can be sent to another URI.
     }
+
+    // Draft 23, section "Error Details": the redirect is a key-value error detail at the end, not a bare structure.
+    [Fact]
+    public void Draft_23_reads_a_redirect_from_an_error_detail()
+    {
+        var message = new RequestErrorMessage(RequestError.Redirect, "", RetryInterval: TimeSpan.Zero, new Redirect("moqt://a", s_track));
+        const string Body = "3401" + "00" + "01" + "10" + "086d6f71743a2f2f61" + Track;
+
+        Assert.Equal(message, RequestErrorMessage.Read(Bytes(Body), isServer: false, Drafts.Get(23)));
+        Assert.Equal(0x304ul, Assert.Throws<SessionException>(() => RequestErrorMessage.Read(Bytes(Body), isServer: true, Drafts.Get(23))).ErrorCode);
+    }
+
+    // Section "Error Details": "Receivers MUST ignore unknown Error Detail types", and a known one under an error code it isn't defined for.
+    [Fact]
+    public void Draft_23_ignores_the_error_details_it_cant_use()
+    {
+        Assert.Equal(
+            new RequestErrorMessage(RequestError.Redirect, "", RetryInterval: TimeSpan.Zero, new Redirect("", s_track)),
+            RequestErrorMessage.Read(Bytes("3401" + "00" + "01" + "08" + "00" + Track + "0105"), isServer: false, Drafts.Get(23)));
+        Assert.Null(RequestErrorMessage.Read(Bytes("0100" + "00" + "01" + "08" + "00" + Track), isServer: false, Drafts.Get(23)).Redirect);
+    }
+
+    // Section "REDIRECT": the detail "MUST be present when the Error Code is REDIRECT".
+    [Fact]
+    public void Draft_23_needs_a_redirect_detail_for_a_redirect_error() =>
+        Assert.Equal(0x300ul, Assert.Throws<SessionException>(() => RequestErrorMessage.Read(Bytes("3401" + "00"), isServer: false, Drafts.Get(23))).ErrorCode);
+
+    // Section "Request Error Codes": draft 23 adds UNAVAILABLE, for a responder that can't act now but might soon.
+    [Fact]
+    public void Reads_the_unavailable_error_code() =>
+        Assert.Equal(RequestError.Unavailable, RequestErrorMessage.Read(Bytes("0a" + "00" + "00"), isServer: false, MoqtDraft.Draft22).ErrorCode);
 
     [Fact]
     public void Publish_done()
@@ -146,7 +177,7 @@ public class RequestMessageTests
             "subscribe ok" => SubscribeOkMessage.Read(Bytes(body), MoqtDraft.Draft22),
             "publish" => PublishMessage.Read(Bytes(body), MoqtDraft.Draft22),
             "publish ok" => RequestOkMessage.Read(Bytes(body), MoqtDraft.Draft22, ParameterScope.PublishOk),
-            "error" => RequestErrorMessage.Read(Bytes(body), isServer: false),
+            "error" => RequestErrorMessage.Read(Bytes(body), isServer: false, MoqtDraft.Draft22),
             _ => PublishDoneMessage.Read(Bytes(body)),
         };
     }
