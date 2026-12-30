@@ -48,9 +48,6 @@ public abstract class MoqtDraft
     /// <summary>The parameter that says whether a subscription is paused. Draft 23 renames FORWARD (0x10) to PAUSED (0x11) and flips its meaning.</summary>
     internal virtual ParameterType PauseParameter => ParameterType.Forward;
 
-    /// <summary>Whether 1 on <see cref="PauseParameter"/> means paused (draft 23) rather than forwarding (drafts 18 and 22).</summary>
-    internal virtual bool OneMeansPaused => false;
-
     /// <summary>Whether FILL_PARAMETERS carries a count of parameters (draft 23) rather than a length in bytes (drafts 18 and 22).</summary>
     internal virtual bool HasCountedFillParameters => false;
 

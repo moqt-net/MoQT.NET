@@ -19,8 +19,6 @@ internal sealed class MoqtDraft23 : MoqtDraft22
     // Section "PAUSED Parameter": FORWARD becomes PAUSED, with a new key and the opposite meaning.
     internal override ParameterType PauseParameter => ParameterType.Paused;
 
-    internal override bool OneMeansPaused => true;
-
     // Section "FILL PARAMETERS Parameter": its value is a count of parameters, not a length in bytes.
     internal override bool HasCountedFillParameters => true;
 

@@ -75,8 +75,7 @@ internal sealed class MessageParameters
                 : ReadValue(ref reader, type, draft);
             if (type == draft.PauseParameter)
             {
-                // Keep it internally as FORWARD, so the rest of the library asks one question. Draft 23's PAUSED is the opposite, so flip it.
-                value = (byte)(draft.OneMeansPaused ? 1 - (byte)value : (byte)value);
+                value = PauseBit((byte)value, draft); // Keep it internally as FORWARD, so the rest of the library asks one question.
                 type = ParameterType.Forward;
             }
 
@@ -98,8 +97,8 @@ internal sealed class MessageParameters
             object written = value;
             if (type == ParameterType.Forward && draft.PauseParameter != ParameterType.Forward)
             {
-                wire = draft.PauseParameter; // Draft 23 writes it as PAUSED, with the opposite value.
-                written = (byte)(draft.OneMeansPaused ? 1 - (byte)value : (byte)value);
+                wire = draft.PauseParameter; // Draft 23 writes it as PAUSED.
+                written = PauseBit((byte)value, draft);
             }
 
             if (!allowed.Contains(wire))
@@ -144,6 +143,9 @@ internal sealed class MessageParameters
 
     private static bool IsRangeFilter(ParameterType type) => type is ParameterType.SubgroupFilter
         or ParameterType.ObjectIdFilter or ParameterType.PriorityFilter or ParameterType.ObjectPropertyFilter;
+
+    // Draft 23's PAUSED is the opposite of FORWARD, so the byte is flipped between the wire and the internal "forwarding" bit, both ways.
+    private static byte PauseBit(byte value, MoqtDraft draft) => draft.PauseParameter == ParameterType.Paused ? (byte)(1 - value) : value;
 
     // Draft 23, section "FILL PARAMETERS Parameter": a count and that many parameters in a scope of their own, read past but not acted on.
     private static byte[] ReadFillParameters(ref MessageReader reader, MoqtDraft draft)
