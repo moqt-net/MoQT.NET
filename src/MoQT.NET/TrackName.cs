@@ -3,7 +3,7 @@ using System.Text;
 namespace MoQT.NET;
 
 /// <summary>
-/// Drafts 18 and 22, section "Track Naming": a namespace of up to 32 fields, and the track's name in it. All of them can hold any bytes.
+/// Drafts 18, 22 and 23, section "Track Naming": a namespace of up to 32 fields, and the track's name in it. All of them can hold any bytes.
 /// They're kept as the text that the drafts recommend for logs, like "live-room1--audio". Each name has only one such text.
 /// </summary>
 public sealed record TrackName
@@ -14,7 +14,7 @@ public sealed record TrackName
     private readonly string _text;
 
     /// <param name="namespaceFields">The fields of the namespace, which can't be empty.</param>
-    /// <param name="name">The track's name in it, which can.</param>
+    /// <param name="name">The track's name in it, which can be empty, except on draft 23.</param>
     public TrackName(string[] namespaceFields, string name)
         : this(Array.ConvertAll(namespaceFields, Encoding.UTF8.GetBytes), Encoding.UTF8.GetBytes(name))
     {

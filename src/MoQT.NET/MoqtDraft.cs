@@ -24,6 +24,9 @@ public abstract class MoqtDraft
     /// <summary>draft-ietf-moq-transport-22.</summary>
     public static MoqtDraft Draft22 { get; } = new MoqtDraft22();
 
+    /// <summary>draft-ietf-moq-transport-23.</summary>
+    public static MoqtDraft Draft23 { get; } = new MoqtDraft23();
+
     /// <summary>The draft's number, like 22.</summary>
     public int Number { get; }
 
@@ -31,7 +34,8 @@ public abstract class MoqtDraft
     internal ReadOnlySpan<byte> Alpn => _alpn;
 
     /// <summary>Returns null for a name that isn't one of a draft.</summary>
-    internal static MoqtDraft? FromAlpn(ReadOnlySpan<byte> alpn) => alpn.SequenceEqual(Draft22.Alpn) ? Draft22 : alpn.SequenceEqual(Draft18.Alpn) ? Draft18 : null;
+    internal static MoqtDraft? FromAlpn(ReadOnlySpan<byte> alpn) =>
+        alpn.SequenceEqual(Draft23.Alpn) ? Draft23 : alpn.SequenceEqual(Draft22.Alpn) ? Draft22 : alpn.SequenceEqual(Draft18.Alpn) ? Draft18 : null;
 
     /// <summary>Whether a GOAWAY for the whole session ends with a request ID.</summary>
     internal virtual bool HasRequestIdInGoaway => false;

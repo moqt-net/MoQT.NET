@@ -3,7 +3,7 @@ namespace MoQT.NET;
 /// <summary>What happens to a track's data when the network or the other side is slow.</summary>
 /// <remarks>
 /// The publisher and each subscriber choose for themselves. Data is skipped if either of them chose <see cref="Live"/>, after the shorter of their two ages.
-/// Drafts 18 and 22, section "Delivery Timeouts and Data Reliability".
+/// Drafts 18, 22 and 23, section "Delivery Timeouts and Data Reliability".
 /// </remarks>
 public sealed class Delivery
 {

@@ -3,7 +3,7 @@ namespace MoQT.NET;
 /// <summary>The other side offers a track, and waits until you accept or reject that. Only the first answer counts.</summary>
 /// <remarks>
 /// The track's first objects can arrive before the answer, and none of them are lost if you accept it.
-/// If the other side has left by then, rejecting does nothing, and reading an accepted track throws. Drafts 18 and 22, section "PUBLISH".
+/// If the other side has left by then, rejecting does nothing, and reading an accepted track throws. Drafts 18, 22 and 23, section "PUBLISH".
 /// </remarks>
 public sealed class PublishRequest
 {
