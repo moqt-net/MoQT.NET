@@ -32,7 +32,20 @@ public sealed class ConnectTests : IAsyncDisposable
         await using MoqtSession client = await connecting;
 
         Assert.Equal($"moqt://localhost:{_listener.Port}/app?room=1", server.RequestedAddress?.AbsoluteUri);
-        Assert.Equal(MoqtDraft.Draft22, client.Draft);
+        Assert.Equal(MoqtDraft.Draft23, client.Draft);
+    }
+
+    // The newest draft can fall back: a client that offers all of them meets a listener that only knows the older two.
+    [Fact]
+    public async Task A_client_and_an_older_listener_agree_on_the_newest_they_share()
+    {
+        await using var listener = new MoqtListener(port: 0, _certificate, new() { Drafts = [MoqtDraft.Draft22, MoqtDraft.Draft18] });
+        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(
+            new Uri($"moqt://localhost:{listener.Port}"), new() { TrustedCertificateFile = _trustedFile }, Cancel);
+        await using MoqtSession server = await listener.FirstAsync(Cancel);
+        await using MoqtSession client = await connecting;
+
+        Assert.Equal((22, 22), (client.Draft.Number, server.Draft.Number));
     }
 
     [Fact]

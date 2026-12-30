@@ -8,7 +8,7 @@ namespace MoQT.NET.Tests.Quic;
 
 public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
 {
-    private static readonly MoqtOptions s_defaults = new();
+    private static readonly MoqtOptions s_defaults = new() { Drafts = [MoqtDraft.Draft22] }; // The raw bytes below are drafts 18 and 22 framing.
 
     private readonly X509Certificate2 _certificate = TestCertificate.Create();
     private readonly string _trustedFile = Path.GetTempFileName();
@@ -20,7 +20,7 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     {
         File.WriteAllText(_trustedFile, _certificate.ExportCertificatePem());
         _listener = new(s_defaults, _certificate);
-        _client = await QuicConnection.ConnectAsync("localhost", _listener.Port, new() { TrustedCertificateFile = _trustedFile }, Cancel);
+        _client = await QuicConnection.ConnectAsync("localhost", _listener.Port, new() { Drafts = [MoqtDraft.Draft22], TrustedCertificateFile = _trustedFile }, Cancel);
         _server = await _listener.AcceptAsync(Cancel);
         (Client, Server) = (_client, _server);
     }

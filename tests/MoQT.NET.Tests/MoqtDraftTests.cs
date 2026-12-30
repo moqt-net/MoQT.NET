@@ -17,9 +17,10 @@ public class MoqtDraftTests
         Assert.Equal(alpn, Encoding.ASCII.GetString(draft.Alpn));
     }
 
-    // Draft 23 is offered and preferred by default, beside 22 and 18.
+    // Draft 23 is offered first by default, then 22 and 18.
     [Fact]
-    public void Draft_23_is_the_default() => Assert.Equal(23, new MoqtOptions().Drafts[0].Number);
+    public void The_default_drafts_are_23_then_22_then_18() =>
+        Assert.Equal([23, 22, 18], new MoqtOptions().Drafts.Select(draft => draft.Number));
 
     [Fact]
     public void Looking_up_the_parameters_of_a_message_allocates_nothing()

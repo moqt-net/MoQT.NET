@@ -12,7 +12,12 @@ await File.WriteAllTextAsync(trustedFile, certificate.ExportCertificatePem());
 
 WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(args);
 Uri? relay = builder.Configuration["relay"] is { } address ? new(address) : null;
-var relayOptions = new MoqtOptions { Drafts = builder.Configuration["draft"] == "18" ? [MoqtDraft.Draft18] : [MoqtDraft.Draft22, MoqtDraft.Draft18] };
+MoqtOptions relayOptions = builder.Configuration["draft"] switch
+{
+    "18" => new MoqtOptions { Drafts = [MoqtDraft.Draft18] },
+    "22" => new MoqtOptions { Drafts = [MoqtDraft.Draft22] },
+    _ => new MoqtOptions(), // The library's default drafts.
+};
 var chat = new PublishedTrack(new(["moqt-net", "chat"], Guid.NewGuid().ToString("N"))); // A name that nobody else uses at a public relay.
 builder.Services.AddSingleton(chat);
 TrackName followedName = chat.Name;

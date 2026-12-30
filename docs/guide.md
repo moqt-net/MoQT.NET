@@ -141,7 +141,7 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 
 | Setting | What it means | Default |
 |---|---|---|
-| `Drafts` | The versions of MoQT to offer. Both sides use the newest one that they share. | 23 and 22 and 18 |
+| `Drafts` | The versions of MoQT to offer. Both sides use the newest one that they share. | 23, 22 and 18 |
 | `AcceptsOffers` | Whether the other side can offer you tracks. | no |
 | `AllowedOrigins` | The websites whose pages can connect. Only for servers. | not set |
 | `TrustedCertificateFile` | A PEM file with a certificate to trust in place of the system's. Only for clients. | not set |

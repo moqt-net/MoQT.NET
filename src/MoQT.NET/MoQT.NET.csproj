@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Media over QUIC Transport (MoQT) for .NET, written from the IETF drafts 18 and 22. Clients and servers can publish and subscribe.</Description>
+    <Description>Media over QUIC Transport (MoQT) for .NET, written from the IETF drafts 18, 22 and 23. Clients and servers can publish and subscribe.</Description>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 

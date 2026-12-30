@@ -214,6 +214,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="cancellationToken">Gives up on an answer.</param>
     /// <exception cref="RequestException">The other side doesn't have the track, or doesn't allow it.</exception>
     /// <exception cref="MoqtException">The session has ended.</exception>
+    /// <exception cref="InvalidOperationException">The track's name is empty and the session uses draft 23.</exception>
     public async Task<SubscribedTrack> SubscribeAsync(TrackName track, Delivery? delivery = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(track);
@@ -261,6 +262,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="cancellationToken">Gives up on an answer.</param>
     /// <exception cref="RequestException">The other side doesn't want the track, or its answer has held up the track for longer than <see cref="PublishedTrack.SubscriberTimeout"/>.</exception>
     /// <exception cref="MoqtException">The session has ended.</exception>
+    /// <exception cref="InvalidOperationException">The track's name is empty and the session uses draft 23.</exception>
     public async Task PublishAsync(PublishedTrack track, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(track);
