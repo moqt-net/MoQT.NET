@@ -1,0 +1,20 @@
+[package]
+name = "bench-moq-dev"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+moq-net = { git = "https://github.com/moq-dev/moq", rev = "26841d7245774d2a381c9aba5def63896d8b499f" }
+moq-tokio = { git = "https://github.com/moq-dev/moq", rev = "26841d7245774d2a381c9aba5def63896d8b499f", default-features = false }
+anyhow = "1"
+bytes = "1"
+libc = "0.2"
+tokio = { version = "1", features = ["full"] }
+url = "2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[workspace]

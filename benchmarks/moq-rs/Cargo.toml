@@ -1,0 +1,20 @@
+[package]
+name = "bench-moq-rs"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+moq-native-ietf = { git = "https://github.com/cloudflare/moq-rs", rev = "f9d1880f62451b729d0594dfb98d417b3f3d81d8" }
+moq-transport = { git = "https://github.com/cloudflare/moq-rs", rev = "f9d1880f62451b729d0594dfb98d417b3f3d81d8" }
+anyhow = "1"
+bytes = "1"
+libc = "0.2"
+tokio = { version = "1", features = ["full"] }
+url = "2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[workspace]
