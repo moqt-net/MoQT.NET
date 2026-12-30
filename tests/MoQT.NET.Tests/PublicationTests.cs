@@ -84,7 +84,7 @@ public class PublicationTests
     [InlineData(18, "16", "01", "0162" + "00000000" + "00")]
     public async Task Requests_that_arent_supported_are_turned_down(int draft, string type, string before, string after)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         MoqtSession session = await StartAsync();
 
         foreach ((string id, string name, string code) in new[] { ("00", "01082e73657373696f6e", "10"), ("02", "010161", "03"), ("04", "00", "03") })
@@ -109,7 +109,7 @@ public class PublicationTests
     [InlineData(22, "accepted", null)]
     public async Task A_track_has_one_subscription_at_a_time_in_draft_18(int draft, string first, string? end)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         MoqtSession session = await StartAsync();
         await _client.AcceptStreamAsync(Cancel); // The control stream.
         Task<Publication> publishing = Task.FromResult<Publication>(null!);
@@ -172,7 +172,7 @@ public class PublicationTests
     [Fact]
     public async Task An_offer_that_isnt_sent_takes_no_number()
     {
-        (_client, _server) = InMemoryConnection.CreatePair(MoqtDraft.Draft18);
+        (_client, _server) = InMemoryConnection.CreatePair(draft: 18);
         MoqtSession session = await StartAsync();
         await _client.AcceptStreamAsync(Cancel); // The control stream.
         _ = session.PublishAsync(s_track, new(), properties: [], Cancel);
@@ -213,7 +213,7 @@ public class PublicationTests
     [InlineData(18, null, "10000e" + "0a" + "6d6f71743a2f2f622f78" + "9388" + "00")]
     public async Task A_server_can_send_its_client_to_a_new_session(int draft, string? requestId, string goaway)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         MoqtSession session = await StartAsync();
         ITransportStream control = await _client.AcceptStreamAsync(Cancel);
         await ReadAsync(control, count: 100); // The setup message.
@@ -339,7 +339,7 @@ public class PublicationTests
     [InlineData(18, "00", "01" + "1000", null)]
     public async Task A_track_can_be_offered(int draft, string parameters, string answer, string? stream)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         MoqtSession session = await StartAsync();
         await _client.AcceptStreamAsync(Cancel); // The control stream.
         Task<Publication> publishing = session.PublishAsync(s_track, new() { Forward = parameters == "00" ? null : false }, [0x0e, 0x05], Cancel);
@@ -450,7 +450,7 @@ public class PublicationTests
     [InlineData(18, "00", "02bfff", "", true)]
     public async Task The_first_object_can_have_a_timeout_for_its_subgroup(int draft, string parameter, string first, string second, bool isLive)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft == 18 ? MoqtDraft.Draft18 : MoqtDraft.Draft22);
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
         (Publication publication, _) = await AcceptByHandAsync($"0300{6 + (parameter.Length / 2):x2}00{Track}{parameter}", "0280c8");
         SubgroupSender sender = publication.OpenSubgroup(groupId: 0, hasProperties: true);
         await sender.WriteAsync(0, new byte[] { 1 }, properties: Convert.FromHexString(first));

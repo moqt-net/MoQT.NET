@@ -32,12 +32,11 @@ internal sealed class InMemoryConnection : ITransportConnection
     /// <summary>How many bytes the stream before each one had by the time that this one opened.</summary>
     public ConcurrentQueue<long> WrittenBefore { get; } = [];
 
-    public static (InMemoryConnection Client, InMemoryConnection Server) CreatePair(MoqtDraft? draft = null)
+    public static (InMemoryConnection Client, InMemoryConnection Server) CreatePair(int draft = 22)
     {
-        draft ??= MoqtDraft.Draft22;
         var ended = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken); // If the test takes too long, nothing waits any more.
-        var client = new InMemoryConnection(ended, draft);
-        var server = new InMemoryConnection(ended, draft) { _peer = client };
+        var client = new InMemoryConnection(ended, Drafts.Get(draft));
+        var server = new InMemoryConnection(ended, Drafts.Get(draft)) { _peer = client };
         client._peer = server;
         return (client, server);
     }
