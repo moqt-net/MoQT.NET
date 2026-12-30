@@ -68,6 +68,7 @@ public class MoqtOptionsTests
         Assert.Equal((1000, 256, 1000), (options.MaxPendingRequests, options.MaxWaitingDatagrams, options.MaxWaitingStreams));
         Assert.Equal((64 << 20, 64 << 10), (options.MaxObjectSize, options.MaxObjectPropertiesSize));
         Assert.Equal((1000, 64 << 10), (options.ListenBacklog, options.MaxUnreadBytesPerStream));
+        Assert.Equal((4 << 20, 256 << 10), (options.MaxUnreadBytes, options.StreamWindow));
     }
 
     // RFC 9000, section 4.1: what a stream receives counts for the connection's limit too.
