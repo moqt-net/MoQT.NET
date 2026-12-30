@@ -92,6 +92,8 @@ internal sealed class WebTransportConnection : ITransportConnection
         }
     }
 
+    public MoqtStatistics GetStatistics() => _connection.GetStatistics();
+
     public bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait)
     {
         int length = _datagramHeader.Length + bytes.Length;

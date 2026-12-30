@@ -69,6 +69,10 @@ public sealed class MoqtSession : IAsyncDisposable
     /// </remarks>
     public string? Origin => _connection.Origin;
 
+    /// <summary>What the connection has done so far, for a log for example. After the session's end, these are its last figures.</summary>
+    /// <remarks>It asks the thread that handles the connection, and waits for the answer. That's fine once a second, but not for each object.</remarks>
+    public MoqtStatistics GetStatistics() => _connection.GetStatistics();
+
     /// <summary>The setup message from the other side.</summary>
     internal SetupMessage PeerSetup => _peerSetup.Task.Result;
 

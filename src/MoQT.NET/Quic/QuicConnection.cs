@@ -22,6 +22,8 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     private string _host = "";
     private nint _handle;
     private QuicException? _closeReason;
+    private int _readers; // How many threads read the statistics now. The last one closes the handle if the connection has ended meanwhile.
+    private MoqtStatistics? _lastStatistics;
 
     private unsafe QuicConnection(nint accepted, MoqtOptions options)
     {
@@ -172,6 +174,30 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
         }
     }
 
+    public MoqtStatistics GetStatistics()
+    {
+        nint handle;
+        lock (_handleLock)
+        {
+            if (_lastStatistics is not null)
+            {
+                return _lastStatistics;
+            }
+
+            handle = _handle;
+            _readers++;
+        }
+
+        // Not under the lock: MsQuic answers on the connection's own thread, and that one takes the lock at the end.
+        MoqtStatistics statistics = ReadStatistics(handle);
+        lock (_handleLock)
+        {
+            _readers--;
+            CloseUnusedHandle(handle);
+            return _lastStatistics ?? statistics;
+        }
+    }
+
     /// <summary>Ends the connection and tells the other side why.</summary>
     public Task<QuicException> CloseAsync(ulong errorCode)
     {
@@ -217,6 +243,27 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
         }
 
         return 0;
+    }
+
+    private static unsafe MoqtStatistics ReadStatistics(nint handle)
+    {
+        MsQuic.Statistics all = default;
+        uint size = (uint)sizeof(MsQuic.Statistics);
+        _ = MsQuic.Api->GetParam(handle, MsQuic.ConnectionStatistics, &size, &all); // Can't fail with a handle that is open.
+        return new(
+            TimeSpan.FromMicroseconds(all.RoundTripMicroseconds),
+            (long)all.BytesSent,
+            (long)all.BytesReceived,
+            (long)all.PacketsSent,
+            (long)(all.PacketsSuspectedLost - all.PacketsWronglySuspected));
+    }
+
+    private unsafe void CloseUnusedHandle(nint handle)
+    {
+        if (_lastStatistics is not null && _readers == 0)
+        {
+            MsQuic.Api->ConnectionClose(handle);
+        }
     }
 
     private async Task<T> TakeAsync<T>(Channel<T> waiting, CancellationToken cancellationToken)
@@ -311,8 +358,10 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     {
         lock (_handleLock)
         {
-            MsQuic.Api->ConnectionClose(_handle);
+            nint handle = _handle;
+            _lastStatistics = ReadStatistics(handle);
             _handle = 0;
+            CloseUnusedHandle(handle);
         }
 
         _self.Free();

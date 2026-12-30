@@ -40,6 +40,9 @@ internal interface ITransportConnection
     /// <param name="maxWait">If others have waited longer than this to be sent, these are dropped.</param>
     bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait);
 
+    /// <summary>What the connection has done so far. After its end, that stays as it was.</summary>
+    MoqtStatistics GetStatistics();
+
     /// <summary>Ends the connection, tells the other side why, and returns why it ended if that came first.</summary>
     Task<QuicException> CloseAsync(ulong errorCode);
 }
