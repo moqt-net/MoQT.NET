@@ -172,9 +172,10 @@ public sealed class MoqtOptions
 
     /// <summary>How much of a stream is taken before the application reads it, from 4 KiB. After that, the other side has to wait. The default is 64 KiB.</summary>
     /// <remarks>
-    /// Each group is a stream of its own. A larger value helps a track that needs more than about 70 Mbit/s over a long distance: with a round trip
-    /// of 100 ms and groups of 2 MiB, one got 68 Mbit/s with 64 KiB, 117 with 256 KiB and 137 with 1 MiB. Larger ones didn't bring more, and up to
-    /// 50 Mbit/s, all of them did the same.
+    /// Each group is a stream of its own, and over a long distance each takes about a round trip or more, so larger groups are faster. A larger value
+    /// helps one fast track only on a line much faster than the track: at a 100 ms round trip (measured with a 16 MiB <see cref="MaxUnreadBytes"/>),
+    /// groups of 2 MiB got 68 Mbit/s with 64 KiB, 117 with 256 KiB and 137 with 1 MiB, and groups of 1.2 MB got 45, 88 and 94. On a 200 Mbit/s line,
+    /// those of 1.2 MB got no faster. Raise <see cref="StreamWindow"/> first, which helps more.
     /// It costs memory, which matters most for a server that anybody can connect to. With 256 KiB, a client can make MoQT.NET hold 132 MiB for its
     /// session instead of 36, and with 1 MiB 516. That's MoQT.NET's own memory; MsQuic holds more besides, see <see cref="MaxUnreadBytes"/>.
     /// </remarks>
@@ -212,8 +213,11 @@ public sealed class MoqtOptions
     /// </summary>
     /// <remarks>
     /// An object that fits arrives at once, and a larger one takes a round trip more, or several. The window then grows by itself.
+    /// For one fast track over a long distance, raise this before <see cref="MaxUnreadBytesPerStream"/>: at a 100 ms round trip (with a 16 MiB
+    /// <see cref="MaxUnreadBytes"/>), a 1 MiB window about doubled the speed of a track with groups of 1.2 MB.
     /// With large windows, fewer groups can wait at the same time. If those that wait to be read take up all of <see cref="MaxUnreadBytes"/>, nothing
-    /// else arrives in the session, not even the rest of the group that is being read. With the defaults, 16 large groups can do that.
+    /// else arrives in the session, not even the rest of the group that is being read. With the defaults, 16 large groups can do that, and a 1 MiB
+    /// window leaves room for only 4, so raise <see cref="MaxUnreadBytes"/> with it if the application leaves groups unread.
     /// </remarks>
     public int StreamWindow
     {
