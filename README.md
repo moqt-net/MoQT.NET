@@ -2,7 +2,7 @@
 
 Media over QUIC Transport (MoQT) for .NET, written from the IETF drafts.
 
-**Status: early development.** Clients and servers can publish and subscribe over QUIC, and browsers can connect over WebTransport. Expect everything to change before 1.0.
+**Status: early development.** Clients and servers can publish and subscribe over QUIC and WebTransport, and browsers can connect too. Expect everything to change before 1.0.
 
 ## Which drafts
 

@@ -33,6 +33,7 @@ await foreach (MoqtObject item in track)
 }
 ```
 
+- With `https://` in place of `moqt://`, the same goes over WebTransport. Use it for a server that doesn't take plain QUIC. Both need UDP.
 - `item.Payload` is only valid until the loop goes on, because its memory is used again. Copy what you want to keep.
 - Read all the time. What isn't read holds the publisher back, in the end for all tracks of the session.
 - For objects that are too large to have in memory, use `ReadSubgroupsAsync` in place of the loop. Read its groups in order or side by side, because one that you leave unread can keep newer ones from arriving.
@@ -177,7 +178,7 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 | `MaxObjectSize` | The largest object that you can read as a whole. | 64 MiB |
 | `MaxObjectPropertiesSize` | How large the properties of an object can be. | 64 KiB |
 | `MaxWaitingDatagrams` | How many datagrams can wait to be sent, to be taken off a connection, and to be read on each track. | 256 |
-| `MaxRequestHeadersSize` | How large the headers of a browser's request can be. Only for servers. | 16 KiB |
+| `MaxRequestHeadersSize` | How large the headers of a WebTransport request or its answer can be. | 16 KiB |
 
 ### For each track that you publish
 

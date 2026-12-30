@@ -78,11 +78,12 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     /// <param name="port">The server's port.</param>
     /// <param name="options">The drafts to offer, whom to trust and the connection's limits.</param>
     /// <param name="cancellationToken">Gives up on connecting.</param>
+    /// <param name="overHttp">Whether to offer HTTP/3 in place of the drafts.</param>
     public static async Task<QuicConnection> ConnectAsync(
-        string host, ushort port, MoqtOptions options, CancellationToken cancellationToken)
+        string host, ushort port, MoqtOptions options, CancellationToken cancellationToken, bool overHttp = false)
     {
         TrustedCertificates? trusted = options.TrustedCertificateFile is { } file ? new(file) : null;
-        using var configuration = QuicConfiguration.ForClient(options);
+        using var configuration = QuicConfiguration.ForClient(options, overHttp);
         var connection = new QuicConnection(accepted: 0, options) { _trusted = trusted, _host = host };
         try
         {

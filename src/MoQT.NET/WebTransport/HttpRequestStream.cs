@@ -11,9 +11,9 @@ internal sealed class HttpRequestStream
     private (HttpFrameType Type, ulong Length)? _first;
     private ulong _dataLeft;
 
-    /// <param name="frames">The stream, after the start of its first frame.</param>
+    /// <param name="frames">The stream, after the start of its first frame if someone has read that.</param>
     /// <param name="first">That start.</param>
-    public HttpRequestStream(HttpReader frames, (HttpFrameType Type, ulong Length) first)
+    public HttpRequestStream(HttpReader frames, (HttpFrameType Type, ulong Length)? first = null)
     {
         (_frames, _first) = (frames, first);
         _capsules = new(ReadDataAsync);

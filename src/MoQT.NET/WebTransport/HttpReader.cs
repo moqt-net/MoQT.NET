@@ -35,7 +35,7 @@ internal sealed class HttpReader(Func<Memory<byte>, ValueTask<int>> read)
             return null;
         }
 
-        if (type is 0x2 or 0x6 or 0x8 or 0x9 or (ulong)HttpFrameType.PushPromise) // Section 7.2.8 keeps the first four for HTTP/2. Only servers send the last one.
+        if (type is 0x2 or 0x6 or 0x8 or 0x9 or (ulong)HttpFrameType.PushPromise) // Section 7.2.8 keeps the first four for HTTP/2. The last one is for pushes, which nobody allows here.
         {
             throw new HttpException(HttpError.FrameUnexpected, $"A frame has the type 0x{type:x}.");
         }

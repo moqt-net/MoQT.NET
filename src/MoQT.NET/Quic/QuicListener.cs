@@ -122,7 +122,7 @@ internal sealed class QuicListener : IDisposable
             local[0] = local[1] = 0;
         }
 
-        MsQuic.Buffer[] names = QuicConfiguration.ToAlpns(_options.Drafts, isServer: true);
+        MsQuic.Buffer[] names = QuicConfiguration.ToAlpns(_options.Drafts, withHttp: true);
         fixed (MsQuic.Buffer* alpns = names)
         {
             MsQuic.ThrowIfFailed(MsQuic.Api->ListenerStart(_handle, alpns, (uint)names.Length, local), $"Listening on UDP port {address.Port}, which another program may use,");

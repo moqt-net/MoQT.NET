@@ -38,7 +38,9 @@ public class HttpHeadersTests
     [Theory]
     [InlineData("0000" + "510b2f696e6465782e68746d6c", ":path", "/index.html")] // The example in appendix B.1.
     [InlineData("0000" + "c1", ":path", "/")]
-    [InlineData("0000" + "ff00", ":status", "another")] // Number 63 needs a second byte.
+    [InlineData("0000" + "db", ":status", "404")]
+    [InlineData("0000" + "ff00", ":status", "100")] // Number 63 needs a second byte.
+    [InlineData("0000" + "ff08", ":status", "500")]
     [InlineData("0000" + "ff1b", "origin", "")]
     [InlineData("0000" + "710141", ":path", "A")] // Not to be put into a table by whoever passes it on.
     [InlineData("0000" + "23616263" + "00", "abc", "")]

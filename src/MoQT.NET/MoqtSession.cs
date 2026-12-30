@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
+using MoQT.NET.WebTransport;
 
 namespace MoQT.NET;
 
@@ -56,7 +57,7 @@ public sealed class MoqtSession : IAsyncDisposable
     public MoqtDraft Draft => _connection.Draft;
 
     /// <summary>
-    /// The address that the client asked for, like moqt://example.com/app?token=1, or with https:// if it's a browser.
+    /// The address that the client asked for, like moqt://example.com/app?token=1, or with https:// if it connected over WebTransport, as browsers do.
     /// Null on the client's side, and if the client didn't name a server.
     /// </summary>
     /// <remarks>
@@ -96,7 +97,7 @@ public sealed class MoqtSession : IAsyncDisposable
     internal Task<GoawayMessage> Goaway => _goaway.Task;
 
     /// <summary>Connects to a relay or another server.</summary>
-    /// <param name="server">Its address, like moqt://relay.example.com/app. The port is 443 if there is none.</param>
+    /// <param name="server">Its address, like moqt://relay.example.com/app, or with https:// to connect over WebTransport. The port is 443 if there is none.</param>
     /// <param name="options">How to connect, if the defaults don't fit.</param>
     /// <param name="cancellationToken">Gives up on connecting. That also happens by itself after <see cref="MoqtOptions.HandshakeTimeout"/>.</param>
     /// <exception cref="ArgumentException">The address can't be used, or the options don't fit each other.</exception>
@@ -111,9 +112,12 @@ public sealed class MoqtSession : IAsyncDisposable
         limit.CancelAfter(options.HandshakeTimeout);
         try
         {
-            QuicConnection connection = await QuicConnection.ConnectAsync(
-                server.IdnHost, (ushort)(server.Port < 0 ? DefaultPort : server.Port), options, limit.Token).ConfigureAwait(false);
-            return await StartAsync(connection, isServer: false, SetupMessage.For(server), limit.Token, options).ConfigureAwait(false);
+            bool overHttp = server.Scheme == Uri.UriSchemeHttps;
+            var address = SetupMessage.For(server);
+            QuicConnection quic = await QuicConnection.ConnectAsync(
+                server.IdnHost, (ushort)(server.Port < 0 ? DefaultPort : server.Port), options, limit.Token, overHttp).ConfigureAwait(false);
+            ITransportConnection connection = overHttp ? await WebTransportHandshake.ConnectAsync(quic, address, options, limit.Token).ConfigureAwait(false) : quic;
+            return await StartAsync(connection, isServer: false, overHttp ? new() : address, limit.Token, options).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -173,7 +177,7 @@ public sealed class MoqtSession : IAsyncDisposable
     /// </summary>
     /// <remarks>Drafts 18, 22 and 23, section "GOAWAY".</remarks>
     /// <param name="timeout">How long the other side has, or null for as long as it needs.</param>
-    /// <param name="newServer">Where the new session is, like moqt://relay.example.com/app, or null if that's where this one is. Only a server can name one.</param>
+    /// <param name="newServer">Where the new session is, like moqt://relay.example.com/app, or null if that's where this one is. Only a server can name one, and with https:// if the client uses WebTransport.</param>
     /// <exception cref="InvalidOperationException">The other side was asked before.</exception>
     public async Task GoAwayAsync(TimeSpan? timeout = null, Uri? newServer = null)
     {
@@ -310,13 +314,13 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
-    private static bool IsServer(Uri uri) => uri.IsAbsoluteUri && uri.Scheme == "moqt" && uri.Host != "";
+    private static bool IsServer(Uri uri) => uri.IsAbsoluteUri && (uri.Scheme == "moqt" || uri.Scheme == Uri.UriSchemeHttps) && uri.Host != "";
 
     private static void ThrowIfNoServer(Uri uri, string name)
     {
         if (!IsServer(uri))
         {
-            throw new ArgumentException("The address isn't like moqt://relay.example.com/app.", name);
+            throw new ArgumentException("The address isn't like moqt://relay.example.com/app or https://relay.example.com/app.", name);
         }
     }
 
