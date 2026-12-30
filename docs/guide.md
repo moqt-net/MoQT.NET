@@ -128,7 +128,7 @@ Every limit and timeout of ours can be changed in `MoqtOptions` and `PublishedTr
 - `CongestionControl`: choose `Bbr` to send video over links that lose about 1 in 100 packets, like some mobile networks. The default, `Cubic`, can fall far behind there.
 - `StreamWindow`: how much of a group can arrive before a round trip is needed. With 256 KiB, larger objects take longer over long distances.
 - `MaxRetainedBufferSize`: a track keeps the memory of objects up to 1 MiB for the next ones. If yours are larger, raise it.
-- `MaxUnreadBytes`: how much a session can hold before you read it. With the defaults, a client can make MoQT.NET hold up to 48 MiB; MsQuic holds its own received memory besides, which grows with this setting, so the process can hold more. A smaller value, or fewer streams, lowers it.
+- `MaxUnreadBytes`: how much a session can hold before you read it. With the defaults, a client can make MoQT.NET hold up to 36 MiB; MsQuic holds its own received memory besides, which grows with this setting, so the process can hold more. A smaller value, or fewer streams, lowers it. Raise it for hundreds of Mbit/s over a single far connection, where this value divided by the round trip is the ceiling (about 335 Mbit/s at 100 ms).
 
 ## All settings
 
@@ -152,7 +152,7 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 | `MaxInboundBidirectionalStreams` | How many requests the other side can have open. Each track that it subscribes to or offers is one. | 256 |
 | `MaxInboundUnidirectionalStreams` | How many groups the other side can be sending at the same time, over all tracks. | 256 |
 | `MaxUnreadBytesPerStream` | How much of a group is taken before you read it. | 64 KiB |
-| `MaxUnreadBytes` | How much more can arrive in a session before you read it. | 16 MiB |
+| `MaxUnreadBytes` | How much more can arrive in a session before you read it. | 4 MiB |
 | `StreamWindow` | How much of a new group can arrive before a round trip is needed. | 256 KiB |
 | `CongestionControl` | How this side finds out how fast it can send. | `Cubic` |
 | `ReorderingTimeout` | How long data waits for the message that says which track it belongs to. | 5 seconds |
