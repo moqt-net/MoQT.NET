@@ -160,6 +160,7 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 | `CongestionControl` | How this side finds out how fast it can send. | `Cubic` |
 | `ReorderingTimeout` | How long data waits for the message that says which track it belongs to. | 5 seconds |
 | `DrainTimeout` | How long to wait for the last groups of a track that has ended. | 1 minute |
+| `UnreadTrackTimeout` | How long a live track's streams keep arriving unread before they're refused, so they can't hold up the other tracks. | 2 seconds |
 | `MaxPendingRequests` | How many requests for tracks can wait for you, and how many offers can be open. | 1000 |
 | `RetryAfter` | When the other side can try again if too many requests were waiting. | 1 second |
 | `MaxObjectSize` | The largest object that you can read as a whole. | 64 MiB |
