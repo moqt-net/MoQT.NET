@@ -2,7 +2,7 @@
 
 Media over QUIC Transport (MoQT) for .NET, written from the IETF drafts.
 
-**Status: early development.** Clients and servers can publish and subscribe over QUIC, but nothing is on NuGet yet. Expect everything to change.
+**Status: early development.** Clients and servers can publish and subscribe over QUIC, and browsers can connect over WebTransport. All versions are previews so far, so expect everything to change.
 
 ## Which drafts
 
@@ -27,7 +27,7 @@ Without an address, it tries two public test relays.
 
 ## See it work
 
-[samples/Chat](samples/Chat) is an ASP.NET Core application with a chat that others can follow over MoQT. Each of these needs a terminal of its own:
+[samples/Chat](https://github.com/moqt-net/MoQT.NET/tree/main/samples/Chat) is an ASP.NET Core application with a chat that others can follow over MoQT. Each of these needs a terminal of its own:
 
 ```sh
 dotnet dev-certs https # Once, for the certificate.
@@ -42,9 +42,9 @@ With `--relay moqt://relay.example.com` after the first one, the messages go thr
 
 ## Taking part
 
-- [CONTRIBUTING.md](CONTRIBUTING.md) explains how to send a change.
-- [SECURITY.md](SECURITY.md) explains how to report a security problem privately.
+- [CONTRIBUTING.md](https://github.com/moqt-net/MoQT.NET/blob/main/CONTRIBUTING.md) explains how to send a change.
+- [SECURITY.md](https://github.com/moqt-net/MoQT.NET/blob/main/SECURITY.md) explains how to report a security problem privately.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/moqt-net/MoQT.NET/blob/main/LICENSE)
