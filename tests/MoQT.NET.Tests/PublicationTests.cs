@@ -1134,6 +1134,8 @@ public class PublicationTests
 
         public bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait) => true;
 
+        public MoqtStatistics GetStatistics() => throw new NotSupportedException();
+
         public Task<QuicException> CloseAsync(ulong errorCode) => throw new NotSupportedException();
     }
 }

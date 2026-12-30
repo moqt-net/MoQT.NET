@@ -17,6 +17,9 @@ internal static unsafe class MsQuic
     /// <summary>QUIC_PARAM_CONN_DATAGRAM_SEND_ENABLED.</summary>
     public const uint ConnectionTakesDatagrams = 0x0500000E;
 
+    /// <summary>QUIC_PARAM_CONN_STATISTICS_V2.</summary>
+    public const uint ConnectionStatistics = 0x05000016;
+
     /// <summary>QUIC_PARAM_STREAM_PRIORITY.</summary>
     public const uint StreamPriority = 0x08000003;
 
@@ -225,6 +228,29 @@ internal static unsafe class MsQuic
 
         [FieldOffset(24)]
         public Buffer* OtherCertificates;
+    }
+
+    /// <summary>QUIC_STATISTICS_V2, with the size that it had in MsQuic 2.0. Only the fields in use have a name.</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 188)]
+    public struct Statistics
+    {
+        [FieldOffset(12)]
+        public uint RoundTripMicroseconds;
+
+        [FieldOffset(64)]
+        public ulong PacketsSent;
+
+        [FieldOffset(80)]
+        public ulong PacketsSuspectedLost;
+
+        [FieldOffset(88)]
+        public ulong PacketsWronglySuspected;
+
+        [FieldOffset(96)]
+        public ulong BytesSent;
+
+        [FieldOffset(152)]
+        public ulong BytesReceived;
     }
 
     public struct ConnectedData
