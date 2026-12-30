@@ -47,7 +47,7 @@ public sealed class MemoryTrimmerTests
         trimmer.SessionStarted();
         trimmer.SessionStarted();
 
-        trimmer.SessionEnded(); // The first giveback can happen at once.
+        trimmer.SessionEnded(); // This ending's giveback comes one cooldown later.
         _time.Advance(_cooldown);
         Assert.Equal(1, Givebacks);
 

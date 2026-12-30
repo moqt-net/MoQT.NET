@@ -131,8 +131,6 @@ Every limit and timeout of ours can be changed in `MoqtOptions` and `PublishedTr
 - `MaxUnreadBytes`: how much a session can hold before you read it. With the defaults, a client can make MoQT.NET hold up to 36 MiB; MsQuic holds its own received memory besides, which grows with this setting, so the process can hold more. A smaller value, or fewer streams, lowers it. Raise it for hundreds of Mbit/s over a single far connection, where this value divided by the round trip is the ceiling (about 335 Mbit/s at 100 ms).
 - `MaxSessions` and `MaxSessionsPerAddress`: on a public server, set these to cap how many clients are connected at once, in total and from one address, so that no one can use up its memory. They are off by default. `MaxSessionsPerAddress` counts an IPv6 client against its /64; leave it well above the clients you expect from a single one, because people behind one office or mobile network share an address.
 
-On Linux with the GNU C library, MoQT.NET also gives unused memory back to the operating system on its own, a while after each session ends and now and then while any is open. This is for the whole process, not one session, so `MoqtMemory` is a static class rather than part of `MoqtOptions`: set `ReturnsToSystem` to turn it off, or change `CooldownAfterSessionEnds` and `IntervalWhileSessionsOpen`. On other systems it does nothing.
-
 ## All settings
 
 Times are a `TimeSpan` and sizes are in bytes. 1 KiB is 1024 bytes, and 1 MiB is 1024 KiB.
@@ -182,6 +180,16 @@ These are in `PublishedTrack`. Whether it's live or complete is in its construct
 | `MinSubscriberBytes` | How much such a subscriber has to take in that time. | 64 KiB |
 | `MaxRetainedBuffers` | For how many objects the track keeps the memory, to use it again. | 16 |
 | `MaxRetainedBufferSize` | The largest object whose memory is kept. | 1 MiB |
+
+### For the whole process
+
+These are in the static `MoqtMemory`, and work only on Linux with the GNU C library.
+
+| Setting | What it means | Default |
+|---|---|---|
+| `ReturnsToSystem` | Whether unused memory is given back to the operating system. | yes |
+| `CooldownAfterSessionEnds` | The shortest time between givebacks after a session ends. | 5 seconds |
+| `IntervalWhileSessionsOpen` | How often memory is given back while any session is open. | 30 seconds |
 
 ### Elsewhere
 

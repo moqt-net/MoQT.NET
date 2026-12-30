@@ -6,7 +6,7 @@ namespace MoQT.NET;
 /// Gives unused memory back to the operating system, while sessions are open and after each one ends.
 /// This acts on the whole process, not one session, and works only on Linux with the GNU C library; anywhere else it does nothing.
 /// </summary>
-/// <remarks>These are process-wide, so set them once at startup. Changing them has no effect on a session that is already open.</remarks>
+/// <remarks>These are process-wide: set them once, before the first session.</remarks>
 public static partial class MoqtMemory
 {
     private static TimeSpan s_cooldownAfterSessionEnds = TimeSpan.FromSeconds(5);
@@ -31,9 +31,10 @@ public static partial class MoqtMemory
         set { TimeLimit.ThrowIfOutOfRange(value); s_intervalWhileSessionsOpen = value; }
     }
 
-    // Found once: false off Linux, and false on a C library without malloc_trim, such as musl. Then nothing runs.
+    // Found once: false off Linux, and false without glibc's libc.so.6, which musl doesn't have and which carries malloc_trim.
+    // The bare name "libc" only resolves through the libc.so linker script in a -dev package, so name the runtime library itself.
     private static readonly bool s_canTrim = OperatingSystem.IsLinux()
-        && NativeLibrary.TryLoad("libc", typeof(MoqtMemory).Assembly, null, out nint handle)
+        && NativeLibrary.TryLoad("libc.so.6", typeof(MoqtMemory).Assembly, null, out nint handle)
         && NativeLibrary.TryGetExport(handle, "malloc_trim", out _);
 
     private static readonly MemoryTrimmer s_trimmer = new(
@@ -47,6 +48,6 @@ public static partial class MoqtMemory
 
     internal static void SessionEnded() => s_trimmer.SessionEnded();
 
-    [LibraryImport("libc", EntryPoint = "malloc_trim")]
+    [LibraryImport("libc.so.6", EntryPoint = "malloc_trim")]
     private static partial int MallocTrim(nuint pad);
 }
