@@ -35,7 +35,7 @@ public class QuicConfigurationTests
     {
         MsQuic.Settings defaults = Read(new());
         Assert.Equal((10_000ul, 30_000ul, 10_000u), (defaults.HandshakeIdleTimeout, defaults.IdleTimeout, defaults.KeepAliveInterval));
-        Assert.Equal((256, 256, 16u << 20), (defaults.PeerBidirectionalStreams, defaults.PeerUnidirectionalStreams, defaults.ConnectionWindow));
+        Assert.Equal((256, 256, 4u << 20), (defaults.PeerBidirectionalStreams, defaults.PeerUnidirectionalStreams, defaults.ConnectionWindow));
         Assert.Equal((256u << 10, (ushort)CongestionControl.Cubic), (defaults.UnidirectionalStreamWindow, defaults.CongestionControl));
 
         MsQuic.Settings others = Read(new()

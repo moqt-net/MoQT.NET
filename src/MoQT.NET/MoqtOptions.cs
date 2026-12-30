@@ -136,8 +136,8 @@ public sealed class MoqtOptions
     /// Each group is a stream of its own. A larger value helps a track that needs more than about 70 Mbit/s over a long distance: with a round trip
     /// of 100 ms and groups of 2 MiB, one got 68 Mbit/s with 64 KiB, 117 with 256 KiB and 137 with 1 MiB. Larger ones didn't bring more, and up to
     /// 50 Mbit/s, all of them did the same.
-    /// It costs memory, which matters most for a server that anybody can connect to. With 256 KiB, a client can make MoQT.NET hold 144 MiB for its
-    /// session instead of 48, and with 1 MiB 528. That's MoQT.NET's own memory; MsQuic holds more besides, see <see cref="MaxUnreadBytes"/>.
+    /// It costs memory, which matters most for a server that anybody can connect to. With 256 KiB, a client can make MoQT.NET hold 132 MiB for its
+    /// session instead of 36, and with 1 MiB 516. That's MoQT.NET's own memory; MsQuic holds more besides, see <see cref="MaxUnreadBytes"/>.
     /// </remarks>
     public int MaxUnreadBytesPerStream
     {
@@ -150,11 +150,12 @@ public sealed class MoqtOptions
     } = 64 << 10;
 
     /// <summary>
-    /// How much more can arrive on a whole connection before the application reads it, from 64 KiB. The default is 16 MiB.
+    /// How much more can arrive on a whole connection before the application reads it, from 64 KiB. The default is 4 MiB.
     /// The other side can make MoQT.NET hold as much as that and <see cref="MaxUnreadBytesPerStream"/> for each stream that it can have open,
-    /// 48 MiB for each session with the defaults. That's the memory MoQT.NET itself holds. MsQuic keeps its own received memory as well, which is
+    /// 36 MiB for each session with the defaults. That's the memory MoQT.NET itself holds. MsQuic keeps its own received memory as well, which is
     /// native and grows with this setting, so the process can hold more. A smaller value lowers both; fewer streams lower only MoQT.NET's part.
-    /// A connection with a long delay needs more to be fast.
+    /// A connection with a long delay needs more to be fast: this value divided by the round trip is the ceiling, about 335 Mbit/s at 100 ms, so
+    /// raise it for hundreds of Mbit/s over a single far connection.
     /// </summary>
     public int MaxUnreadBytes
     {
@@ -164,7 +165,7 @@ public sealed class MoqtOptions
             ArgumentOutOfRangeException.ThrowIfLessThan(value, 64 << 10);
             field = value;
         }
-    } = 16 << 20;
+    } = 4 << 20;
 
     /// <summary>
     /// How much the other side can send on a new stream before it hears from this one. Each group is a stream of its own.
@@ -173,7 +174,7 @@ public sealed class MoqtOptions
     /// <remarks>
     /// An object that fits arrives at once, and a larger one takes a round trip more, or several. The window then grows by itself.
     /// With large windows, fewer groups can wait at the same time. If those that wait to be read take up all of <see cref="MaxUnreadBytes"/>, nothing
-    /// else arrives in the session, not even the rest of the group that is being read. With the defaults, 64 large groups can do that.
+    /// else arrives in the session, not even the rest of the group that is being read. With the defaults, 16 large groups can do that.
     /// </remarks>
     public int StreamWindow
     {
