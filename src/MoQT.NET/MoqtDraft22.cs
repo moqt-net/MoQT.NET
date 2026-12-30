@@ -65,6 +65,7 @@ internal class MoqtDraft22 : MoqtDraft
             ParameterType.LocationFilter, ParameterType.GroupOrder,
         ],
         ParameterScope.PublishOk => [ParameterType.Expires],
+        ParameterScope.SubscribeNamespace => [ParameterType.AuthorizationToken],
         _ => throw new ArgumentOutOfRangeException(nameof(scope)),
     };
 

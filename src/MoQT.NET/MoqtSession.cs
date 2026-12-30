@@ -21,6 +21,7 @@ public sealed class MoqtSession : IAsyncDisposable
     private readonly HashSet<ulong> _earlyRequestIds = [];
     private readonly ConcurrentDictionary<TrackName, object> _published = new(); // With whatever claimed the track.
     private readonly ConcurrentDictionary<Publication, Task> _publications = new(); // Each until both sides have ended it.
+    private readonly List<TrackName> _askedPrefixes = []; // Of the namespaces that the other side has asked for.
     private readonly bool _isServer;
     private readonly MoqtOptions _options;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -599,6 +600,14 @@ public sealed class MoqtSession : IAsyncDisposable
                 return;
             }
 
+            if (type == SubscribeNamespaceMessage.Type && _options.Namespaces is { } namespaces)
+            {
+                TrackName prefix = SubscribeNamespaceMessage.Read(body.Span, _connection.Draft).Prefix;
+                AddPrefix(prefix);
+                _ = RunAsync(TellNamespacesAsync(new(request, prefix, namespaces, _connection.Draft)));
+                return;
+            }
+
             if (type != SubscribeMessage.Type)
             {
                 throw new RequestException(new(RequestError.NotSupported, "Only subscriptions and offers of a track are supported."));
@@ -629,6 +638,29 @@ public sealed class MoqtSession : IAsyncDisposable
         catch (MalformedTrackException e) // Section "Malformed Tracks": a bad property in the request itself, read before the offer is handled.
         {
             await request.SendAsync(new RequestErrorMessage(RequestError.InternalError, e.Message).Write, endStream: true).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Drafts 18 and 22, section "SUBSCRIBE_NAMESPACE": fails with a <see cref="RequestException"/> if one of the prefixes is a part of the other.</summary>
+    private void AddPrefix(TrackName prefix)
+    {
+        lock (_askedPrefixes)
+        {
+            if (_connection.Draft.ForbidsNamespaceOverlap && _askedPrefixes.Exists(other => other.IsIn(prefix) || prefix.IsIn(other)))
+            {
+                throw new RequestException(new(RequestError.PrefixOverlap, "The session has asked for some of these namespaces already."));
+            }
+
+            _askedPrefixes.Add(prefix);
+        }
+    }
+
+    private async Task TellNamespacesAsync(NamespaceSubscription subscription)
+    {
+        await subscription.RunAsync(CheckRequestId).ConfigureAwait(false);
+        lock (_askedPrefixes)
+        {
+            _askedPrefixes.Remove(subscription.Prefix);
         }
     }
 
