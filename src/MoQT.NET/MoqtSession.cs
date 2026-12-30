@@ -344,7 +344,7 @@ public sealed class MoqtSession : IAsyncDisposable
             {
                 RequestErrorMessage error = type is null
                     ? new(RequestError.InternalError, "There was no answer.")
-                    : RequestErrorMessage.Read(body.Span, _isServer);
+                    : RequestErrorMessage.Read(body.Span, _isServer, _connection.Draft);
                 await request.SendAsync(endStream: true).ConfigureAwait(false);
                 throw new RequestException(error);
             }

@@ -16,6 +16,8 @@ internal sealed class MoqtDraft23 : MoqtDraft22
     // Section "GOAWAY": "Only the receiver of a request can send GOAWAY on its request stream."
     internal override bool ForbidsGoawayToRequestReceiver => true;
 
+    internal override bool HasErrorDetails => true;
+
     // Section "PAUSED Parameter": FORWARD becomes PAUSED, with a new key and the opposite meaning.
     internal override ParameterType PauseParameter => ParameterType.Paused;
 

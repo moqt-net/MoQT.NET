@@ -21,6 +21,9 @@ public enum RequestError : ulong
     /// <summary>The other side has too much to do.</summary>
     ExcessiveLoad = 0x9,
 
+    /// <summary>The other side can't do this now, but might soon. Only draft 23 has this code.</summary>
+    Unavailable = 0xA,
+
     /// <summary>There is no such track.</summary>
     DoesNotExist = 0x10,
 
