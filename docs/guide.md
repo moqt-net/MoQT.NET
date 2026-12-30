@@ -11,7 +11,7 @@ Such a stream is a **track**. It consists of **objects**, for example one for ea
 ## Install
 
 ```sh
-dotnet add package MoQT.NET --prerelease
+dotnet add package MoQT.NET
 ```
 
 For a server in an ASP.NET Core application, add `MoQT.NET.AspNetCore` in the same way.
