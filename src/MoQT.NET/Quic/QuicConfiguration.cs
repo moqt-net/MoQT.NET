@@ -21,7 +21,7 @@ internal sealed unsafe class QuicConfiguration : IDisposable
         MsQuic.Settings settings = new()
         {
             IsSet = MsQuic.Settings.TimeoutsSet | MsQuic.Settings.ConnectionWindowSet | MsQuic.Settings.KeepAliveIntervalSet | MsQuic.Settings.PeerStreamCountsSet
-                | MsQuic.Settings.DatagramReceiveSet | MsQuic.Settings.StreamMultiReceiveSet,
+                | MsQuic.Settings.DatagramReceiveSet | MsQuic.Settings.UnidirectionalStreamWindowSet | MsQuic.Settings.StreamMultiReceiveSet,
             HandshakeIdleTimeout = ToMilliseconds(options.HandshakeTimeout),
             IdleTimeout = ToMilliseconds(options.IdleTimeout),
             ConnectionWindow = (uint)options.MaxUnreadBytes,
@@ -30,6 +30,7 @@ internal sealed unsafe class QuicConfiguration : IDisposable
             PeerUnidirectionalStreams = (ushort)options.MaxInboundUnidirectionalStreams,
             Flags = MsQuic.Settings.DatagramReceiveFlag,
             MoreFlags = MsQuic.Settings.StreamMultiReceiveFlag, // Hands over bytes while others count as untaken. MsQuic can only do it since version 2.4.
+            UnidirectionalStreamWindow = (uint)options.StreamWindow,
         };
         MsQuic.Buffer[] names = ToAlpns(options.Drafts, isServer: (credential.Flags & ClientFlag) == 0);
         fixed (MsQuic.Buffer* alpns = names)

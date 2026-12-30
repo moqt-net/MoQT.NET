@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text;
 
 namespace MoQT.NET;
@@ -157,6 +158,29 @@ public sealed class MoqtOptions
     } = 16 << 20;
 
     /// <summary>
+    /// How much the other side can send on a new stream before it hears from this one. Each group is a stream of its own.
+    /// The default is 256 KiB, and it has to be a power of two from 4 KiB. It can't be larger than <see cref="MaxUnreadBytes"/>.
+    /// </summary>
+    /// <remarks>
+    /// An object that fits arrives at once, and a larger one takes a round trip more, or several. The window then grows by itself.
+    /// With large windows, fewer groups can wait at the same time. If those that wait to be read take up all of <see cref="MaxUnreadBytes"/>, nothing
+    /// else arrives in the session, not even the rest of the group that is being read. With the defaults, 64 large groups can do that.
+    /// </remarks>
+    public int StreamWindow
+    {
+        get;
+        init
+        {
+            if (value < 4 << 10 || !BitOperations.IsPow2(value))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), value, $"{nameof(StreamWindow)} has to be a power of two, from 4096.");
+            }
+
+            field = value;
+        }
+    } = 256 << 10;
+
+    /// <summary>
     /// How long streams and datagrams wait for a message that they have overtaken, or for streams that were opened before them. The default is 5 seconds.
     /// After that, objects are dropped if nothing says which track they belong to. It can be 0 to about 24 days.
     /// </summary>
@@ -305,6 +329,11 @@ public sealed class MoqtOptions
         if (IdleTimeout != Timeout.InfiniteTimeSpan && KeepAliveInterval >= IdleTimeout)
         {
             throw new ArgumentException($"{nameof(KeepAliveInterval)} is {KeepAliveInterval}, but it has to be shorter than {nameof(IdleTimeout)}, which is {IdleTimeout}.");
+        }
+
+        if (StreamWindow > MaxUnreadBytes)
+        {
+            throw new ArgumentException($"{nameof(StreamWindow)} is {StreamWindow}, but it can't be larger than {nameof(MaxUnreadBytes)}, which is {MaxUnreadBytes}.");
         }
     }
 }

@@ -322,6 +322,7 @@ internal static unsafe class MsQuic
         public const ulong KeepAliveIntervalSet = 0x10000;
         public const ulong PeerStreamCountsSet = 0xC0000;
         public const ulong DatagramReceiveSet = 0x8000000;
+        public const ulong UnidirectionalStreamWindowSet = 0x2000000000;
         public const ulong StreamMultiReceiveSet = 0x40000000000;
         public const byte DatagramReceiveFlag = 0x8;
         public const ulong StreamMultiReceiveFlag = 0x20;
@@ -352,5 +353,8 @@ internal static unsafe class MsQuic
 
         [FieldOffset(120)]
         public ulong MoreFlags;
+
+        [FieldOffset(136)]
+        public uint UnidirectionalStreamWindow; // A power of two.
     }
 }
