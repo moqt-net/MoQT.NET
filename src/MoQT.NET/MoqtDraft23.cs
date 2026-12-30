@@ -18,6 +18,9 @@ internal sealed class MoqtDraft23 : MoqtDraft22
 
     internal override bool HasErrorDetails => true;
 
+    // Section "Session Termination Codes": draft 23 has an exact code for each of these, in place of PROTOCOL_VIOLATION.
+    internal override SessionError ToKnown(SessionError error) => error;
+
     // Section "PAUSED Parameter": FORWARD becomes PAUSED, with a new key and the opposite meaning.
     internal override ParameterType PauseParameter => ParameterType.Paused;
 

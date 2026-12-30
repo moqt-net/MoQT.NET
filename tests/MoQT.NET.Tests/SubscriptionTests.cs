@@ -1053,6 +1053,53 @@ public class SubscriptionTests
         }
     }
 
+    // Section "Session Termination Codes": draft 23 closes with the exact code, where 18 and 22 only have PROTOCOL_VIOLATION (0x3) for it.
+    // The cases are from the interop run: a REQUEST_UPDATE with PAUSED = 2, and one with a GROUP_ORDER that isn't allowed, both INVALID_PARAMETER (0x305).
+    [Theory]
+    [InlineData(22, true, 0x3)]
+    [InlineData(23, true, 0x305)]
+    [InlineData(22, false, 0x3)]
+    [InlineData(23, false, 0x305)]
+    public async Task A_bad_request_update_closes_with_the_drafts_code(int number, bool isPause, ulong wire)
+    {
+        MoqtDraft draft = Drafts.Get(number);
+        (_client, _server) = InMemoryConnection.CreatePair(number);
+        MoqtSession session = await StartPublisherAsync(draft);
+        ITransportStream request = await _server.OpenStreamAsync(bidirectional: true, priority: 0, Cancel);
+        await request.WriteAsync(Build(draft, writer => new SubscribeMessage(0, s_track, new()).Write(writer, draft)), endStream: false);
+        await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new PublishedTrack(s_track));
+
+        await request.WriteAsync(
+            Build(draft, writer =>
+            {
+                writer.Begin(RequestUpdateMessage.Type);
+                writer.WriteNumber(0); // The request's id.
+                writer.WriteNumber(1); // One parameter.
+                writer.WriteKey(isPause ? (ulong)draft.PauseParameter : (ulong)ParameterType.GroupOrder);
+                writer.WriteNumber(isPause ? 2u : 1u); // PAUSED must be 0 or 1; GROUP_ORDER can't be in a subscription update at all.
+                writer.End();
+            }),
+            endStream: false);
+
+        Assert.Equal(wire, (await _server.Closed.WaitAsync(TimeSpan.FromSeconds(4), Cancel)).ErrorCode);
+    }
+
+    private async Task<MoqtSession> StartPublisherAsync(MoqtDraft draft)
+    {
+        ITransportStream control = await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
+        await control.WriteAsync(Build(draft, writer => { writer.Begin(SetupMessage.Type); writer.End(); }), endStream: false);
+        Task<MoqtSession> starting = MoqtSession.StartAsync(_client, isServer: true, new(), Cancel, new() { AcceptsOffers = true, DrainTimeout = s_drainTimeout, Time = _time });
+        await _server.AcceptStreamAsync(Cancel);
+        return await starting;
+    }
+
+    private static byte[] Build(MoqtDraft draft, Action<MessageWriter> write)
+    {
+        var writer = new MessageWriter(draft);
+        write(writer);
+        return writer.Written.ToArray();
+    }
+
     private static async Task SendAsync(ITransportStream stream, string bytes, bool endStream = false) =>
         await stream.WriteAsync(Convert.FromHexString(bytes), endStream);
 
