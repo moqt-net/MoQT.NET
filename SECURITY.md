@@ -8,4 +8,4 @@ Say what an attacker could do, and include the steps or input that show it.
 
 ## Supported versions
 
-Nothing has been released yet. Fixes go into the `main` branch.
+Fixes go into the next version. Until 1.0, older versions don't get any, so please keep up with the newest one on NuGet.
