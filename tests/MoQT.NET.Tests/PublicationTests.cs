@@ -595,6 +595,33 @@ public class PublicationTests
         Allocations.AssertNoneSince(before);
     }
 
+#if DEBUG
+    [Fact(Skip = "The compiler makes async methods allocate in debug builds.")]
+#else
+    [Fact]
+#endif
+    public async Task Sending_objects_allocates_nothing_while_the_network_is_busy()
+    {
+        var stream = new WaitingStream();
+        var publication = new Publication(
+            new FakeConnection(_ => Task.FromResult<ITransportStream>(stream)), new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: []);
+        SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
+        byte[] payload = new byte[20_000]; // Long enough for two writes.
+        long before = 0;
+
+        for (ulong id = 0; id < 2000; id++)
+        {
+            before = id == 1000 ? GC.GetAllocatedBytesForCurrentThread() : before;
+            ValueTask writing = sender.WriteAsync(id, payload);
+            stream.FinishWrite();
+            stream.FinishWrite();
+            Assert.True(writing.IsCompleted);
+            await writing;
+        }
+
+        Allocations.AssertNoneSince(before);
+    }
+
     [Fact]
     public void Sending_objects_in_datagrams_allocates_nothing()
     {
@@ -1107,7 +1134,7 @@ public class PublicationTests
 
             async ValueTask WriteAsync(int count)
             {
-                Volatile.Write(ref left, count * 3 * 2); // To each subscriber, its fields and then its payload.
+                Volatile.Write(ref left, count * 3); // One write to each subscriber.
                 for (int i = 0; i < count; i++)
                 {
                     await group.WriteAsync(payload, Cancel);
