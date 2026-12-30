@@ -241,6 +241,34 @@ public class PublicationTests
         Assert.False(session.Closed.IsCompleted);
     }
 
+    // Draft 23, section "GOAWAY" (change #1966): only the receiver of a request may send a GOAWAY on its request stream,
+    // so the receiver getting one closes the session with PROTOCOL_VIOLATION (0x3). Drafts 18 and 22 don't restrict the direction.
+    [Theory]
+    [InlineData(18, "af000000", "030007", "1000020000", false)]
+    [InlineData(22, "af000000", "030007", "1000020000", false)]
+    [InlineData(23, "af0000", "0307", "10020000", true)] // Draft 23 frames a control or request message's length as a variable-length integer.
+    public async Task Draft_23_refuses_a_goaway_to_the_receiver_of_a_request(int draft, string setup, string subscribeHeader, string goaway, bool closes)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
+        await OpenAsync(setup, bidirectional: false);
+        MoqtSession session = await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel, new() { Time = _time });
+        ITransportStream stream = await OpenAsync(subscribeHeader + "00" + Track + "00");
+        await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
+
+        await SendAsync(stream, goaway);
+
+        if (closes)
+        {
+            Assert.Equal(0x3ul, (ulong)Assert.IsType<SessionException>(await session.Closed).Error);
+        }
+        else
+        {
+            await OpenAsync("030007" + "02" + "0101610163" + "00"); // A second subscribe, to a different track (a--c).
+            _ = await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel); // Still reading requests, so the GOAWAY didn't close it.
+            Assert.False(session.Closed.IsCompleted);
+        }
+    }
+
     // Section "Session initialization": "Bidirectional streams MUST NOT begin with any other message type".
     [Theory]
     [InlineData("040002" + "0700", true, 0x303)]

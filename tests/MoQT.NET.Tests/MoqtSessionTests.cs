@@ -16,6 +16,19 @@ public class MoqtSessionTests
 
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
+    // Draft 23, section "Track Naming": offering or subscribing to an empty name fails before anything is sent, so the session goes on.
+    [Fact]
+    public async Task Draft_23_refuses_an_empty_track_name_before_sending()
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(23);
+        _ = MoqtSession.StartAsync(_server, isServer: true, new(), Cancel);
+        MoqtSession client = await MoqtSession.StartAsync(_client, isServer: false, new(), Cancel);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.SubscribeAsync(new TrackName(["ns"], ""), cancellationToken: Cancel));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => client.PublishAsync(new PublishedTrack(new TrackName(["ns"], "")), Cancel));
+        Assert.False(client.Closed.IsCompleted); // The session is still open.
+    }
+
     [Fact]
     public async Task A_control_stream_is_one_way_and_starts_with_the_setup_message()
     {
