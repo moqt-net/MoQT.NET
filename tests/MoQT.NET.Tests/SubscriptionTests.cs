@@ -281,6 +281,7 @@ public class SubscriptionTests
     [InlineData("040006" + "0700" + "c04000" + "00", true)]
     [InlineData("040007" + "0700" + "c07fff" + "01aa", true)]
     [InlineData("040006" + "0700" + "c08000" + "00", false)]
+    [InlineData("040007" + "0700" + "c0401d" + "01aa", false)] // A grease value in the mandatory range isn't mandatory.
     public async Task A_track_with_a_mandatory_property_is_cancelled(string answer, bool isMandatory)
     {
         MoqtSession session = await StartAsync();
