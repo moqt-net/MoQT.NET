@@ -1,3 +1,5 @@
+using System.Reflection;
+
 namespace MoQT.NET.Tests;
 
 public class GuideTests
@@ -9,12 +11,20 @@ public class GuideTests
 
         Assert.All(new object[] { new MoqtOptions(), new PublishedTrack(new(["a"], "b")) }, settings => Assert.All(
             settings.GetType().GetProperties().Where(property => property.CanWrite),
-            property => Assert.EndsWith($" | {Describe(property.GetValue(settings))} |", Assert.Single(guide, line => line.StartsWith($"| `{property.Name}` | ", StringComparison.Ordinal)))));
+            property => AssertListed(guide, property.Name, property.GetValue(settings))));
+
+        Assert.All(
+            typeof(MoqtMemory).GetProperties(BindingFlags.Public | BindingFlags.Static).Where(property => property.CanWrite),
+            property => AssertListed(guide, property.Name, property.GetValue(null)));
     }
+
+    private static void AssertListed(string[] guide, string name, object? value) => Assert.EndsWith(
+        $" | {Describe(value)} |", Assert.Single(guide, line => line.StartsWith($"| `{name}` | ", StringComparison.Ordinal)));
 
     private static string Describe(object? value) => value switch
     {
         null => "not set",
+        true => "yes",
         false => "no",
         TimeSpan { TotalMinutes: 1 } => "1 minute",
         TimeSpan { TotalSeconds: 1 } => "1 second",

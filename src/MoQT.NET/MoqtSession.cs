@@ -48,6 +48,7 @@ public sealed class MoqtSession : IAsyncDisposable
         _afterPeerRequests = _nextPeerRequestId;
         GoingAway = WaitForGoawayAsync();
         RequestedAddress = connection.RequestedAddress;
+        MoqtMemory.SessionStarted();
     }
 
     /// <summary>The draft that both sides use.</summary>
@@ -397,7 +398,11 @@ public sealed class MoqtSession : IAsyncDisposable
         Interlocked.CompareExchange(ref _error, cause, null); // The first error is the cause of any others.
         SessionError code = (cause as SessionException)?.Error ?? SessionError.NoError;
         QuicException reason = await _connection.CloseAsync((ulong)_connection.Draft.ToKnown(code)).ConfigureAwait(false);
-        _closed.TrySetResult(reason.IsLocal ? _error : reason);
+        if (_closed.TrySetResult(reason.IsLocal ? _error : reason))
+        {
+            MoqtMemory.SessionEnded();
+        }
+
         _requests.Writer.TryComplete();
         _offers.Writer.TryComplete();
     }

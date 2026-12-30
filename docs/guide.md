@@ -181,6 +181,16 @@ These are in `PublishedTrack`. Whether it's live or complete is in its construct
 | `MaxRetainedBuffers` | For how many objects the track keeps the memory, to use it again. | 16 |
 | `MaxRetainedBufferSize` | The largest object whose memory is kept. | 1 MiB |
 
+### For the whole process
+
+These are in the static `MoqtMemory`, and work only on Linux with the GNU C library.
+
+| Setting | What it means | Default |
+|---|---|---|
+| `ReturnsToSystem` | Whether unused memory is given back to the operating system. | yes |
+| `CooldownAfterSessionEnds` | The shortest time between givebacks after a session ends. | 5 seconds |
+| `IntervalWhileSessionsOpen` | How often memory is given back while any session is open. | 30 seconds |
+
 ### Elsewhere
 
 | Setting | What it means | Default |
