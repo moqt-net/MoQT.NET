@@ -337,7 +337,7 @@ public sealed class MoqtSession : IAsyncDisposable
                 throw new RequestException(error);
             }
 
-            return start(request, type == answerType ? body : throw RequestStream.Unexpected(type));
+            return start(request, type == answerType ? body : throw RequestStream.Unexpected(type, isPublisher: answerType == RequestOkMessage.Type));
         }
         catch (Exception e) when (e is not RequestException)
         {
@@ -382,7 +382,7 @@ public sealed class MoqtSession : IAsyncDisposable
             : new SessionException(SessionError.InternalError, $"A fault of this library: {error.Message}", error);
         Interlocked.CompareExchange(ref _error, cause, null); // The first error is the cause of any others.
         SessionError code = (cause as SessionException)?.Error ?? SessionError.NoError;
-        QuicException reason = await _connection.CloseAsync((ulong)code).ConfigureAwait(false);
+        QuicException reason = await _connection.CloseAsync((ulong)_connection.Draft.ToKnown(code)).ConfigureAwait(false);
         _closed.TrySetResult(reason.IsLocal ? _error : reason);
         _requests.Writer.TryComplete();
         _offers.Writer.TryComplete();
@@ -400,7 +400,7 @@ public sealed class MoqtSession : IAsyncDisposable
         }
 
         await stream.WritingEnded.ConfigureAwait(false);
-        throw new SessionException(SessionError.ProtocolViolation, "The other side stopped reading the control stream.");
+        throw new SessionException(SessionError.ClosedControlStream, "The other side stopped reading the control stream.");
     }
 
     private void WriteGoaway(MessageWriter writer)
@@ -506,7 +506,7 @@ public sealed class MoqtSession : IAsyncDisposable
         }
         else
         {
-            throw new SessionException(SessionError.ProtocolViolation, $"A stream starts with the unknown type 0x{type:x}.");
+            throw new SessionException(stream.IsBidirectional ? SessionError.UnexpectedMessage : SessionError.InvalidStreamHeader, $"A stream starts with the unknown type 0x{type:x}.");
         }
     }
 
@@ -739,7 +739,7 @@ public sealed class MoqtSession : IAsyncDisposable
                 if (type != GoawayMessage.Type || !_goaway.TrySetResult(GoawayMessage.Read(
                     (await reader.ReadBodyAsync().ConfigureAwait(false)).Span, _isServer, _connection.Draft.HasRequestIdInGoaway)))
                 {
-                    throw new SessionException(SessionError.ProtocolViolation, $"The control stream has a message of the type 0x{type:x}, which can't be there.");
+                    throw new SessionException(SessionError.UnexpectedMessage, $"The control stream has a message of the type 0x{type:x}, which can't be there.");
                 }
             }
         }
@@ -748,7 +748,7 @@ public sealed class MoqtSession : IAsyncDisposable
             // Reset, which is as bad as ending it.
         }
 
-        throw new SessionException(SessionError.ProtocolViolation, "The other side closed its control stream.");
+        throw new SessionException(SessionError.ClosedControlStream, "The other side closed its control stream.");
     }
 
     private void OnSetup(SetupMessage setup)
@@ -771,7 +771,7 @@ public sealed class MoqtSession : IAsyncDisposable
 
         if (!_peerSetup.TrySetResult(setup))
         {
-            throw new SessionException(SessionError.ProtocolViolation, "The other side opened a second control stream.");
+            throw new SessionException(SessionError.UnexpectedMessage, "The other side opened a second control stream.");
         }
     }
 }

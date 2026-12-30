@@ -26,6 +26,7 @@ internal readonly record struct SubgroupHeader(
     /// <summary>Reads the rest of the header, after its type.</summary>
     public static async ValueTask<SubgroupHeader> ReadAsync(TransportReader reader, ulong type)
     {
+        reader.HasObjects = true;
         ulong alias = await reader.ReadFieldAsync().ConfigureAwait(false);
         ulong group = await reader.ReadFieldAsync().ConfigureAwait(false);
         ulong? subgroup = (type & SubgroupMode) switch

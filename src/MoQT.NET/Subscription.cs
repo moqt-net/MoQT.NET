@@ -10,7 +10,6 @@ namespace MoQT.NET;
 internal sealed class Subscription(
     RequestStream request, TrackName track, SubscribeOkMessage answer, MoqtDraft draft, Func<ulong> nextRequestId, MessageParameters wishes, DatagramPool pool, MoqtOptions options)
 {
-    private const ulong StateNotify = 0x22;
     private const int MaxUnreadDatagrams = 16; // Until the application starts to read them, which it may never do.
 
     private readonly Channel<SubgroupReader> _subgroups = Channel.CreateBounded<SubgroupReader>(options.MaxWaitingStreams);
@@ -107,7 +106,7 @@ internal sealed class Subscription(
     /// <summary>Takes an object that came in a datagram. Returns false if it isn't wanted any more, or if it shows that the track is malformed.</summary>
     public bool TryAdd(ObjectDatagram datagram)
     {
-        if (new MessageReader(datagram.Properties.Span).SkipProperties())
+        if (new MessageReader(datagram.Properties.Span, SessionError.MalformedObject).SkipProperties())
         {
             Cancel(); // Section "Mandatory Track Properties": an object can't have one.
             return false;
@@ -200,7 +199,7 @@ internal sealed class Subscription(
                         checkRequestId(change.RequestId);
                         await AnswerAsync(change).ConfigureAwait(false);
                         break;
-                    case StateNotify when draft != MoqtDraft.Draft18:
+                    case RequestStream.PublishStateNotify when draft != MoqtDraft.Draft18:
                         break; // Section "PUBLISH_STATE_NOTIFY": "no action is required by the recipient".
                     default:
                         throw RequestStream.Unexpected(type);

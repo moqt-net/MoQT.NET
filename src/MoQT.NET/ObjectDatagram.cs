@@ -30,7 +30,7 @@ internal readonly record struct ObjectDatagram(
     /// <summary>Reads a datagram without copying its payload and properties. Returns null if it's only padding.</summary>
     public static ObjectDatagram? Read(ReadOnlyMemory<byte> datagram)
     {
-        var reader = new MessageReader(datagram.Span);
+        var reader = new MessageReader(datagram.Span, SessionError.MalformedObject);
         ulong type = reader.ReadNumber();
         if (type == PaddingType)
         {
@@ -39,7 +39,7 @@ internal readonly record struct ObjectDatagram(
 
         if ((type & ~KnownBits) != 0 || (type & (StatusBit | EndOfGroupBit)) == (StatusBit | EndOfGroupBit))
         {
-            throw new SessionException(SessionError.ProtocolViolation, $"A datagram has the unknown type 0x{type:x}.");
+            throw new SessionException(SessionError.InvalidStreamHeader, $"A datagram has the unknown type 0x{type:x}.");
         }
 
         ulong alias = reader.ReadNumber();
@@ -50,15 +50,18 @@ internal readonly record struct ObjectDatagram(
         ReadOnlyMemory<byte> properties = datagram[..^reader.Length][^propertiesLength..];
         ObjectStatus status = (type & StatusBit) != 0 ? (ObjectStatus)reader.ReadNumber() : ObjectStatus.Normal;
         ReadOnlyMemory<byte> payload = datagram[^reader.Length..];
-        bool isValid = status switch
+        bool isEnd = status is ObjectStatus.EndOfGroup or ObjectStatus.EndOfTrack;
+        if (isEnd ? (type & PropertiesBit) != 0 : status != ObjectStatus.Normal)
         {
-            ObjectStatus.Normal => (type & PropertiesBit) == 0 || !properties.IsEmpty,
-            ObjectStatus.EndOfGroup or ObjectStatus.EndOfTrack => (type & PropertiesBit) == 0,
-            _ => false,
-        };
-        return isValid && ((type & StatusBit) == 0 || payload.IsEmpty)
-            ? new(alias, group, id, priority, payload, status, properties, (type & EndOfGroupBit) != 0)
-            : throw new SessionException(SessionError.ProtocolViolation, "A datagram has a status, properties or a payload that it can't have.");
+            throw new SessionException(SessionError.InvalidObjectStatus, $"A datagram has the status 0x{status:x}, which it can't have.");
+        }
+
+        if (((type & PropertiesBit) != 0 && properties.IsEmpty) || ((type & StatusBit) != 0 && !payload.IsEmpty))
+        {
+            throw new SessionException(SessionError.MalformedObject, "A datagram has no properties, though it says so, or a payload after its status.");
+        }
+
+        return new(alias, group, id, priority, payload, status, properties, (type & EndOfGroupBit) != 0);
     }
 
     public void Write(MessageWriter writer)

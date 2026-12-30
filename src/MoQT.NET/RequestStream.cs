@@ -12,6 +12,9 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
 {
     public const ushort Priority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
 
+    /// <summary>Section "PUBLISH_STATE_NOTIFY": only a publisher can send it.</summary>
+    public const ulong PublishStateNotify = 0x22;
+
     private readonly MessageWriter _writer = new();
     private readonly SemaphoreSlim _sending = new(1);
     private readonly TransportReader _reader = reader ?? new(stream);
@@ -26,8 +29,10 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
     /// <summary>Completes if the other side asks for this request to be moved. Until then, it goes on as before.</summary>
     public Task<GoawayMessage> Goaway => _goaway.Task;
 
-    public static SessionException Unexpected(ulong? type) =>
-        new(SessionError.ProtocolViolation, $"A request has a message of the type 0x{type:x}, which can't be there.");
+    /// <param name="type">The type of the message.</param>
+    /// <param name="isPublisher">Whether this side sends the track that the request is about.</param>
+    public static SessionException Unexpected(ulong? type, bool isPublisher = false) =>
+        new(isPublisher && type == PublishStateNotify ? SessionError.RoleViolation : SessionError.UnexpectedMessage, $"A request has a message of the type 0x{type:x}, which can't be there.");
 
     public static bool IsType(ulong type) => Enum.IsDefined((RequestType)type);
 

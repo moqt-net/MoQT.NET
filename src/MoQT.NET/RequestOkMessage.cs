@@ -9,7 +9,7 @@ internal sealed record RequestOkMessage(MessageParameters Parameters)
     {
         var reader = new MessageReader(body);
         var message = new RequestOkMessage(MessageParameters.Read(ref reader, draft, scope));
-        reader.End();
+        reader.End(SessionError.InvalidField);
         return message;
     }
 

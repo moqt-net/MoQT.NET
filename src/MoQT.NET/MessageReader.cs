@@ -2,8 +2,10 @@ using System.Text;
 
 namespace MoQT.NET;
 
-/// <summary>Reads the body of a message. Anything that doesn't fit in it is a protocol violation.</summary>
-internal ref struct MessageReader(ReadOnlySpan<byte> body)
+/// <summary>Reads the body of a message, or another part that ends where its bytes do.</summary>
+/// <param name="body">The bytes.</param>
+/// <param name="malformed">Why the session closes if they end too early or too late.</param>
+internal ref struct MessageReader(ReadOnlySpan<byte> body, SessionError malformed = SessionError.MalformedMessage)
 {
     // Section "Mandatory Track Properties"
     private const ulong FirstMandatoryProperty = 0x4000;
@@ -21,7 +23,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
     {
         if (!VariableInteger.TryRead(_rest, out ulong value, out int length))
         {
-            throw new SessionException(SessionError.ProtocolViolation, "A message ends in the middle of a number.");
+            throw new SessionException(malformed, "A message ends in the middle of a number.");
         }
 
         _rest = _rest[length..];
@@ -33,7 +35,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
     {
         if (_rest.IsEmpty || _rest[0] < min || _rest[0] > max)
         {
-            throw new SessionException(SessionError.ProtocolViolation, $"A field isn't from {min} to {max}.");
+            throw new SessionException(_rest.IsEmpty ? malformed : SessionError.InvalidParameter, $"A field isn't from {min} to {max}.");
         }
 
         byte value = _rest[0];
@@ -47,7 +49,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         ulong length = ReadNumber();
         if (length > (ulong)_rest.Length)
         {
-            throw new SessionException(SessionError.ProtocolViolation, "A field is longer than its message.");
+            throw new SessionException(malformed, "A field is longer than its message.");
         }
 
         ReadOnlySpan<byte> bytes = _rest[..(int)length];
@@ -61,7 +63,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         ReadOnlySpan<byte> reason = ReadBytes();
         return reason.Length <= MessageWriter.MaxReasonLength
             ? Encoding.UTF8.GetString(reason)
-            : throw new SessionException(SessionError.ProtocolViolation, "A reason is too long.");
+            : throw new SessionException(SessionError.FieldLengthExceeded, "A reason is too long.");
     }
 
     /// <summary>A track's own properties take up the rest of the message.</summary>
@@ -72,11 +74,12 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         return properties;
     }
 
-    public readonly void End()
+    /// <param name="error">Why the session closes if there is more, unless it's the usual reason.</param>
+    public readonly void End(SessionError? error = null)
     {
         if (!IsAtEnd)
         {
-            throw new SessionException(SessionError.ProtocolViolation, "A message is longer than its fields.");
+            throw new SessionException(error ?? malformed, "A message is longer than its fields.");
         }
     }
 
@@ -86,7 +89,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         ulong difference = ReadNumber();
         if (difference > ulong.MaxValue - _lastKey)
         {
-            throw new SessionException(SessionError.ProtocolViolation, "A key is larger than 2^64 - 1.");
+            throw new SessionException(SessionError.DeltaEncodingOverflow, "A key is larger than 2^64 - 1.");
         }
 
         return _lastKey += difference;
@@ -99,7 +102,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body)
         {
             if (ReadBytes().Length > ushort.MaxValue)
             {
-                throw new SessionException(SessionError.ProtocolViolation, "A value is longer than 2^16 - 1 bytes.");
+                throw new SessionException(SessionError.FieldLengthExceeded, "A value is longer than 2^16 - 1 bytes.");
             }
         }
         else

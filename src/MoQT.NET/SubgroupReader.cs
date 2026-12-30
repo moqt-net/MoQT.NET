@@ -123,7 +123,7 @@ public sealed class SubgroupReader
 
         if (!_isFirst && (ObjectId == ulong.MaxValue || delta > ulong.MaxValue - ObjectId - 1))
         {
-            throw new SessionException(SessionError.ProtocolViolation, "An object ID is over 2^64 - 1.");
+            throw new SessionException(SessionError.DeltaEncodingOverflow, "An object ID is over 2^64 - 1.");
         }
 
         ObjectId = _isFirst ? delta : ObjectId + 1 + delta;
@@ -138,7 +138,7 @@ public sealed class SubgroupReader
         if (Status is not (ObjectStatus.Normal or ObjectStatus.EndOfGroup or ObjectStatus.EndOfTrack)
             || (Status != ObjectStatus.Normal && _propertiesLength > 0))
         {
-            throw new SessionException(SessionError.ProtocolViolation, $"An object has the status 0x{Status:x}, which it can't have.");
+            throw new SessionException(SessionError.InvalidObjectStatus, $"An object has the status 0x{Status:x}, which it can't have.");
         }
 
         return true;
@@ -169,7 +169,7 @@ public sealed class SubgroupReader
 
         _propertiesLength = (int)length;
         ReadOnlyMemory<byte> properties = await _reader.ReadBytesAsync(_propertiesLength).ConfigureAwait(false);
-        if (new MessageReader(properties.Span).SkipProperties())
+        if (new MessageReader(properties.Span, SessionError.MalformedObject).SkipProperties())
         {
             throw new MalformedTrackException("An object has a property that only a track can have."); // Section "Mandatory Track Properties"
         }

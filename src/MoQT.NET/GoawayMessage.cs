@@ -18,9 +18,14 @@ internal sealed record GoawayMessage(string Uri, ulong Timeout)
     {
         var reader = new MessageReader(body);
         ReadOnlySpan<byte> uri = reader.ReadBytes();
-        if (uri.Length > (isServer ? 0 : MaxUriLength))
+        if (isServer && !uri.IsEmpty)
         {
-            throw new SessionException(SessionError.ProtocolViolation, "A GOAWAY has a URI that is too long, or that only a client can get.");
+            throw new SessionException(SessionError.RoleViolation, "A client can't send a server to another URI.");
+        }
+
+        if (uri.Length > MaxUriLength)
+        {
+            throw new SessionException(SessionError.FieldLengthExceeded, "A GOAWAY has a URI that is too long.");
         }
 
         var message = new GoawayMessage(Encoding.UTF8.GetString(uri), reader.ReadNumber());

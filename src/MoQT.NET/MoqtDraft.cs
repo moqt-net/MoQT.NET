@@ -45,6 +45,9 @@ public abstract class MoqtDraft
     /// <summary>Whether a subscriber can say how it wants an offered track when it accepts that. Otherwise, it changes the subscription afterwards.</summary>
     internal virtual bool HasWishesInPublishOk => false;
 
+    /// <summary>Turns the exact reason for closing a session into the one that the draft has.</summary>
+    internal virtual SessionError ToKnown(SessionError error) => error >= SessionError.InvalidStreamHeader ? SessionError.ProtocolViolation : error;
+
     /// <summary>Goes on from a request's ID to the track or namespace that it names. Returns false if it names none.</summary>
     internal virtual bool SkipToName(ulong requestType, ref MessageReader reader) => true;
 
@@ -62,5 +65,5 @@ public abstract class MoqtDraft
     /// <summary>The draft's name, like Draft22.</summary>
     public override string ToString() => $"Draft{Number}";
 
-    private protected static SessionException UnknownFilter(ulong type) => new(SessionError.ProtocolViolation, $"A filter has the unknown type {type}.");
+    private protected static SessionException UnknownFilter(ulong type) => new(SessionError.InvalidParameter, $"A filter has the unknown type {type}.");
 }
