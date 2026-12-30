@@ -17,6 +17,8 @@ namespace MoQT.NET;
 /// <para>
 /// Read all the time, because what isn't read holds the publisher back.
 /// With about 250 unread groups, or what <see cref="MoqtOptions.MaxInboundUnidirectionalStreams"/> allows, it can't send anything new in the whole session, also for other tracks.
+/// The same happens if unread groups take up all of <see cref="MoqtOptions.MaxUnreadBytes"/>, which can be 64 large ones. If they all arrive at once,
+/// the loop can be stuck in one group while the others take up its room. Then allow more there, or a smaller <see cref="MoqtOptions.StreamWindow"/>.
 /// On a live track, old groups make room for new ones, so this only happens if there are that many within the maximum age.
 /// </para>
 /// </remarks>
