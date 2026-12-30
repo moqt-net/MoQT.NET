@@ -269,6 +269,23 @@ public sealed class MoqtOptions
     } = TimeSpan.FromMinutes(1);
 
     /// <summary>
+    /// How long a live track's streams keep arriving after the application has stopped reading it, before this side refuses them so they can't
+    /// hold up the session's other tracks. The default is 2 seconds, and it can be 0 to about 24 days. It never acts sooner than the track's own
+    /// delivery timeout, because until then the data isn't stale, and it never acts while a read is waiting for the next group. A reader that
+    /// pauses or starts late and comes back within the timeout misses nothing; one that comes back later has missed the groups that were refused
+    /// and takes the track up again from the next group that starts. It's only for live tracks; a complete track's streams wait for their reader.
+    /// </summary>
+    public TimeSpan UnreadTrackTimeout
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value, canBeZero: true);
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
     /// How long disposing of a session waits at most for subscribers that don't say whether they have the end of a track.
     /// After that, a browser has as long again to take the reason why the session ends.
     /// The default is 5 seconds. It can be 0 to about 24 days, and with 0 they can lose the end.
