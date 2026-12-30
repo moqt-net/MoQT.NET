@@ -52,11 +52,11 @@ public class MessageParametersTests
     [InlineData("01" + "2200")] // GROUP_ORDER is 1 or 2.
     [InlineData("01" + "2203")]
     [InlineData("01" + "3502")] // INCLUDE_PROPERTIES is 0 or 1.
-    [InlineData("02" + "0201")] // One less than it says.
-    [InlineData("01" + "20")] // No value.
-    [InlineData("02" + "0201" + "ffffffffffffffffff" + "00")] // A type over 2^64 - 1.
-    public void Breaking_a_rule_is_a_protocol_violation(string bytes) =>
-        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<SessionException>(() => Read(bytes)).Error);
+    [InlineData("02" + "0201", 0x300)] // One less than it says.
+    [InlineData("01" + "20", 0x300)] // No value.
+    [InlineData("02" + "0201" + "ffffffffffffffffff" + "00", 0x400)] // A type over 2^64 - 1.
+    public void Breaking_a_rule_closes_the_session(string bytes, ulong code = 0x305) =>
+        Assert.Equal(code, Assert.Throws<SessionException>(() => Read(bytes)).ErrorCode);
 
     // Draft 18 has fewer parameters, and puts others in the answer to a PUBLISH.
     [Theory]

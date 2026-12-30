@@ -89,17 +89,18 @@ public class RequestMessageTests
 
     // Section "GOAWAY": "The maximum length of the New Session URI is 8,192 bytes."
     [Theory]
-    [InlineData(8192, true)]
-    [InlineData(8193, false)]
-    public void Goaway_has_a_uri_of_limited_length(int length, bool isValid)
+    [InlineData(8192, false, null)]
+    [InlineData(8193, false, 0x401ul)]
+    [InlineData(1, true, 0x304ul)] // Only a client can be sent to another URI.
+    public void Goaway_has_a_uri_of_limited_length(int length, bool isServer, ulong? code)
     {
         var body = new MessageWriter();
         body.WriteString(new string('a', length));
         body.WriteNumber(0);
 
-        Exception? error = Record.Exception(() => GoawayMessage.Read(body.Written, isServer: false));
+        Exception? error = Record.Exception(() => GoawayMessage.Read(body.Written, isServer));
 
-        Assert.Equal(isValid ? null : SessionError.ProtocolViolation, (error as SessionException)?.Error);
+        Assert.Equal(code, (error as SessionException)?.ErrorCode);
     }
 
     // Section "Redirect Structure": "Present only when Error Code is REDIRECT."
@@ -112,7 +113,7 @@ public class RequestMessageTests
         Assert.Equal("050013" + Body, Write((writer, _) => message.Write(writer)));
         Assert.Equal(message, RequestErrorMessage.Read(Bytes(Body), isServer: false));
         SessionException violation = Assert.Throws<SessionException>(() => RequestErrorMessage.Read(Bytes(Body), isServer: true));
-        Assert.Equal(SessionError.ProtocolViolation, violation.Error); // Only a client can be sent to another URI.
+        Assert.Equal(0x304ul, violation.ErrorCode); // Only a client can be sent to another URI.
     }
 
     [Fact]
@@ -124,20 +125,20 @@ public class RequestMessageTests
         Assert.Equal(message, PublishDoneMessage.Read(Bytes("02812c" + "03656e64")));
     }
 
-    // Section "Control Messages": a length that doesn't match the body is a protocol violation. A body can end with properties.
+    // Section "Control Messages": a length that doesn't match the body closes the session. A body can end with properties.
     [Theory]
     [InlineData("subscribe", "02" + Track + "00", "00")]
-    [InlineData("publish ok", "00", "0200")] // Section "REQUEST_OK": this one can't have properties.
+    [InlineData("publish ok", "00", "0200", 0x301)] // Section "REQUEST_OK": this one can't have properties.
     [InlineData("error", "1000" + "00", "00")]
     [InlineData("done", "0200" + "00", "00")]
     [InlineData("subscribe ok", "07" + "00", "0e")] // A property without its value.
     [InlineData("publish", "01" + Track + "07" + "00", "0105aa")]
-    public void A_body_has_to_have_the_length_of_its_fields(string message, string fields, string extra)
+    public void A_body_has_to_have_the_length_of_its_fields(string message, string fields, string extra, ulong code = 0x300)
     {
         Read(fields);
 
-        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<SessionException>(() => Read(fields + extra)).Error);
-        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<SessionException>(() => Read(fields[..^2])).Error);
+        Assert.Equal(code, Assert.Throws<SessionException>(() => Read(fields + extra)).ErrorCode);
+        Assert.Equal(0x300ul, Assert.Throws<SessionException>(() => Read(fields[..^2])).ErrorCode);
 
         object Read(string body) => message switch
         {
@@ -163,7 +164,7 @@ public class RequestMessageTests
 
         Exception? error = Record.Exception(() => PublishDoneMessage.Read(writer.Written));
 
-        Assert.Equal(isAllowed ? null : SessionError.ProtocolViolation, (error as SessionException)?.Error);
+        Assert.Equal(isAllowed ? null : 0x401ul, (error as SessionException)?.ErrorCode);
         Assert.Equal(1024 + 7, Write((other, _) => new PublishDoneMessage(PublishDoneStatus.TrackEnded, 0, new string('a', length)).Write(other)).Length / 2);
     }
 

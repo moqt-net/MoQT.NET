@@ -582,22 +582,23 @@ public class SubscriptionTests
     }
 
     [Theory]
-    [InlineData("", "0b0003" + "020500")] // No answer before the end.
-    [InlineData("", "040001" + "07")] // An answer that stops too early.
-    [InlineData(SubscribeOk, SubscribeOk)] // A second answer.
-    [InlineData(SubscribeOk, "0b0001" + "02")]
-    [InlineData(SubscribeOk, "020002" + "01" + "00")] // Only the subscriber can change what it asked for.
-    [InlineData(SubscribeOk, "070001" + "00")] // An answer to nothing.
-    [InlineData(SubscribeOk, "050003" + "000000")]
-    [InlineData(SubscribeOk, "100002" + "0000" + "100002" + "0000")] // Section "GOAWAY": more than one.
-    public async Task Breaking_a_rule_closes_the_session(string before, string bytes)
+    [InlineData("", "0b0003" + "020500", 0x303)] // No answer before the end.
+    [InlineData("", "220001" + "00", 0x303)] // Nor before a change of the state.
+    [InlineData("", "040001" + "07", 0x300)] // An answer that stops too early.
+    [InlineData(SubscribeOk, SubscribeOk, 0x303)] // A second answer.
+    [InlineData(SubscribeOk, "0b0001" + "02", 0x300)]
+    [InlineData(SubscribeOk, "020002" + "01" + "00", 0x303)] // Only the subscriber can change what it asked for.
+    [InlineData(SubscribeOk, "070001" + "00", 0x303)] // An answer to nothing.
+    [InlineData(SubscribeOk, "050003" + "000000", 0x303)]
+    [InlineData(SubscribeOk, "100002" + "0000" + "100002" + "0000", 0x303)] // Section "GOAWAY": more than one.
+    public async Task Breaking_a_rule_closes_the_session(string before, string bytes, ulong code)
     {
         MoqtSession session = await StartAsync();
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
 
         await SendAsync(await AcceptRequestAsync(Subscribe), before + bytes);
 
-        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).Error);
+        Assert.Equal(code, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).ErrorCode);
         Assert.Equal(before == "", await Record.ExceptionAsync(() => subscribing) is SessionException);
         if (before != "")
         {
@@ -827,7 +828,7 @@ public class SubscriptionTests
             await Assert.ThrowsAsync<SessionException>(async () => await subgroup.ReadAsync());
         }
 
-        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).Error);
+        Assert.Equal(0x203ul, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).ErrorCode);
     }
 
     // Section "Malformed Tracks": the subscriber "MUST cancel any corresponding subscription". A mandatory track property can't be on an object.

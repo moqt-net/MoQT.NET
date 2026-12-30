@@ -120,15 +120,15 @@ public class DatagramTests
     }
 
     [Theory]
-    [InlineData("10" + "01" + "05" + "00")] // An unknown type.
-    [InlineData("09" + "01" + "05" + "00" + "02" + "2280" + "aa")] // A property that ends too early.
-    public async Task A_broken_datagram_closes_the_session(string bytes)
+    [InlineData("10" + "01" + "05" + "00", 0x200)] // An unknown type.
+    [InlineData("09" + "01" + "05" + "00" + "02" + "2280" + "aa", 0x201)] // A property that ends too early.
+    public async Task A_broken_datagram_closes_the_session(string bytes, ulong code)
     {
         await AcceptAsync();
 
         Send(bytes);
 
-        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(await _session.Closed.WaitAsync(Cancel)).Error);
+        Assert.Equal(code, Assert.IsType<SessionException>(await _session.Closed.WaitAsync(Cancel)).ErrorCode);
     }
 
     // Section "Malformed Tracks": the subscriber "MUST cancel any corresponding subscription". A mandatory track property can't be on an object.

@@ -30,7 +30,7 @@ public class TransportReaderTests
     [InlineData("af0000")]
     [InlineData("af000002")]
     [InlineData("af00000201")]
-    public async Task A_stream_that_ends_inside_a_message_is_a_protocol_violation(string bytes)
+    public async Task A_stream_that_ends_inside_a_message_breaks_a_rule(string bytes)
     {
         var reader = new TransportReader(new TestStream(Convert.FromHexString(bytes), atATime: 1));
 
@@ -40,7 +40,7 @@ public class TransportReaderTests
             await reader.ReadBodyAsync();
         });
 
-        Assert.Equal(SessionError.ProtocolViolation, error.Error);
+        Assert.Equal(0x300ul, error.ErrorCode);
     }
 
     [Fact]

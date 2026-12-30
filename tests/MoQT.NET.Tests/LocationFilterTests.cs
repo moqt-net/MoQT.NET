@@ -76,17 +76,17 @@ public class LocationFilterTests
         Assert.Equal(default, new LocationFilter(Enum.Parse<LocationFilterType>(type)).Resolve(largest: null).Start);
 
     [Theory]
-    [InlineData(22, "06")] // No such type.
-    [InlineData(18, "0100")]
-    [InlineData(18, "0105")]
-    [InlineData(22, "0301" + "00" + "ffffffffffffffffff")] // The last group is over 2^64 - 1.
-    [InlineData(18, "0c0401" + "00" + "ffffffffffffffffff")]
-    [InlineData(22, "0201")] // Too short.
-    [InlineData(18, "0203" + "01")]
-    [InlineData(18, "020200")] // Longer than its fields.
-    [InlineData(18, "00")]
-    public void Breaking_a_rule_is_a_protocol_violation(int draft, string bytes) =>
-        Assert.Equal(SessionError.ProtocolViolation, Assert.Throws<SessionException>(() => Read(bytes, Drafts.Get(draft))).Error);
+    [InlineData(22, "06", 0x305)] // No such type.
+    [InlineData(18, "0100", 0x305)]
+    [InlineData(18, "0105", 0x305)]
+    [InlineData(22, "0301" + "00" + "ffffffffffffffffff", 0x400)] // The last group is over 2^64 - 1.
+    [InlineData(18, "0c0401" + "00" + "ffffffffffffffffff", 0x400)]
+    [InlineData(22, "0201", 0x300)] // Too short.
+    [InlineData(18, "0203" + "01", 0x300)]
+    [InlineData(18, "020200", 0x300)] // Longer than its fields.
+    [InlineData(18, "00", 0x300)]
+    public void Breaking_a_rule_closes_the_session(int draft, string bytes, ulong code) =>
+        Assert.Equal(code, Assert.Throws<SessionException>(() => Read(bytes, Drafts.Get(draft))).ErrorCode);
 
     [Fact]
     public void A_filter_that_ends_before_it_starts_is_not_sent() =>

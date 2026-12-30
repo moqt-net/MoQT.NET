@@ -28,12 +28,13 @@ public class MoqtSessionTests
     }
 
     // The last three lines are from the section "SETUP": a server must not send a path or an authority, not even an empty one.
+    // The application gets the exact code of draft 23. On the wire, the drafts before it only have PROTOCOL_VIOLATION, 0x3, for those from 0x200.
     [Theory]
-    [InlineData("04", 0x3)] // Section "Unidirectional Streams": an unknown type.
-    [InlineData("", 0x3)] // No type at all.
-    [InlineData("af0000", 0x3)] // Ends inside the setup message.
-    [InlineData(Setup, 0x3)] // Ends after it, though "A control stream MUST NOT be closed".
-    [InlineData(Setup + "3f0000", 0x3)] // Section "Control Messages": an unknown type.
+    [InlineData("04", 0x200)] // Section "Unidirectional Streams": an unknown type.
+    [InlineData("", 0x200)] // No type at all.
+    [InlineData("af0000", 0x300)] // Ends inside the setup message.
+    [InlineData(Setup, 0x306)] // Ends after it, though "A control stream MUST NOT be closed".
+    [InlineData(Setup + "3f0000", 0x303)] // Section "Control Messages": an unknown type.
     [InlineData("af0000020100", 0x8)]
     [InlineData("af00000401022f61", 0x8)]
     [InlineData("af0000020500", 0x19)]
@@ -43,9 +44,9 @@ public class MoqtSessionTests
 
         await SendAsync(bytes, endStream: true);
 
-        Assert.Equal(code, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
+        Assert.Equal(code >= 0x200 ? 0x3 : code, (await _server.Closed.WaitAsync(Cancel)).ErrorCode);
         Exception? reason = await Record.ExceptionAsync(async () => throw await (await connecting).Closed);
-        Assert.Equal(code, (ulong)Assert.IsType<SessionException>(reason).Error);
+        Assert.Equal(code, Assert.IsType<SessionException>(reason).ErrorCode);
     }
 
     // Section "SETUP": the authority and path follow RFC 3986 as in moqt://authority/path?query, and the host can't be empty.

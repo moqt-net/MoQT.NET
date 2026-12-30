@@ -243,15 +243,40 @@ public class PublicationTests
 
     // Section "Session initialization": "Bidirectional streams MUST NOT begin with any other message type".
     [Theory]
-    [InlineData("040002" + "0700", true)]
-    [InlineData("030007" + "00" + Track + "00", false)]
-    public async Task A_stream_of_the_wrong_kind_closes_the_session(string bytes, bool bidirectional)
+    [InlineData("040002" + "0700", true, 0x303)]
+    [InlineData("030007" + "00" + Track + "00", false, 0x200)]
+    public async Task A_stream_of_the_wrong_kind_closes_the_session(string bytes, bool bidirectional, ulong code)
     {
         MoqtSession session = await StartAsync();
 
         await OpenAsync(bytes, bidirectional);
 
-        Assert.Equal(SessionError.ProtocolViolation, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).Error);
+        Assert.Equal(code, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).ErrorCode);
+    }
+
+    [Theory]
+    [InlineData("070001" + "00", 0x303)] // There is nothing to answer.
+    [InlineData("220001" + "00", 0x304)] // Section "PUBLISH_STATE_NOTIFY": "sent only by the publisher".
+    [InlineData("220001" + "00", 0x304, true)]
+    public async Task A_message_that_a_subscriber_cant_send_closes_the_session(string bytes, ulong code, bool isOffer = false)
+    {
+        MoqtSession session = await StartAsync();
+        ITransportStream request;
+        if (isOffer)
+        {
+            await _client.AcceptStreamAsync(Cancel); // The control stream.
+            _ = session.PublishAsync(s_track, new(), properties: [], Cancel);
+            request = await _client.AcceptStreamAsync(Cancel);
+        }
+        else
+        {
+            request = await OpenAsync("030007" + "00" + Track + "00");
+            await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), properties: []);
+        }
+
+        await SendAsync(request, bytes);
+
+        Assert.Equal(code, Assert.IsType<SessionException>(await session.Closed.WaitAsync(Cancel)).ErrorCode);
     }
 
     [Fact]
