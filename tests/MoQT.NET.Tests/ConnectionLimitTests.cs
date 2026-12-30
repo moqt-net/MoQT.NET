@@ -68,6 +68,32 @@ public class ConnectionLimitTests
         Assert.Equal(shared, limit.TryAdd(IPAddress.Parse(second)) is null);
     }
 
+    // Linux and Windows put the family in the first two bytes; macOS and other BSDs put a length byte first, then the family.
+    [Theory]
+    [InlineData(false, 2, "203.0.113.5")] // IPv4, AF_INET.
+    [InlineData(true, 2, "203.0.113.5")] // IPv4 on macOS.
+    [InlineData(false, 10, "2001:db8::1")] // IPv6, AF_INET6 on Linux.
+    [InlineData(false, 23, "2001:db8::1")] // IPv6, AF_INET6 on Windows.
+    [InlineData(true, 30, "2001:db8::1")] // IPv6 on macOS.
+    public void A_client_address_is_read_from_either_sockaddr_layout(bool hasLengthByte, int family, string expected)
+    {
+        var address = IPAddress.Parse(expected);
+        Span<byte> sockaddr = stackalloc byte[28];
+        if (hasLengthByte)
+        {
+            sockaddr[0] = 28;
+            sockaddr[1] = (byte)family;
+        }
+        else
+        {
+            sockaddr[0] = (byte)family; // The low byte of the two-byte family, on a little-endian machine.
+        }
+
+        address.TryWriteBytes(sockaddr[(family == 2 ? 4 : 8)..], out _);
+
+        Assert.Equal(address, ConnectionLimit.ReadAddress(sockaddr, hasLengthByte));
+    }
+
     [Fact]
     public void Many_arriving_at_once_never_pass_the_limit()
     {
