@@ -155,7 +155,7 @@ For a long, steady stream, .NET's threads can use more processor time on looking
 DOTNET_ThreadPool_UnfairSemaphoreSpinLimit=0
 ```
 
-In [our tests](benchmarks.md#processor-time), that saved about a third for a video of 200 Mbit/s, but one connection at full speed got about a third slower. So measure your own case first.
+In [our tests](benchmarks.md#processor-time), that saved about a third for a video of 200 Mbit/s, but one connection at full speed got about a third slower. With only one processor, it saved about half for that video, and there was no clear difference in speed. So measure your own case first.
 
 ## All settings
 

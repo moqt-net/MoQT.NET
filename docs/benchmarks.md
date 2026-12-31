@@ -53,7 +53,7 @@ The settings are the same as above, but the publisher has one processor, and so 
 | Live audio to 100 subscribers, delay in ms (p99) | 11.6 | 10.2 | **4.2** | - |
 
 - MoQT.NET varied most: from 312,000 to 685,000 small objects a second in the first row.
-- One of MoQT.NET's five video runs stopped, because nothing arrived any more. The figure is the median of the other four. We're looking into the reason.
+- One of MoQT.NET's five video runs failed, because nothing arrived for half a second. The figure is the median of the other four. It didn't happen again in more than 900 runs, so we don't know the reason.
 - MoQT.NET often gets faster during the first 10 seconds. These figures are from seconds 2 to 7.
 
 ## With BBR

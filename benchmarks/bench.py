@@ -42,8 +42,14 @@ def run(library, size, group, rate=0, subs=1, window=4 << 20, warm=2, seconds=5,
         after = snapshot(shared, subs, processes)
         if not link and not datagrams:
             time.sleep(0.5)
-            if sum(shared.values(BYTES_READ, subs)) == after["bytes"]:
-                raise RuntimeError(f"Nothing arrives any more. {programs.log()}")
+            waited = 0.5
+            while sum(shared.values(BYTES_READ, subs)) == after["bytes"]:
+                if waited >= 20:
+                    raise RuntimeError(f"Nothing arrives any more. {programs.log()}")
+                time.sleep(0.1)
+                waited += 0.1
+            if waited > 0.5:
+                raise RuntimeError(f"Nothing arrived for {waited:.1f} seconds. {programs.log()}")
         took = after["time"] - before["time"]
         result = {
             "mbit": round((after["bytes"] - before["bytes"]) * 8 / took / 1e6 / subs, 2),
