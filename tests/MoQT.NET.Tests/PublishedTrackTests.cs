@@ -595,6 +595,55 @@ public class PublishedTrackTests
         Assert.InRange(arrived, 8, written.Count - 1); // On a busy machine, a few of the others arrive before they are given up.
     }
 
+    // Section "Delivery Timeouts and Data Reliability", as above. Nothing is sent before the offer has an answer, so all of it waits.
+    [Theory]
+    [InlineData(700_000, 6, 1)]
+    [InlineData(250_000, 3, 0)] // Not even the newest of the others takes the place of an important one.
+    public async Task The_least_important_subgroups_are_given_up_first(int limit, int important, int others)
+    {
+        var track = new PublishedTrack(s_name, Delivery.Live(TimeSpan.FromSeconds(30))) { MaxSubscriberBuffer = limit };
+        var groups = new List<ulong>();
+        MoqtObject[] objects = await WriteBeforeTheAnswerAsync(track, async () =>
+        {
+            for (int i = 0; i < 6; i++)
+            {
+                await using GroupWriter group = track.StartGroup();
+                SubgroupWriter extra = group.StartSubgroup(priority: 200);
+                await group.WriteAsync(new byte[100_000], Cancel);
+                await extra.WriteAsync(new byte[100_000], Cancel);
+                groups.Add(group.Id);
+            }
+        });
+
+        Assert.Equal(groups[^important..], objects.Where(item => item.Subgroup == 0).Select(item => item.Group).Order());
+        Assert.Equal(groups[^others..], objects.Where(item => item.Subgroup == 1).Select(item => item.Group).Order());
+    }
+
+    // The less important parts of a group usually need the more important ones.
+    [Fact]
+    public async Task Less_important_subgroups_go_with_the_one_that_is_given_up()
+    {
+        var track = new PublishedTrack(s_name, Delivery.Live(TimeSpan.FromSeconds(30))) { MaxSubscriberBuffer = 150_000 };
+        MoqtObject[] objects = await WriteBeforeTheAnswerAsync(track, async () =>
+        {
+            await using GroupWriter group = track.StartGroup(), next = track.StartGroup();
+            SubgroupWriter equal = group.StartSubgroup(priority: 150), large = group.StartSubgroup(priority: 150), less = group.StartSubgroup(priority: 200);
+            SubgroupWriter other = next.StartSubgroup(priority: 200);
+            await equal.WriteAsync(new byte[1], Cancel);
+            await large.WriteAsync(new byte[100_000], Cancel);
+            await large.WriteAsync(new byte[100_000], Cancel);
+            await group.WriteAsync(new byte[60_000], Cancel);
+            await group.WriteAsync(new byte[1], Cancel); // Now it's too much.
+
+            await less.WriteAsync(new byte[1], Cancel); // It hasn't had any object before.
+            await large.WriteAsync(new byte[1], Cancel);
+            await equal.WriteAsync(new byte[1], Cancel);
+            await other.WriteAsync(new byte[1], Cancel);
+        });
+
+        Assert.Equal([(0ul, 3ul), (0ul, 4ul), (1ul, 0ul), (1ul, 7ul), (1ul, 0ul)], objects.OrderBy(item => (item.Group, item.Subgroup, item.Id)).Select(item => (item.Subgroup, item.Id)));
+    }
+
     // Like a key frame, without which the rest of its group is useless.
     [Theory]
     [InlineData(256 << 10, 300_000, 10)]
@@ -921,6 +970,21 @@ public class PublishedTrackTests
         }
 
         Assert.False(await reader.ReadAsync());
+    }
+
+    /// <summary>Accepts a live track only after <paramref name="writeAsync"/>, and then returns all that arrives.</summary>
+    private async Task<MoqtObject[]> WriteBeforeTheAnswerAsync(PublishedTrack track, Func<Task> writeAsync)
+    {
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync();
+        Task publishing = publisher.PublishAsync(track, Cancel);
+        PublishRequest offer = await subscriber.ReadOffersAsync(Cancel).FirstAsync(Cancel);
+        await writeAsync();
+        Subscription subscription = await offer.TakeAsync(new());
+        await publishing;
+        Task ending = track.DisposeAsync().AsTask();
+        MoqtObject[] objects = await new SubscribedTrack(subscription).ToArrayAsync(Cancel);
+        await ending;
+        return objects;
     }
 
     private static async Task<string[]> ReadGroupAsync(Subscription subscription) =>

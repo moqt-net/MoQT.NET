@@ -41,7 +41,7 @@ public sealed class GroupWriter : IAsyncDisposable
     /// </summary>
     /// <remarks>
     /// Use it for objects that others don't need, like video frames that can be left out: with a <paramref name="priority"/> of its own, they don't
-    /// hold up the more important ones on a slow link. Subscribers can get the objects of a group in another order than they were written in then.
+    /// hold up the more important ones on a slow link, and a live track skips them first. Subscribers can get the objects of a group in another order than they were written in then.
     /// Each subgroup is a stream, and a subscriber only allows so many at a time.
     /// </remarks>
     /// <param name="priority">0 is sent first and 255 last. It also counts against the session's other tracks. Without it, this is <see cref="PublishedTrack.Priority"/>.</param>

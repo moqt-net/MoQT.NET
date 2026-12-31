@@ -19,6 +19,7 @@ internal sealed class TrackSubscriber
     private readonly CancellationTokenSource _asking;
     private readonly ITimer _timer;
     private readonly Dictionary<ulong, (int Open, (byte Priority, long Group, ulong Subgroup) Order)> _numbers = []; // Of the subgroups that are open, with the last one's place.
+    private readonly Dictionary<GroupWriter, byte> _givenUp = []; // The most important priority that was given up in each open group.
     private Task _lastStarted = Task.CompletedTask;
     private long _count;
     private TaskCompletionSource? _room;
@@ -71,15 +72,15 @@ internal sealed class TrackSubscriber
             GroupQueue queue = new(_track.Time) { Order = FindPlace(subgroup), Number = _count++, Earlier = _lastStarted };
             _lastStarted = queue.Started;
             open = _groups[subgroup] = (queue, SendAsync(subgroup, queue));
-        }
-
-        while (_track.IsLive && _waiting - _largest >= _track.MaxSubscriberBuffer)
-        {
-            ulong oldest = _groups.Where(open => open.Value.Queue.Cost > 0).Min(open => open.Key.Group.Id);
-            foreach ((_, (GroupQueue queue, _)) in _groups.Where(open => open.Key.Group.Id == oldest))
+            if (_givenUp.TryGetValue(subgroup.Group, out byte priority) && subgroup.Priority > priority)
             {
                 GiveUp(queue);
             }
+        }
+
+        while (_track.IsLive && _waiting - _largest >= _track.MaxSubscriberBuffer && !open.Queue.GivenUp.IsCompleted)
+        {
+            GiveUpLeastImportant(open.Queue);
         }
 
         open.Queue.Waiting++;
@@ -177,6 +178,11 @@ internal sealed class TrackSubscriber
         if (_groups.Remove(subgroup, out (GroupQueue Queue, Task) sent))
         {
             Free(sent.Queue, GroupCost);
+            if (subgroup.Id == 0)
+            {
+                _givenUp.Remove(subgroup.Group); // This one is always there until the group ends.
+            }
+
             (int open, (byte, long, ulong) order) = _numbers[subgroup.Id];
             if (open == 1)
             {
@@ -265,6 +271,31 @@ internal sealed class TrackSubscriber
         {
             queue.Cost += cost;
             _waiting += cost;
+        }
+    }
+
+    /// <summary>
+    /// Makes room by giving up the rest of a subgroup: the least important one, or the oldest of those. The less important ones of its group go with it,
+    /// because they usually need it.
+    /// </summary>
+    /// <param name="next">What is about to get an object. It counts too, or an object that matters less could take the place of one that matters more.</param>
+    private void GiveUpLeastImportant(GroupQueue next)
+    {
+        SubgroupWriter least = _groups.Where(open => open.Value.Queue.Cost > 0 || open.Value.Queue == next).Select(open => open.Key)
+            .MinBy(subgroup => (-subgroup.Priority, subgroup.Group.Id, ulong.MaxValue - subgroup.Id))!;
+        GiveUp(_groups[least].Queue);
+        if (least.Group.Others.Count == 0)
+        {
+            return;
+        }
+
+        _givenUp[least.Group] = Math.Min(least.Priority, _givenUp.GetValueOrDefault(least.Group, byte.MaxValue));
+        foreach ((SubgroupWriter subgroup, (GroupQueue queue, _)) in _groups)
+        {
+            if (subgroup.Group == least.Group && subgroup.Priority > least.Priority)
+            {
+                GiveUp(queue);
+            }
         }
     }
 
