@@ -47,6 +47,86 @@ public class PublishedTrackTests
         }
     }
 
+    // Drafts 18, 22 and 23, section "Subgroup Header": each part has a stream of its own. Section "Object Status": 0x3 has the first number that the group doesn't have.
+    [Theory]
+    [InlineData(18)]
+    [InlineData(22)]
+    [InlineData(23)]
+    public async Task A_group_can_be_split_into_subgroups(int draft)
+    {
+        var track = new PublishedTrack(s_name) { Priority = 7 };
+        Subscription subscription = await SubscribeAsync(track, draft);
+        await using (GroupWriter group = track.StartGroup())
+        {
+            SubgroupWriter extra = group.StartSubgroup(priority: 200), equal = group.StartSubgroup();
+            await group.WriteAsync(new byte[] { 0 }, Cancel);
+            await extra.WriteAsync(new byte[] { 1 }, Cancel);
+            await group.WriteAsync(new byte[] { 2 }, Cancel);
+            await equal.WriteAsync(new byte[] { 3 }, Cancel);
+            await extra.WriteAsync(new byte[] { 4 }, Cancel);
+        }
+
+        SubgroupReader[] parts = await subscription.ReadSubgroupsAsync(Cancel).Take(3).OrderBy(part => part.Subgroup).ToArrayAsync(Cancel);
+
+        Assert.Equal([(0ul, (byte?)7), (1ul, (byte?)200), (2ul, (byte?)7)], parts.Select(part => (part.Subgroup, part.Header.Priority)));
+        Assert.All(parts, part => Assert.Equal((parts[0].Group, true, false), (part.Group, part.Header.StartsSubgroup, part.Header.EndsGroup)));
+        Assert.Equal(["0:00", "2:02"], await ReadAsync(parts[0]));
+        Assert.Equal((5ul, ObjectStatus.EndOfGroup), (parts[0].ObjectId, parts[0].Status));
+        Assert.Equal(["1:01", "4:04"], await ReadAsync(parts[1]));
+        Assert.Equal(["3:03"], await ReadAsync(parts[2]));
+    }
+
+    // Section "Subgroup Header": FIRST_OBJECT means "the first object published in the subgroup by the original publisher".
+    [Fact]
+    public async Task A_late_subscriber_hears_which_subgroups_it_gets_from_their_start()
+    {
+        var track = new PublishedTrack(s_name);
+        GroupWriter group = track.StartGroup();
+        SubgroupWriter early = group.StartSubgroup(), late = group.StartSubgroup();
+        await group.WriteAsync(new byte[] { 0 }, Cancel);
+        await early.WriteAsync(new byte[] { 1 }, Cancel);
+        Subscription subscription = await SubscribeAsync(track);
+        await early.WriteAsync(new byte[] { 2 }, Cancel);
+        await late.WriteAsync(new byte[] { 3 }, Cancel);
+        await group.DisposeAsync(); // It hears of the group's end, though it has none of the objects on that stream.
+
+        SubgroupReader[] parts = await subscription.ReadSubgroupsAsync(Cancel).Take(3).OrderBy(part => part.Subgroup).ToArrayAsync(Cancel);
+
+        Assert.Equal([false, false, true], parts.Select(part => part.Header.StartsSubgroup));
+        Assert.Empty(await ReadAsync(parts[0]));
+        Assert.Equal((4ul, ObjectStatus.EndOfGroup), (parts[0].ObjectId, parts[0].Status));
+        Assert.Equal(["2:02"], await ReadAsync(parts[1]));
+        Assert.Equal(["3:03"], await ReadAsync(parts[2]));
+    }
+
+    [Fact]
+    public async Task Subgroups_live_within_their_group()
+    {
+        var track = new PublishedTrack(s_name);
+        Subscription subscription = await SubscribeAsync(track);
+        await using (GroupWriter empty = track.StartGroup())
+        {
+            empty.StartSubgroup(); // Nothing is sent for this.
+        }
+
+        GroupWriter group = track.StartGroup();
+        SubgroupWriter ended = group.StartSubgroup(), open = group.StartSubgroup();
+        await ended.WriteAsync(new byte[] { 0 }, Cancel);
+        await ended.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await ended.WriteAsync(new byte[] { 1 }, Cancel));
+        Assert.Throws<InvalidOperationException>(() => group.StartSubgroup()); // Even if the group's own stream has nothing yet.
+        await open.WriteAsync(new byte[] { 1 }, Cancel);
+        await group.DisposeAsync();
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await open.WriteAsync(new byte[] { 2 }, Cancel));
+        Assert.Throws<ObjectDisposedException>(() => group.StartSubgroup());
+
+        Task ending = track.DisposeAsync().AsTask(); // Which waits until all of it has been read.
+        List<(ulong, ulong, ulong)> objects = await new SubscribedTrack(subscription).Select(item => (item.Group, item.Id, item.Subgroup)).ToListAsync(Cancel);
+        await ending;
+        Assert.Equal([(group.Id, 0ul, 1ul), (group.Id, 1ul, 2ul)], objects.Order());
+        Assert.Throws<ObjectDisposedException>(() => track.StartGroup());
+    }
+
     // Section "Group IDs": they go up over time, so an application expects its groups in that order.
     [Fact]
     public async Task Short_groups_arrive_in_the_order_in_which_they_were_written()

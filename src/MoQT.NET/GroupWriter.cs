@@ -5,11 +5,24 @@ public sealed class GroupWriter : IAsyncDisposable
 {
     private readonly PublishedTrack _track;
 
-    internal GroupWriter(PublishedTrack track, ulong id) => (_track, Id) = (track, id);
+    internal GroupWriter(PublishedTrack track, ulong id)
+    {
+        (_track, Id) = (track, id);
+        Main = new(track, this, id: 0, track.Priority);
+    }
 
     internal ulong Id { get; }
 
-    /// <summary>The number of the next object. The track's lock protects this and <see cref="HasEnded"/>.</summary>
+    /// <summary>The group's own stream.</summary>
+    internal SubgroupWriter Main { get; }
+
+    /// <summary>What <see cref="StartSubgroup"/> has returned. The track's lock protects this, and what follows.</summary>
+    internal List<SubgroupWriter> Others { get; } = [];
+
+    /// <summary>A group whose first object was written later has a higher one. It's only there once it has an object.</summary>
+    internal long? Order { get; set; }
+
+    /// <summary>The number of the next object.</summary>
     internal ulong NextId { get; set; }
 
     internal bool HasEnded { get; set; }
@@ -20,13 +33,22 @@ public sealed class GroupWriter : IAsyncDisposable
     /// </summary>
     /// <param name="payload">The object's bytes.</param>
     /// <param name="cancellationToken">Gives up on waiting. The object isn't sent then.</param>
-    public async ValueTask WriteAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default)
-    {
-        await _track.WaitForRoomAsync(cancellationToken).ConfigureAwait(false);
-        _track.Send(this, payload.Span);
-    }
+    public ValueTask WriteAsync(ReadOnlyMemory<byte> payload, CancellationToken cancellationToken = default) => Main.WriteAsync(payload, cancellationToken);
 
-    /// <summary>Tells the subscribers that they have the whole group. This doesn't wait for the objects to arrive.</summary>
+    /// <summary>
+    /// Starts a part of the group that has a stream of its own, so that it doesn't wait for the rest of the group, and the rest doesn't wait for it.
+    /// This has to come before the group's first object.
+    /// </summary>
+    /// <remarks>
+    /// Use it for objects that others don't need, like video frames that can be left out: with a <paramref name="priority"/> of its own, they don't
+    /// hold up the more important ones on a slow link. Subscribers can get the objects of a group in another order than they were written in then.
+    /// Each subgroup is a stream, and a subscriber only allows so many at a time.
+    /// </remarks>
+    /// <param name="priority">0 is sent first and 255 last. It also counts against the session's other tracks. Without it, this is <see cref="PublishedTrack.Priority"/>.</param>
+    /// <exception cref="InvalidOperationException">The group has an object already.</exception>
+    public SubgroupWriter StartSubgroup(byte? priority = null) => _track.StartSubgroup(this, priority);
+
+    /// <summary>Tells the subscribers that they have the whole group, and ends its subgroups. This doesn't wait for the objects to arrive.</summary>
     public ValueTask DisposeAsync()
     {
         _track.End(this);

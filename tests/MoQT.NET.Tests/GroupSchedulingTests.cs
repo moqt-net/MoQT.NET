@@ -1,6 +1,6 @@
 namespace MoQT.NET.Tests;
 
-// Drafts 18 and 22, section "Scheduling Algorithm": "the group order of the associated subscription is used to decide the one that is scheduled to be sent first".
+// Drafts 18, 22 and 23, section "Scheduling Algorithm": "the group order of the associated subscription is used to decide the one that is scheduled to be sent first".
 // Section "DEFAULT PUBLISHER GROUP ORDER": "If omitted, the publisher's preference is Ascending".
 public class GroupSchedulingTests
 {
@@ -30,6 +30,79 @@ public class GroupSchedulingTests
         Assert.Equal((second.Id, 1), await ReadAsync(await NextAsync(groups)));
 
         Assert.InRange(_connection!.WrittenBefore.Last(), 2 * Large, long.MaxValue);
+    }
+
+    // "If two objects have the same subscriber priority, but different publisher priorities, the one with the highest publisher priority is scheduled to be sent first."
+    [Fact]
+    public async Task What_matters_more_goes_before_an_older_group()
+    {
+        var track = new PublishedTrack(s_name);
+        Subscription subscription = await SubscribeAsync(track);
+        GroupWriter first = track.StartGroup(), second = track.StartGroup();
+        SubgroupWriter extra = first.StartSubgroup(priority: 200);
+        await extra.WriteAsync(new byte[Large], Cancel);
+        await using IAsyncEnumerator<SubgroupReader> parts = subscription.ReadSubgroupsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        SubgroupReader unread = await NextAsync(parts);
+        await extra.WriteAsync(new byte[Large], Cancel);
+        await first.DisposeAsync();
+        await WriteAsync(second, Large, 1);
+
+        Assert.Equal((first.Id, 1ul), (unread.Group, unread.Subgroup)); // It was the only one that had something to send.
+        Assert.Equal((first.Id, 0), await ReadAsync(await NextAsync(parts)));
+        Assert.Equal((second.Id, 2), await ReadAsync(await NextAsync(parts)));
+        Assert.Equal((first.Id, 2), await ReadAsync(unread));
+    }
+
+    // "If two objects [...] belong to the same group of the same track, [...] the one with the lowest Subgroup ID [...] is scheduled to be sent first."
+    [Fact]
+    public async Task Equal_subgroups_are_sent_by_group_and_number()
+    {
+        var track = new PublishedTrack(s_name);
+        Subscription subscription = await SubscribeAsync(track);
+        GroupWriter blocking = track.StartGroup(), first = track.StartGroup(), second = track.StartGroup();
+        await WriteAsync(blocking, Large, Large); // Until this has been read, the others wait for their turn.
+        SubgroupWriter firstExtra = first.StartSubgroup(), secondExtra = second.StartSubgroup();
+        await firstExtra.WriteAsync(new byte[1], Cancel);
+        await WriteAsync(first, 1);
+        await secondExtra.WriteAsync(new byte[1], Cancel);
+        await WriteAsync(second, 1);
+
+        await using IAsyncEnumerator<SubgroupReader> parts = subscription.ReadSubgroupsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        await ReadAsync(await NextAsync(parts));
+        foreach ((ulong, ulong) expected in new[] { (first.Id, 0ul), (first.Id, 1ul), (second.Id, 0ul), (second.Id, 1ul) })
+        {
+            SubgroupReader part = await NextAsync(parts);
+            Assert.Equal(expected, (part.Group, part.Subgroup));
+        }
+    }
+
+    // Each stream waits for its turn, and some for the start of another one. If two did that for each other, nothing would arrive any more.
+    [Theory]
+    [InlineData(GroupScheduling.OldestFirst)]
+    [InlineData(GroupScheduling.SideBySide)]
+    public async Task Subgroups_written_in_any_order_all_arrive(GroupScheduling scheduling)
+    {
+        for (int seed = 0; seed < 50; seed++)
+        {
+            var random = new Random(seed);
+            var track = new PublishedTrack(s_name) { GroupScheduling = scheduling };
+            Subscription subscription = await SubscribeAsync(track);
+            Task<int> reading = new SubscribedTrack(subscription).CountAsync(Cancel).AsTask();
+            GroupWriter[] groups = [track.StartGroup(), track.StartGroup(), track.StartGroup()];
+            SubgroupWriter[] parts = [.. groups.Select(group => group.Main), .. groups.SelectMany(group => new[] { group.StartSubgroup((byte)random.Next(120, 136)), group.StartSubgroup() })];
+            for (int i = 0; i < 60; i++)
+            {
+                await random.GetItems(parts, 1)[0].WriteAsync(new byte[random.Next(4) == 0 ? Large / 2 : 10], Cancel);
+            }
+
+            foreach (GroupWriter group in groups)
+            {
+                await group.DisposeAsync();
+            }
+
+            await track.DisposeAsync().AsTask().WaitAsync(s_limit, Cancel);
+            Assert.True(await reading.WaitAsync(s_limit, Cancel) == 60, $"Something is missing with the seed {seed}.");
+        }
     }
 
     // Section "GROUP ORDER Parameter": "Descending (0x2)". Until that can be followed, the opposite would be worse than no order.
@@ -74,7 +147,7 @@ public class GroupSchedulingTests
         var track = new PublishedTrack(s_name);
         Subscription subscription = await SubscribeAsync(track);
         GroupWriter first = track.StartGroup(), second = track.StartGroup();
-        await WriteAsync(first, 1, SubgroupWriter.MaxPartLength); // The stream has no room for more than this until someone reads it.
+        await WriteAsync(first, 1, SubgroupStream.MaxPartLength); // The stream has no room for more than this until someone reads it.
         await WriteAsync(second, 1);
 
         await using IAsyncEnumerator<SubgroupReader> groups = subscription.ReadSubgroupsAsync(Cancel).GetAsyncEnumerator(Cancel);
@@ -124,7 +197,7 @@ public class GroupSchedulingTests
             await WriteAsync(track.StartGroup(), Large, Large);
         }
 
-        await Wait.UntilAsync(() => _connection!.LastOpened!.Written > SubgroupWriter.MaxPartLength); // From here on, nothing more is taken.
+        await Wait.UntilAsync(() => _connection!.LastOpened!.Written > SubgroupStream.MaxPartLength); // From here on, nothing more is taken.
         Task ending = track.DisposeAsync().AsTask(); // Which waits for all of them.
         _time.Advance(track.SubscriberTimeout);
 

@@ -3,22 +3,24 @@ using System.Diagnostics.CodeAnalysis;
 namespace MoQT.NET;
 
 /// <summary>
-/// Sends what an application publishes to one subscriber. Each group has a queue of its own, and by default, they take turns.
+/// Sends what an application publishes to one subscriber. Each group has a queue of its own, or one for each subgroup, and by default, they take turns.
 /// The track's lock protects everything here but the asynchronous methods.
 /// </summary>
 [SuppressMessage("Design", "CA1001", Justification = "A timer that isn't set has nothing to dispose of.")]
 internal sealed class TrackSubscriber
 {
-    private const int ObjectCost = 100; // Roughly what an object takes besides its payload, and a group besides its objects.
+    private const int ObjectCost = 100; // Roughly what an object takes besides its payload, and a stream besides its objects.
     private const int GroupCost = 2 << 10;
 
-    private readonly Dictionary<GroupWriter, (GroupQueue Queue, Task Sending)> _groups = [];
-    private readonly List<GroupQueue> _turns = []; // Those with objects that wait and aren't on their way. The one that started first can send.
+    private readonly Dictionary<SubgroupWriter, (GroupQueue Queue, Task Sending)> _groups = [];
+    private readonly List<GroupQueue> _turns = []; // Those with objects that wait and aren't on their way. In their order, and the first one can send.
     private readonly TaskCompletionSource<Publication?> _publication = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly PublishedTrack _track;
     private readonly CancellationTokenSource _asking;
     private readonly ITimer _timer;
-    private GroupQueue? _lastGroup;
+    private readonly Dictionary<ulong, (int Open, (byte Priority, long Group, ulong Subgroup) Order)> _numbers = []; // Of the subgroups that are open, with the last one's place.
+    private Task _lastStarted = Task.CompletedTask;
+    private long _count;
     private TaskCompletionSource? _room;
     private long _waiting;
     private int _largest; // One object can go over the limit, because its group would never arrive if it was given up for the next one.
@@ -62,17 +64,22 @@ internal sealed class TrackSubscriber
     /// <summary>Starts sending what waits by now. Without a publication, all of it is dropped.</summary>
     public void Start(Publication? publication) => _publication.SetResult(publication);
 
-    public void Add(GroupWriter group, QueuedObject item)
+    public void Add(SubgroupWriter subgroup, QueuedObject item)
     {
-        if (!_groups.TryGetValue(group, out (GroupQueue Queue, Task) open))
+        if (!_groups.TryGetValue(subgroup, out (GroupQueue Queue, Task) open))
         {
-            GroupQueue queue = _lastGroup = new(_track.Time, _lastGroup?.Started) { Number = _lastGroup?.Number + 1 ?? 0 };
-            open = _groups[group] = (queue, SendAsync(group, queue));
+            GroupQueue queue = new(_track.Time) { Order = FindPlace(subgroup), Number = _count++, Earlier = _lastStarted };
+            _lastStarted = queue.Started;
+            open = _groups[subgroup] = (queue, SendAsync(subgroup, queue));
         }
 
         while (_track.IsLive && _waiting - _largest >= _track.MaxSubscriberBuffer)
         {
-            GiveUp(_groups.Where(group => group.Value.Queue.Cost > 0).MinBy(group => group.Key.Id).Value.Queue);
+            ulong oldest = _groups.Where(open => open.Value.Queue.Cost > 0).Min(open => open.Key.Group.Id);
+            foreach ((_, (GroupQueue queue, _)) in _groups.Where(open => open.Key.Group.Id == oldest))
+            {
+                GiveUp(queue);
+            }
         }
 
         open.Queue.Waiting++;
@@ -80,7 +87,7 @@ internal sealed class TrackSubscriber
         {
             open.Queue.TakesTurns = true;
             int index = _turns.Count;
-            while (index > 0 && _turns[index - 1].Number > open.Queue.Number)
+            while (index > 0 && (_turns[index - 1].Order, _turns[index - 1].Number).CompareTo((open.Queue.Order, open.Queue.Number)) > 0)
             {
                 index--;
             }
@@ -99,9 +106,9 @@ internal sealed class TrackSubscriber
         !_publication.Task.IsCompletedSuccessfully || _publication.Task.Result?.TrySend(item) != false;
 
     /// <summary>From here on, the group itself waits too. Before, an application with many open groups would wait for itself.</summary>
-    public void End(GroupWriter group)
+    public void End(SubgroupWriter subgroup)
     {
-        if (_groups.TryGetValue(group, out (GroupQueue Queue, Task) open))
+        if (_groups.TryGetValue(subgroup, out (GroupQueue Queue, Task) open))
         {
             Take(open.Queue, GroupCost);
             open.Queue.End();
@@ -111,9 +118,9 @@ internal sealed class TrackSubscriber
     /// <summary>Ends all groups. The result completes when all of them have arrived.</summary>
     public Task EndGroups()
     {
-        foreach (GroupWriter group in _groups.Keys)
+        foreach (SubgroupWriter subgroup in _groups.Keys)
         {
-            End(group);
+            End(subgroup);
         }
 
         _room?.TrySetResult();
@@ -125,8 +132,17 @@ internal sealed class TrackSubscriber
     /// <summary>Returns null if a group can send its next object now. Otherwise, the result completes when it can, or when it was given up.</summary>
     public Task? WaitForTurn(GroupQueue queue)
     {
-        if (_track.GroupScheduling == GroupScheduling.SideBySide || queue.GivenUp.IsCompleted || _turns[0] == queue
-            || _publication.Task.Result is null or { WantsNewestFirst: true })
+        if (queue.GivenUp.IsCompleted) // This comes first, because the subscriber may not have answered yet then.
+        {
+            return null;
+        }
+
+        if (_track.GroupScheduling == GroupScheduling.SideBySide || _publication.Task.Result is null or { WantsNewestFirst: true })
+        {
+            return queue.Earlier.IsCompleted ? null : queue.Earlier; // Without turns, this is what makes a later group get a later stream.
+        }
+
+        if (_turns[0] == queue)
         {
             return null;
         }
@@ -156,11 +172,20 @@ internal sealed class TrackSubscriber
         }
     }
 
-    public void OnSent(GroupWriter group)
+    public void OnSent(SubgroupWriter subgroup)
     {
-        if (_groups.Remove(group, out (GroupQueue Queue, Task) sent))
+        if (_groups.Remove(subgroup, out (GroupQueue Queue, Task) sent))
         {
             Free(sent.Queue, GroupCost);
+            (int open, (byte, long, ulong) order) = _numbers[subgroup.Id];
+            if (open == 1)
+            {
+                _numbers.Remove(subgroup.Id);
+            }
+            else
+            {
+                _numbers[subgroup.Id] = (open - 1, order);
+            }
         }
     }
 
@@ -215,6 +240,22 @@ internal sealed class TrackSubscriber
             _isTiming = true;
             _timer.Change(_track.SubscriberTimeout, Timeout.InfiniteTimeSpan); // Once is enough, because it looks again when it goes off.
         }
+    }
+
+    /// <summary>
+    /// Section "Scheduling Algorithm": the priority counts first, then the group, and then the subgroup. But of those with the same subgroup number, one that
+    /// was started later never goes first. A subscriber can read them one after another, and would wait for the earlier one while that waits for its turn.
+    /// </summary>
+    private (byte Priority, long Group, ulong Subgroup) FindPlace(SubgroupWriter subgroup)
+    {
+        (byte, long, ulong) order = (subgroup.Priority, subgroup.Group.Order!.Value, subgroup.Id);
+        if (_numbers.TryGetValue(subgroup.Id, out (int Open, (byte, long, ulong) Order) earlier) && order.CompareTo(earlier.Order) < 0)
+        {
+            order = earlier.Order;
+        }
+
+        _numbers[subgroup.Id] = (earlier.Open + 1, order);
+        return order;
     }
 
     /// <summary>A group that was given up doesn't take any room, because what still comes of it is dropped at once.</summary>
@@ -272,16 +313,16 @@ internal sealed class TrackSubscriber
         }
     }
 
-    private async Task SendAsync(GroupWriter group, GroupQueue queue)
+    private async Task SendAsync(SubgroupWriter subgroup, GroupQueue queue)
     {
         await Task.WhenAny(_publication.Task, queue.GivenUp).ConfigureAwait(false);
         Publication? publication = queue.GivenUp.IsCompleted ? null : await _publication.Task.ConfigureAwait(false);
         await queue.SendAsync(
             first => publication?.OpenSubgroup(
-                group.Id, priority: _track.Priority, startsSubgroup: first.Id == 0, endsGroup: true, onPartSent: length => _track.OnPartSent(this, length)),
+                subgroup.Group.Id, subgroup.Id, subgroup.Priority, startsSubgroup: first.StartsSubgroup, endsGroup: subgroup.Group.Others.Count == 0, onPartSent: length => _track.OnPartSent(this, length)),
             item => _track.OnSent(this, queue, item),
             () => _track.WaitForTurn(this, queue),
             () => _track.OnWriting(this, queue)).ConfigureAwait(false);
-        _track.OnSent(this, group);
+        _track.OnSent(this, subgroup);
     }
 }

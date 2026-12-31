@@ -18,7 +18,7 @@ public class SubgroupTests
     [InlineData(true, "310705" + "040002aabb" + "00020e100161" + "06000000" + "00000003")]
     public async Task Objects_are_written_one_after_another(bool hasProperties, string expected)
     {
-        var writer = new SubgroupWriter(await OpenAsync(), Header(hasProperties));
+        var writer = new SubgroupStream(await OpenAsync(), Header(hasProperties));
 
         await writer.WriteAsync(4, new byte[] { 0xaa, 0xbb });
         await writer.WriteAsync(5, new byte[] { 0x61 }, properties: hasProperties ? new byte[] { 0x0e, 0x10 } : null);
@@ -34,7 +34,7 @@ public class SubgroupTests
     {
         byte[] big = new byte[100_000];
         new Random(22).NextBytes(big);
-        var writer = new SubgroupWriter(await OpenAsync(), Header(hasProperties: true));
+        var writer = new SubgroupStream(await OpenAsync(), Header(hasProperties: true));
         Task writing = WriteAsync();
         SubgroupReader reader = await AcceptAsync();
         byte[] buffer = new byte[big.Length];
@@ -139,7 +139,7 @@ public class SubgroupTests
     [Fact]
     public async Task An_object_has_to_come_after_the_last_one()
     {
-        var writer = new SubgroupWriter(await OpenAsync(), Header(hasProperties: false));
+        var writer = new SubgroupStream(await OpenAsync(), Header(hasProperties: false));
         await writer.WriteAsync(4, default);
 
         await Assert.ThrowsAsync<OverflowException>(async () => await writer.WriteAsync(4, default));
@@ -156,7 +156,7 @@ public class SubgroupTests
     {
         int writes = 0;
         int sent = 0;
-        var writer = new SubgroupWriter(new TestStream([], atATime: 0, _ => writes++), Header(hasProperties: false), length => sent += length);
+        var writer = new SubgroupStream(new TestStream([], atATime: 0, _ => writes++), Header(hasProperties: false), length => sent += length);
 
         await writer.WriteAsync(0, new byte[size]);
 
@@ -177,7 +177,7 @@ public class SubgroupTests
 
         for (int i = 0; i < Groups; i++)
         {
-            var writer = new SubgroupWriter(stream, Header(hasProperties: false));
+            var writer = new SubgroupStream(stream, Header(hasProperties: false));
             await writer.WriteAsync(0, payload);
             await writer.EndAsync();
         }
@@ -192,7 +192,7 @@ public class SubgroupTests
 #endif
     public async Task Writing_objects_allocates_nothing()
     {
-        var writer = new SubgroupWriter(new TestStream([], atATime: 0), Header(hasProperties: true));
+        var writer = new SubgroupStream(new TestStream([], atATime: 0), Header(hasProperties: true));
         byte[] payload = new byte[100];
         long before = GC.GetAllocatedBytesForCurrentThread();
 
