@@ -2,9 +2,10 @@
 
 These compare MoQT.NET with three other MoQT libraries on one machine. Every library gets the same settings, because their defaults differ a lot. [The programs and settings](../benchmarks/README.md) are in this repository, so you can run them yourself.
 
-- **MoQT.NET is fastest with small objects:** about 2.5 to 3 times as many as the others for one subscriber, and about 2 to 2.5 times for 25.
-- **It's also fastest with video for one subscriber,** but it uses more processors for that. For the same processor time, the libraries are about equal.
-- **With 25 subscribers or a long line, video is about as fast in all of them.**
+- **With two processors for each side, MoQT.NET is fastest with small objects:** about 2.5 to 3 times as many as the others for one subscriber, and about 2 to 2.5 times for 25.
+- **It's also fastest with video for one subscriber,** but it uses more processor time for that.
+- **With one processor for each side, cloudflare/moq-rs is fastest nearly everywhere.** MoQT.NET loses the most there, partly because .NET takes longer to reach full speed.
+- **With 25 subscribers or a long line, video is about as fast in all of them** with two processors.
 - **cloudflare/moq-rs has the lowest delay for live audio,** and needs the least processor time for a steady stream.
 - **For live video over a line that loses packets, choose `Bbr`.** MoQT.NET's default, `Cubic`, falls far behind there.
 
@@ -35,6 +36,25 @@ MoQT.NET and mengelbart/moqtransport use draft 23 here, moq-dev/moq draft 22 and
 | Small objects to 25 subscribers, up to 1.6 MB ahead, a second for each | 58,800 | 63,000 | 60,800 |
 | Video, Mbit/s | 5,781 | 6,130 | 6,108 |
 | Video to 25 subscribers, Mbit/s for each | 309 | 290 | 284 |
+
+## With one processor for each side
+
+The settings are the same as above, but the publisher has one processor, and so have the subscribers.
+
+| | MoQT.NET | moq-dev/moq | cloudflare/moq-rs | mengelbart/moqtransport |
+|---|---:|---:|---:|---:|
+| Small objects, up to 1.6 MB ahead, a second | 368,000 | 450,000 | **592,000** | 364,000 |
+| Small objects, up to 400 kB ahead, a second | 335,000 | 442,000 | **526,000** | 353,000 |
+| Small objects to 25 subscribers, up to 1.6 MB ahead, a second for each | 18,600 | 15,200 | 20,000 | - |
+| Small objects to 25 subscribers, up to 400 kB ahead, a second for each | 20,000 | 15,000 | 20,200 | - |
+| Video, Mbit/s | 3,934 | 4,235 | **6,984** | 5,007 |
+| Video to 25 subscribers, Mbit/s for each | 156 | 151 | **202** | - |
+| Video over 200 Mbit/s with a 100 ms round trip, Mbit/s | 192 | 190 | 192 | 192 |
+| Live audio to 100 subscribers, delay in ms (p99) | 11.6 | 10.2 | **4.2** | - |
+
+- MoQT.NET varied most: from 312,000 to 685,000 small objects a second in the first row.
+- One of MoQT.NET's five video runs stopped, because nothing arrived any more. The figure is the median of the other four. We're looking into the reason.
+- .NET improves the code while it runs, which takes longer with one processor. In a single longer run, MoQT.NET started at 180,000 small objects a second and reached about 550,000 to 630,000 after 9 seconds. These figures are from before that.
 
 ## With BBR
 
@@ -115,7 +135,7 @@ cloudflare/moq-rs kept its sessions in the last test. These tracks were complete
 
 ## How it was measured
 
-- The machine was a virtual one with 4 processors (Intel Xeon, 2.3 GHz) and 16 GB of memory, with Ubuntu 24.04 and .NET 10. The publisher had two processors, and the subscribers the other two.
+- The machine was a virtual one with 4 processors (Intel Xeon, 2.3 GHz) and 16 GB of memory, with Ubuntu 24.04 and .NET 10. The publisher had two processors, and the subscribers the other two, except where it says one.
 - Everything ran on this one machine. The lines with a delay, a limit or losses were simulated.
 - Each figure is the median of 5 runs, or of 10 for live video with loss. Nine out of ten runs were within 13% of their median, but a few were much further off, mostly small objects with 25 subscribers or with cloudflare/moq-rs. Don't read much into small differences.
 - Some things can't be the same for all libraries. The [list](../benchmarks/README.md#settings) says which.
