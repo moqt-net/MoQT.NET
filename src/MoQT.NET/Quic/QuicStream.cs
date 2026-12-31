@@ -154,21 +154,28 @@ internal sealed class QuicStream : ITransportStream
     private static unsafe int OnEvent(nint handle, nint context, MsQuic.StreamEvent* e)
     {
         var self = (QuicStream)GCHandle.FromIntPtr(context).Target!;
+
+        // The thread that opens a stream or writes still holds the lock when these events come, if MsQuic is quick.
+        // With one processor that happens nearly every time, and waiting would take longer than the work. They don't need it.
+        switch (e->Type)
+        {
+            case MsQuic.StreamEvent.StartComplete when (e->StartFlags & MsQuic.StreamEvent.PeerAcceptedFlag) != 0:
+            case MsQuic.StreamEvent.PeerAccepted:
+                ushort priority = self._priority; // Set here because MsQuic would make any other thread wait for this one.
+                MsQuic.Api->SetParam(handle, MsQuic.StreamPriority, sizeof(ushort), &priority);
+                self._started.TrySetResult();
+                return 0;
+            case MsQuic.StreamEvent.SendComplete:
+                self.FinishWrite(canceled: e->SendCanceled != 0);
+                return 0;
+        }
+
         lock (self._lock)
         {
             switch (e->Type)
             {
-                case MsQuic.StreamEvent.StartComplete when (e->StartFlags & MsQuic.StreamEvent.PeerAcceptedFlag) != 0:
-                case MsQuic.StreamEvent.PeerAccepted:
-                    ushort priority = self._priority; // Set here because MsQuic would make any other thread wait for this one.
-                    MsQuic.Api->SetParam(handle, MsQuic.StreamPriority, sizeof(ushort), &priority);
-                    self._started.TrySetResult();
-                    break;
                 case MsQuic.StreamEvent.Receive:
                     return self.OnReceive(&e->Received);
-                case MsQuic.StreamEvent.SendComplete:
-                    self.FinishWrite(canceled: e->SendCanceled != 0);
-                    break;
                 case MsQuic.StreamEvent.PeerSendShutdown:
                     self._readToEnd = true;
                     self._readingEnded.TrySetResult();
@@ -293,10 +300,11 @@ internal sealed class QuicStream : ITransportStream
 
     private unsafe void CloseMarker()
     {
-        if (_marker != 0)
+        nint marker = _marker;
+        _marker = 0; // First, because closing one that MsQuic hasn't ended yet brings its last event at once, before the call returns.
+        if (marker != 0)
         {
-            MsQuic.Api->StreamClose(_marker);
-            _marker = 0;
+            MsQuic.Api->StreamClose(marker);
         }
     }
 
@@ -312,6 +320,7 @@ internal sealed class QuicStream : ITransportStream
         _morePinned.Dispose();
     }
 
+    /// <summary>Runs without the lock. Nothing else touches the write until it's finished, apart from <see cref="_writeError"/>, which can come at any time.</summary>
     private void FinishWrite(bool canceled)
     {
         Unpin();
@@ -340,9 +349,10 @@ internal sealed class QuicStream : ITransportStream
             DropUnread();
         }
 
+        nint handle = _handle;
+        _handle = 0; // Before the marker's last event, which would open another one otherwise. That one's event would come when this object is gone.
         CloseMarker();
-        MsQuic.Api->StreamClose(_handle);
-        _handle = 0;
+        MsQuic.Api->StreamClose(handle);
         _self.Free();
         var ended = new QuicException("The stream has ended.", isClosedByPeer ? e->ConnectionErrorCode : null)
         {
