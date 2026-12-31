@@ -2,10 +2,9 @@ using System.Threading.Channels;
 
 namespace MoQT.NET;
 
-/// <summary>The objects of one group that wait for one subscriber.</summary>
+/// <summary>The objects of one group that wait for one subscriber, or those of one of its subgroups.</summary>
 /// <param name="time">What the track's limits are measured with.</param>
-/// <param name="earlier">Completes when the stream of the group before this one has been started, so that this one gets a later stream.</param>
-internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
+internal sealed class GroupQueue(TimeProvider time)
 {
     private readonly Lock _lock = new();
     private readonly Channel<QueuedObject> _objects = Channel.CreateUnbounded<QueuedObject>(new() { SingleReader = true });
@@ -20,8 +19,14 @@ internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
     /// <summary>Completes when the group has its stream or doesn't need one. The stream may still wait for room.</summary>
     public Task Started => _started.Task;
 
-    /// <summary>A group that started later has a higher one.</summary>
+    /// <summary>What goes first has a lower one.</summary>
+    public (byte Priority, long Group, ulong Subgroup) Order { get; init; }
+
+    /// <summary>One that started later has a higher one. It counts if the <see cref="Order"/> is the same.</summary>
     public long Number { get; init; }
+
+    /// <summary>Completes when the one that came before this has <see cref="Started"/>.</summary>
+    public Task Earlier { get; init; } = Task.CompletedTask;
 
     /// <summary>How much of the subscriber's room it takes. The track's lock protects this, and what follows.</summary>
     public long Cost { get; set; }
@@ -80,7 +85,6 @@ internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
                 {
                     Start(open(item));
                     hasStarted = true;
-                    await (earlier ?? Task.CompletedTask).ConfigureAwait(false);
                 }
 
                 if (_sender?.HasUnsent != true && waitForTurn?.Invoke() is { } turn)
@@ -88,14 +92,14 @@ internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
                     await turn.ConfigureAwait(false);
                 }
 
-                writing = _sender?.WriteAsync(item.Id, item.Payload, waited: time.GetElapsedTime(item.Since), moreFollows: _objects.Reader.TryPeek(out _)) ?? ValueTask.CompletedTask;
+                writing = _sender?.WriteAsync(item.Id, item.Payload, item.Status, waited: time.GetElapsedTime(item.Since), moreFollows: _objects.Reader.TryPeek(out _)) ?? ValueTask.CompletedTask;
             }
             finally
             {
                 _started.TrySetResult(); // By now, the stream has its place among the others. If this failed, they don't have to wait either.
             }
 
-            if (!writing.IsCompleted && item.Payload.Length <= SubgroupWriter.MaxPartLength)
+            if (!writing.IsCompleted && item.Payload.Length <= SubgroupStream.MaxPartLength)
             {
                 onWriting?.Invoke();
             }

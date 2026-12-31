@@ -10,7 +10,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     private readonly CancellationTokenSource _giveUp = CancellationTokenSource.CreateLinkedTokenSource(publication.Over);
     private ITimer? _timer; // The source's own can't have another clock.
     private ITransportStream? _stream;
-    private SubgroupWriter? _writer;
+    private SubgroupStream? _writer;
     private CancellationTokenRegistration _cutOff;
     private ulong? _objectTimeout;
     private ulong? _subgroupTimeout;
@@ -22,11 +22,11 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     /// <summary>After the end, this completes when everything has arrived or was given up.</summary>
     public Task Arrived => _ending ?? Task.CompletedTask;
 
-    /// <inheritdoc cref="SubgroupWriter.HasUnsent"/>
+    /// <inheritdoc cref="SubgroupStream.HasUnsent"/>
     public bool HasUnsent => _writer?.HasUnsent == true;
 
     /// <summary>
-    /// Sends an object, as <see cref="SubgroupWriter.WriteAsync"/> does. Nothing happens if the subscriber doesn't want it.
+    /// Sends an object, as <see cref="SubgroupStream.WriteAsync"/> does. Nothing happens if the subscriber doesn't want it.
     /// If the track is live and the object waits too long, it's given up, and so is the rest of the subgroup.
     /// Before this call, it can have <paramref name="waited"/> already. If it leaves together with the next one, the time goes on until then.
     /// </summary>

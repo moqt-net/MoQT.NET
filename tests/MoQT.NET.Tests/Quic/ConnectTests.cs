@@ -285,6 +285,36 @@ public sealed class ConnectTests : IAsyncDisposable
         Assert.Equal(groups.Order(), groups);
     }
 
+    // Drafts 18, 22 and 23, section "Subgroups". The parts have more bytes than a stream can take at once.
+    [Fact]
+    public async Task Subgroups_arrive_side_by_side()
+    {
+        var published = new PublishedTrack(new(["a"], "b"));
+        (MoqtSession client, MoqtSession server, Subscription subscription) = await SubscribeAsync(published);
+        await using MoqtSession subscriber = client;
+        await using MoqtSession publisher = server;
+        Task<List<MoqtObject>> reading = new SubscribedTrack(subscription).Select(item => item with { Payload = item.Payload.ToArray() }).ToListAsync(Cancel).AsTask();
+        for (int i = 0; i < 20; i++)
+        {
+            await using GroupWriter group = published.StartGroup();
+            SubgroupWriter extra = group.StartSubgroup(priority: 200);
+            for (byte j = 0; j < 20; j++)
+            {
+                await (j % 2 == 0 ? group.Main : extra).WriteAsync(Enumerable.Repeat(j, 50_000).ToArray(), Cancel);
+            }
+        }
+
+        await published.DisposeAsync();
+        List<MoqtObject> objects = await reading;
+
+        Assert.Equal(400, objects.Count);
+        Assert.All(objects, item => Assert.Equal((item.Id % 2, 50_000, false), (item.Subgroup, item.Payload.Length, item.Payload.Span.ContainsAnyExcept((byte)item.Id))));
+        foreach (IGrouping<ulong, MoqtObject> part in objects.GroupBy(item => item.Subgroup))
+        {
+            Assert.Equal(part.OrderBy(item => (item.Group, item.Id)).Select(item => (item.Group, item.Id)), part.Select(item => (item.Group, item.Id)));
+        }
+    }
+
     [Theory]
     [InlineData("moqt")]
     [InlineData("https")]

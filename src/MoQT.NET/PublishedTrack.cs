@@ -15,6 +15,7 @@ public sealed class PublishedTrack : IAsyncDisposable
     private readonly List<TrackSubscriber> _subscribers = [];
     private readonly Stack<QueuedObject> _idle = [];
     private ulong _nextGroup = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); // Section "Group IDs": they go up, also after a restart.
+    private long _nextOrder;
     private Location? _largest;
     private bool _isOver;
 
@@ -101,7 +102,7 @@ public sealed class PublishedTrack : IAsyncDisposable
             ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
             field = value;
         }
-    } = SubgroupWriter.MaxPartLength;
+    } = SubgroupStream.MaxPartLength;
 
     /// <summary>For how many objects the track keeps the memory, to use it again. The default is 16, and with 0 each object gets new memory.</summary>
     public int MaxRetainedBuffers
@@ -226,12 +227,35 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     }
 
-    internal void Send(GroupWriter group, ReadOnlySpan<byte> payload)
+    internal SubgroupWriter StartSubgroup(GroupWriter group, byte? priority)
     {
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_isOver, this);
             ObjectDisposedException.ThrowIf(group.HasEnded, group);
+            if (group.NextId > 0)
+            {
+                // Its stream's header has said that the last object of the group is there.
+                throw new InvalidOperationException("Subgroups have to be started before the group's first object is written.");
+            }
+
+            var subgroup = new SubgroupWriter(this, group, (ulong)group.Others.Count + 1, priority ?? Priority);
+            group.Others.Add(subgroup);
+            return subgroup;
+        }
+    }
+
+    internal void Send(SubgroupWriter subgroup, ReadOnlySpan<byte> payload, ObjectStatus status = ObjectStatus.Normal)
+    {
+        lock (_lock)
+        {
+            GroupWriter group = subgroup.Group;
+            ObjectDisposedException.ThrowIf(_isOver, this);
+            ObjectDisposedException.ThrowIf(group.HasEnded, group);
+            ObjectDisposedException.ThrowIf(subgroup.HasEnded, subgroup);
+            bool startsSubgroup = !subgroup.HasStarted;
+            subgroup.HasStarted = true;
+            group.Order ??= _nextOrder++;
             var location = new Location(group.Id, group.NextId++);
             _largest = _largest is { } last && last.IsAtLeast(location) ? last : location;
             if (_subscribers.Count == 0)
@@ -240,10 +264,10 @@ public sealed class PublishedTrack : IAsyncDisposable
             }
 
             QueuedObject item = _idle.TryPop(out QueuedObject? idle) ? idle : new();
-            item.Fill(location.Object, payload, Time.GetTimestamp(), uses: _subscribers.Count);
+            item.Fill(location.Object, payload, Time.GetTimestamp(), uses: _subscribers.Count, startsSubgroup, status);
             foreach (TrackSubscriber subscriber in _subscribers)
             {
-                subscriber.Add(group, item);
+                subscriber.Add(subgroup, item);
             }
         }
     }
@@ -252,10 +276,31 @@ public sealed class PublishedTrack : IAsyncDisposable
     {
         lock (_lock)
         {
-            if (!group.HasEnded)
+            if (group.HasEnded)
             {
-                group.HasEnded = true;
-                _subscribers.ForEach(subscriber => subscriber.End(group));
+                return;
+            }
+
+            if (group is { Others.Count: > 0, NextId: > 0 } && !_isOver)
+            {
+                // Section "Object Status": without subgroups, the only stream says in its header that it has the last object. Here, any of them can have it.
+                Send(group.Main, payload: default, ObjectStatus.EndOfGroup);
+            }
+
+            End(group.Main);
+            group.Others.ForEach(End);
+            group.HasEnded = true;
+        }
+    }
+
+    internal void End(SubgroupWriter subgroup)
+    {
+        lock (_lock)
+        {
+            if (!subgroup.HasEnded)
+            {
+                subgroup.HasEnded = true;
+                _subscribers.ForEach(subscriber => subscriber.End(subgroup));
             }
         }
     }
@@ -296,11 +341,11 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     }
 
-    internal void OnSent(TrackSubscriber subscriber, GroupWriter group)
+    internal void OnSent(TrackSubscriber subscriber, SubgroupWriter subgroup)
     {
         lock (_lock)
         {
-            subscriber.OnSent(group);
+            subscriber.OnSent(subgroup);
         }
     }
 

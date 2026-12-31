@@ -10,6 +10,11 @@ internal sealed class QueuedObject
 
     public ReadOnlyMemory<byte> Payload { get; private set; }
 
+    public ObjectStatus Status { get; private set; }
+
+    /// <summary>Whether it's the first object of its subgroup.</summary>
+    public bool StartsSubgroup { get; private set; }
+
     /// <summary>When it started to wait, as a timestamp of <see cref="System.Diagnostics.Stopwatch"/>.</summary>
     public long Since { get; private set; }
 
@@ -20,7 +25,9 @@ internal sealed class QueuedObject
     /// <param name="payload">What to copy.</param>
     /// <param name="since">When it started to wait.</param>
     /// <param name="uses">How many times <see cref="Release"/> will be called.</param>
-    public void Fill(ulong id, ReadOnlySpan<byte> payload, long since, int uses)
+    /// <param name="startsSubgroup">Whether it's the first object of its subgroup.</param>
+    /// <param name="status">What it says about its group.</param>
+    public void Fill(ulong id, ReadOnlySpan<byte> payload, long since, int uses, bool startsSubgroup = true, ObjectStatus status = ObjectStatus.Normal)
     {
         if (_bytes.Length < payload.Length)
         {
@@ -28,7 +35,7 @@ internal sealed class QueuedObject
         }
 
         payload.CopyTo(_bytes);
-        (Id, Payload, Since, _uses) = (id, _bytes.AsMemory(0, payload.Length), since, uses);
+        (Id, Payload, Since, _uses, StartsSubgroup, Status) = (id, _bytes.AsMemory(0, payload.Length), since, uses, startsSubgroup, status);
     }
 
     /// <summary>Returns true if nobody needs it any more.</summary>
