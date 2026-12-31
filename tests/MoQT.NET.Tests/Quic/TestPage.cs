@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using MoQT.NET.Quic;
 using MoQT.NET.Tests.WebTransport;
 using MoQT.NET.WebTransport;
@@ -10,14 +9,10 @@ internal sealed record TestPage(QuicConnection Quic, WebTransportConnection Sess
 {
     public const string Origin = "https://example.com";
 
-    /// <summary>Connects with HTTP/3, which our own clients can't offer yet.</summary>
     public static async Task<TestPage> ConnectAsync(MoqtListener listener, string trustedFile)
     {
-        var http = new MoqtDraft22();
-        AlpnOf(http) = GC.AllocateUninitializedArray<byte>(HttpConnection.Alpn.Length, pinned: true);
-        HttpConnection.Alpn.CopyTo(AlpnOf(http));
-        MoqtOptions options = new() { Drafts = [http], TrustedCertificateFile = trustedFile };
-        QuicConnection quic = await QuicConnection.ConnectAsync("localhost", (ushort)listener.Port, options, TestContext.Current.CancellationToken);
+        MoqtOptions options = new() { TrustedCertificateFile = trustedFile };
+        QuicConnection quic = await QuicConnection.ConnectAsync("localhost", (ushort)listener.Port, options, TestContext.Current.CancellationToken, overHttp: true);
         Assert.True(quic.IsHttp);
         return new(quic, new(quic, new(), (_, _, _, _) => throw new InvalidOperationException()));
     }
@@ -37,7 +32,4 @@ internal sealed record TestPage(QuicConnection Quic, WebTransportConnection Sess
         (":protocol", "webtransport"),
         ("origin", Origin),
         ("wt-available-protocols", $"\"moqt-{draft.Number}\""));
-
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_alpn")]
-    private static extern ref byte[] AlpnOf(MoqtDraft draft);
 }

@@ -24,14 +24,17 @@ public sealed class ConnectTests : IAsyncDisposable
     }
 
     // Section "Native QUIC": "the `authority`, `path-abempty` and `query` portions of the URI are transmitted in Setup Options".
-    [Fact]
-    public async Task A_client_names_the_parts_of_the_uri_and_speaks_the_newest_draft()
+    // Section "WebTransport": "The client sends an extended CONNECT request to this URI", with https as the scheme.
+    [Theory]
+    [InlineData("moqt")]
+    [InlineData("https")]
+    public async Task A_client_names_the_parts_of_the_uri_and_speaks_the_newest_draft(string scheme)
     {
-        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri("/app?room=1#here"), new() { TrustedCertificateFile = _trustedFile }, Cancel);
+        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri("/app?room=1#here", scheme), new() { TrustedCertificateFile = _trustedFile }, Cancel);
         await using MoqtSession server = await AcceptAsync();
         await using MoqtSession client = await connecting;
 
-        Assert.Equal($"moqt://localhost:{_listener.Port}/app?room=1", server.RequestedAddress?.AbsoluteUri);
+        Assert.Equal($"{scheme}://localhost:{_listener.Port}/app?room=1", server.RequestedAddress?.AbsoluteUri);
         Assert.Equal(MoqtDraft.Draft23, client.Draft);
     }
 
@@ -60,10 +63,12 @@ public sealed class ConnectTests : IAsyncDisposable
     }
 
     // Section "Termination": without an error, the code is NO_ERROR, which is 0x0.
-    [Fact]
-    public async Task Disposing_of_a_session_ends_it_for_both_sides()
+    [Theory]
+    [InlineData("moqt")]
+    [InlineData("https")]
+    public async Task Disposing_of_a_session_ends_it_for_both_sides(string scheme)
     {
-        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri(), new() { TrustedCertificateFile = _trustedFile }, Cancel);
+        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri(scheme: scheme), new() { TrustedCertificateFile = _trustedFile }, Cancel);
         await using MoqtSession server = await AcceptAsync();
         MoqtSession client = await connecting;
 
@@ -75,10 +80,12 @@ public sealed class ConnectTests : IAsyncDisposable
     }
 
     // Section "PUBLISH_DONE": TRACK_ENDED is 0x2.
-    [Fact]
-    public async Task Nothing_is_lost_when_a_track_and_then_its_session_are_disposed_of()
+    [Theory]
+    [InlineData("moqt")]
+    [InlineData("https")]
+    public async Task Nothing_is_lost_when_a_track_and_then_its_session_are_disposed_of(string scheme)
     {
-        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri(), new() { TrustedCertificateFile = _trustedFile }, Cancel);
+        Task<MoqtSession> connecting = MoqtSession.ConnectAsync(Uri(scheme: scheme), new() { TrustedCertificateFile = _trustedFile }, Cancel);
         await using MoqtSession server = await AcceptAsync();
         Task<PublishDoneStatus?> receiving;
         long received = 0;
@@ -278,13 +285,15 @@ public sealed class ConnectTests : IAsyncDisposable
         Assert.Equal(groups.Order(), groups);
     }
 
-    [Fact]
-    public async Task A_certificate_that_nobody_trusts_is_a_moqt_error() =>
-        Assert.Null((await Assert.ThrowsAnyAsync<MoqtException>(() => MoqtSession.ConnectAsync(Uri(), cancellationToken: Cancel))).ErrorCode);
+    [Theory]
+    [InlineData("moqt")]
+    [InlineData("https")]
+    public async Task A_certificate_that_nobody_trusts_is_a_moqt_error(string scheme) =>
+        Assert.Null((await Assert.ThrowsAnyAsync<MoqtException>(() => MoqtSession.ConnectAsync(Uri(scheme: scheme), cancellationToken: Cancel))).ErrorCode);
 
     // Section "MOQT URI Scheme". A mistake in the call comes from the task, like any other error.
     [Theory]
-    [InlineData("https://localhost")]
+    [InlineData("http://localhost")]
     [InlineData("moqt:///app")]
     [InlineData("localhost")]
     [InlineData(null)]
@@ -297,7 +306,7 @@ public sealed class ConnectTests : IAsyncDisposable
         await Assert.ThrowsAnyAsync<ArgumentException>(() => connecting);
     }
 
-    private Uri Uri(string rest = "") => new($"moqt://localhost:{_listener.Port}{rest}");
+    private Uri Uri(string rest = "", string scheme = "moqt") => new($"{scheme}://localhost:{_listener.Port}{rest}");
 
     private async Task<(MoqtSession Client, MoqtSession Server, Subscription Subscription)> SubscribeAsync(PublishedTrack published)
     {

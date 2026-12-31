@@ -10,4 +10,5 @@ internal enum ParameterScope
     SubscriptionUpdate,
     SubscriptionUpdateOk,
     Fill,
+    SubscribeNamespace,
 }

@@ -33,6 +33,7 @@ await foreach (MoqtObject item in track)
 }
 ```
 
+- With `https://` in place of `moqt://`, the same goes over WebTransport. Use it for a server that doesn't take plain QUIC. Both need UDP.
 - `item.Payload` is only valid until the loop goes on, because its memory is used again. Copy what you want to keep.
 - Read all the time. What isn't read holds the publisher back, in the end for all tracks of the session.
 - For objects that are too large to have in memory, use `ReadSubgroupsAsync` in place of the loop. Read its groups in order or side by side, because one that you leave unread can keep newer ones from arriving.
@@ -85,6 +86,16 @@ internal sealed class CameraHandler(PublishedTrack video) : MoqtHandler
 Each session gets a handler of its own. `session.RequestedAddress` is the address that the client asked for, which is a good place for a token. Check it before you accept anything, and don't log it.
 
 To take tracks that clients offer, set `AcceptsOffers` in the options and read `session.ReadOffersAsync()`.
+
+Some players first ask which namespaces there are, and only then subscribe. Set `Namespaces` in the options to answer them:
+
+```csharp
+var namespaces = new PublishedNamespaces();
+namespaces.Add("cameras", "garden"); // For all tracks in it. It can change at any time.
+var options = new MoqtOptions { Namespaces = namespaces };
+```
+
+Every client can see the whole list, so leave out what only some may know.
 
 Without ASP.NET Core, `MoqtListener` hands out the sessions:
 
@@ -143,6 +154,7 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 |---|---|---|
 | `Drafts` | The versions of MoQT to offer. Both sides use the newest one that they share. | 23, 22 and 18 |
 | `AcceptsOffers` | Whether the other side can offer you tracks. | no |
+| `Namespaces` | The namespaces that the other side finds if it asks which ones there are. | not set |
 | `AllowedOrigins` | The websites whose pages can connect. Only for servers. | not set |
 | `TrustedCertificateFile` | A PEM file with a certificate to trust in place of the system's. Only for clients. | not set |
 | `ListenBacklog` | How many clients can be starting or wait for you to take them. Only for servers. | 1000 |
@@ -152,7 +164,7 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 | `IdleTimeout` | How long a connection stays open when nothing arrives. | 30 seconds |
 | `KeepAliveInterval` | How often a quiet connection sends something, so that it stays open. | 10 seconds |
 | `CloseTimeout` | How long closing a session waits for subscribers to get the end of their tracks. | 5 seconds |
-| `MaxInboundBidirectionalStreams` | How many requests the other side can have open. Each track that it subscribes to or offers is one. | 256 |
+| `MaxInboundBidirectionalStreams` | How many requests the other side can have open. Each track that it subscribes to or offers is one, and each question for namespaces. | 256 |
 | `MaxInboundUnidirectionalStreams` | How many groups the other side can be sending at the same time, over all tracks. | 256 |
 | `MaxUnreadBytesPerStream` | How much of a group is taken before you read it. | 64 KiB |
 | `MaxUnreadBytes` | How much more can arrive in a session before you read it. | 4 MiB |
@@ -160,12 +172,13 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 | `CongestionControl` | How this side finds out how fast it can send. | `Cubic` |
 | `ReorderingTimeout` | How long data waits for the message that says which track it belongs to. | 5 seconds |
 | `DrainTimeout` | How long to wait for the last groups of a track that has ended. | 1 minute |
+| `UnreadTrackTimeout` | How long a live track's streams keep arriving unread before they're refused, so they can't hold up the other tracks. | 2 seconds |
 | `MaxPendingRequests` | How many requests for tracks can wait for you, and how many offers can be open. | 1000 |
 | `RetryAfter` | When the other side can try again if too many requests were waiting. | 1 second |
 | `MaxObjectSize` | The largest object that you can read as a whole. | 64 MiB |
 | `MaxObjectPropertiesSize` | How large the properties of an object can be. | 64 KiB |
 | `MaxWaitingDatagrams` | How many datagrams can wait to be sent, to be taken off a connection, and to be read on each track. | 256 |
-| `MaxRequestHeadersSize` | How large the headers of a browser's request can be. Only for servers. | 16 KiB |
+| `MaxRequestHeadersSize` | How large the headers of a WebTransport request or its answer can be. | 16 KiB |
 
 ### For each track that you publish
 

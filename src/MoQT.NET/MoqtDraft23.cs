@@ -18,6 +18,12 @@ internal sealed class MoqtDraft23 : MoqtDraft22
 
     internal override bool HasErrorDetails => true;
 
+    // Section "Subscribing to Namespaces" no longer has PREFIX_OVERLAP.
+    internal override bool ForbidsNamespaceOverlap => false;
+
+    // Section "NAMESPACE"
+    internal override bool HasParametersInNamespace => true;
+
     // Section "Session Termination Codes": draft 23 has an exact code for each of these, in place of PROTOCOL_VIOLATION.
     internal override SessionError ToKnown(SessionError error) => error;
 

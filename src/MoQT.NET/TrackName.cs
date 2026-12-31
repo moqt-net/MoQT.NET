@@ -54,25 +54,21 @@ public sealed record TrackName
     /// </summary>
     internal static bool IsSessionLevel(MessageReader reader) => reader.ReadNumber() > 0 && reader.ReadBytes().SequenceEqual(".session"u8);
 
+    /// <summary>Whether the namespace has the one of <paramref name="prefix"/> or starts with its fields.</summary>
+    internal bool IsIn(TrackName prefix) => prefix.End == 0 || $"{_text[..End]}-".StartsWith($"{prefix._text[..prefix.End]}-", StringComparison.Ordinal);
+
+    /// <summary>Section "Session-Level Tracks and Namespaces": applications can't publish them.</summary>
+    internal void ThrowIfSessionLevel(string parameter)
+    {
+        if (Namespace is [".session", ..])
+        {
+            throw new ArgumentException("Applications can't publish under the namespace .session.", parameter);
+        }
+    }
+
     internal static TrackName Read(ref MessageReader reader, MoqtDraft? draft = null)
     {
-        // One field more than allowed is enough to be refused.
-        byte[][] fields = new byte[Math.Min(reader.ReadNumber(), MaxFields + 1)][];
-        for (int i = 0; i < fields.Length; i++)
-        {
-            fields[i] = reader.ReadBytes().ToArray();
-        }
-
-        TrackName track;
-        try
-        {
-            track = new(fields, reader.ReadBytes().ToArray());
-        }
-        catch (ArgumentException e)
-        {
-            throw new SessionException(IsNamespace(fields) ? SessionError.FieldLengthExceeded : SessionError.InvalidTrackNamespace, e.Message);
-        }
-
+        TrackName track = Create(ReadFields(ref reader), reader.ReadBytes());
         if (draft?.ForbidsEmptyTrackName == true && track.HasEmptyName) // Section "Track Naming".
         {
             throw new SessionException(SessionError.ProtocolViolation, "Draft 23 doesn't allow an empty track name.");
@@ -81,13 +77,47 @@ public sealed record TrackName
         return track;
     }
 
+    /// <summary>Reads a namespace alone, as the name of a track without a name.</summary>
+    internal static TrackName ReadNamespace(ref MessageReader reader) => Create(ReadFields(ref reader), []);
+
     internal void Write(MessageWriter writer)
     {
-        string[] fields = Fields;
+        WriteNamespace(writer);
+        writer.WriteBytes(ToBytes(LastPart));
+    }
+
+    /// <summary>Writes the namespace, or what comes after the fields of <paramref name="prefix"/>.</summary>
+    internal void WriteNamespace(MessageWriter writer, TrackName? prefix = null)
+    {
+        string[] fields = Fields[(prefix?.Fields.Length ?? 0)..];
         writer.WriteNumber((ulong)fields.Length);
-        foreach (string field in fields.Append(LastPart))
+        foreach (string field in fields)
         {
             writer.WriteBytes(ToBytes(field));
+        }
+    }
+
+    private static byte[][] ReadFields(ref MessageReader reader)
+    {
+        // One field more than allowed is enough to be refused.
+        byte[][] fields = new byte[Math.Min(reader.ReadNumber(), MaxFields + 1)][];
+        for (int i = 0; i < fields.Length; i++)
+        {
+            fields[i] = reader.ReadBytes().ToArray();
+        }
+
+        return fields;
+    }
+
+    private static TrackName Create(byte[][] fields, ReadOnlySpan<byte> name)
+    {
+        try
+        {
+            return new(fields, name.ToArray());
+        }
+        catch (ArgumentException e)
+        {
+            throw new SessionException(IsNamespace(fields) ? SessionError.FieldLengthExceeded : SessionError.InvalidTrackNamespace, e.Message);
         }
     }
 

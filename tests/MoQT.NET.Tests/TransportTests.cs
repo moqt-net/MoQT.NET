@@ -34,6 +34,32 @@ public abstract class TransportTests
         Assert.Equal(0, await receiver.ReadAsync(buffer));
     }
 
+    [Fact]
+    public async Task A_write_can_have_two_parts()
+    {
+        byte[] sent = RandomNumberGenerator.GetBytes(100_002);
+        ITransportStream sender = await Client.OpenStreamAsync(bidirectional: false, priority: 1, Cancel);
+        Task writing = WriteAsync();
+        ITransportStream receiver = await Server.AcceptStreamAsync(Cancel);
+
+        byte[] received = new byte[sent.Length + 1]; // One more, to see the end.
+        int count, length = 0;
+        while ((count = await receiver.ReadAsync(received.AsMemory(length))) > 0)
+        {
+            length += count;
+        }
+
+        await writing;
+        Assert.Equal(sent, received[..length]);
+
+        async Task WriteAsync()
+        {
+            await sender.WriteAsync(sent.AsMemory(..10), endStream: false, more: sent.AsMemory(10..50_000));
+            await sender.WriteAsync(sent.AsMemory(50_000..50_001), endStream: false); // The part of the last write isn't sent again.
+            await sender.WriteAsync(sent.AsMemory(50_001..50_002), endStream: true, more: sent.AsMemory(50_002..));
+        }
+    }
+
     // Section "Delivery Timeouts and Data Reliability": the end of a stream counts once all of it has arrived, and not when it's written.
     [Fact]
     public async Task A_stream_is_over_when_all_of_it_has_arrived()

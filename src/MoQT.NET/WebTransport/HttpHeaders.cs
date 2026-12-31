@@ -9,6 +9,9 @@ namespace MoQT.NET.WebTransport;
 /// </remarks>
 internal static class HttpHeaders
 {
+    // RFC 9204, appendix A, "Static Table": 24 to 28 and 63 to 71.
+    private static readonly string[] s_statuses = ["103", "200", "304", "404", "503", "100", "204", "206", "302", "400", "403", "421", "425", "500"];
+
     /// <summary>Reads all headers in their order. Common ones that WebTransport has no use for are left out.</summary>
     /// <exception cref="HttpException">They can't be read.</exception>
     public static List<(string Name, string Value)> Read(ReadOnlySpan<byte> bytes)
@@ -88,8 +91,8 @@ internal static class HttpHeaders
         >= 16 and <= 21 => (":method", "another"),
         22 => (":scheme", "http"),
         23 => (":scheme", "https"),
-        25 => (":status", "200"),
-        (>= 24 and <= 28) or (>= 63 and <= 71) => (":status", "another"),
+        >= 24 and <= 28 => (":status", s_statuses[(int)index - 24]),
+        >= 63 and <= 71 => (":status", s_statuses[(int)index - 58]),
         90 => ("origin", ""),
         < 99 => ("", ""),
         _ => throw Unreadable(),

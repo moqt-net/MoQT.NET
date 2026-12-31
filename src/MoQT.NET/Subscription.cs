@@ -27,6 +27,11 @@ internal sealed class Subscription(
     private ulong _received;
     private ulong _ended;
     private ulong? _expected;
+    private ITimer? _idle; // Live tracks only: refuses the streams of a track the application has stopped reading, so it can't hold up the session's others.
+    private bool _reading; // A read is waiting for the next group: the track isn't being left unread, so it's never refused.
+    private long? _idleSince; // When unread groups began waiting with no reader; null while the application is keeping up.
+    private ulong? _readObjectId;
+    private bool _refusing;
 
     public TrackName Track { get; } = track;
 
@@ -72,22 +77,39 @@ internal sealed class Subscription(
     /// </summary>
     public async ValueTask<SubgroupReader?> ReadSubgroupAsync(CancellationToken cancellationToken)
     {
-        while (await _subgroups.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        lock (_subgroups)
         {
-            lock (_subgroups)
+            _reading = true; // A reader is waiting, so this track isn't being left unread and mustn't be refused.
+            _refusing = false; // The application is reading again, so take new streams of this track once more.
+        }
+
+        try
+        {
+            while (await _subgroups.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (_subgroups.Reader.TryRead(out SubgroupReader? next))
+                lock (_subgroups)
                 {
-                    _current = Timeouts.IsLive ? next : null;
-                    if (!SkipCurrentIfOld())
+                    if (_subgroups.Reader.TryRead(out SubgroupReader? next))
                     {
-                        return next;
+                        _current = Timeouts.IsLive ? next : null;
+                        (_readObjectId, _idleSince) = (null, null); // A group was taken, so the unread-backlog clock resets.
+                        if (!SkipCurrentIfOld())
+                        {
+                            return next;
+                        }
                     }
                 }
             }
-        }
 
-        return null;
+            return null;
+        }
+        finally
+        {
+            lock (_subgroups)
+            {
+                _reading = false;
+            }
+        }
     }
 
     /// <summary>
@@ -137,13 +159,87 @@ internal sealed class Subscription(
                 oldest.Cancel(); // An application that doesn't read would hold up the session's other tracks otherwise.
             }
 
+            if (_refusing)
+            {
+                subgroup.Cancel(); // The application isn't reading this live track, so its streams don't get to hold up the others.
+                _received++;
+                _ = CountAsync(subgroup.Ended);
+                EndIfComplete();
+                return false;
+            }
+
             bool isAdded = _subgroups.Writer.TryWrite(subgroup);
             _received++;
             _ = CountAsync(subgroup.Ended);
+            if (Timeouts.IsLive && !_reading && _idleSince is null) // A backlog begins with no reader waiting: start the unread clock from here.
+            {
+                _idleSince = options.Time.GetTimestamp();
+            }
+
             SkipCurrentIfOld();
+            ArmIdle();
             EndIfComplete();
             return isAdded;
         }
+    }
+
+    /// <summary>Sets the timer that refuses a live track's streams once the application has stopped reading it. The lock protects this.</summary>
+    private void ArmIdle()
+    {
+        if (!Timeouts.IsLive || _refusing || _reading || _idleSince is not { } since) // No backlog, or a reader is waiting, so there's nothing to refuse.
+        {
+            return;
+        }
+
+        _idle ??= options.Time.CreateTimer(static self => ((Subscription)self!).CheckIdle(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        TimeSpan left = IdleThreshold() - options.Time.GetElapsedTime(since);
+        _idle.Change(left > TimeSpan.Zero ? left + TimeSpan.FromMilliseconds(1) : TimeSpan.FromMilliseconds(1), Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>Refuses the streams of a live track that the application has stopped reading while newer ones wait, until it reads again.</summary>
+    private void CheckIdle()
+    {
+        lock (_subgroups)
+        {
+            if (!Timeouts.IsLive || _refusing || _reading) // A reader is waiting, so the track isn't being left unread.
+            {
+                return;
+            }
+
+            if (_current is { ObjectId: var id } && id != (_readObjectId ?? ulong.MaxValue)) // The application is still taking objects of the group it's reading.
+            {
+                (_readObjectId, _idleSince) = (id, null);
+                return;
+            }
+
+            if (_subgroups.Reader.Count == 0) // Nothing waits, so the application is keeping up.
+            {
+                _idleSince = null;
+                return;
+            }
+
+            if (_idleSince is not { } since || options.Time.GetElapsedTime(since) < IdleThreshold())
+            {
+                _idleSince ??= options.Time.GetTimestamp();
+                ArmIdle();
+                return;
+            }
+
+            _refusing = true;
+            _idleSince = null;
+            _current?.Cancel();
+            while (_subgroups.Reader.TryRead(out SubgroupReader? waiting))
+            {
+                waiting.Cancel();
+            }
+        }
+    }
+
+    /// <summary>How long a live track's streams may keep arriving unread before they're refused: never sooner than the data goes stale.</summary>
+    private TimeSpan IdleThreshold()
+    {
+        TimeSpan age = Timeouts.ForDatagram();
+        return age > options.UnreadTrackTimeout ? age : options.UnreadTrackTimeout;
     }
 
     /// <summary>
@@ -180,7 +276,7 @@ internal sealed class Subscription(
         Drop();
     }
 
-    /// <summary>Reads what the publisher says about the subscription until it ends, and then waits a while for streams that are late.</summary>
+    /// <summary>Reads what the publisher says about the subscription until it ends, and then waits a while for streams that are late. What has arrived can still be read.</summary>
     /// <param name="checkRequestId">Only there if the publisher offered the track, because then it can send a REQUEST_UPDATE too.</param>
     /// <param name="noMoreStreams">Completes when the connection has ended and all its streams have been handed on.</param>
     public async Task RunAsync(Action<ulong>? checkRequestId, Task noMoreStreams)
@@ -219,14 +315,14 @@ internal sealed class Subscription(
         {
             Error = e; // One of the sides cancelled it, or the connection has ended.
         }
+        catch
+        {
+            Drop(); // The publisher broke a rule, which closes the session.
+            throw;
+        }
         finally
         {
             _done.TrySetResult(done);
-            if (done is null && Error?.IsConnectionLost != true) // What has arrived before that can still be read.
-            {
-                Drop();
-            }
-
             lock (_subgroups)
             {
                 _expected = done?.StreamCount;
@@ -235,7 +331,7 @@ internal sealed class Subscription(
         }
 
         // Section "PUBLISH_DONE": the number can be unknown or wrong, and streams that are later than this are dropped.
-        IEnumerable<TimeSpan> limits = Dropped.IsCancellationRequested ? [] : [Timeouts.ForObject(), Timeouts.ForSubgroup()];
+        IEnumerable<TimeSpan> limits = done is null || Dropped.IsCancellationRequested ? [] : [Timeouts.ForObject(), Timeouts.ForSubgroup()];
         TimeSpan limit = limits.Append(options.ReorderingTimeout).Max();
         _ = EndRequestAsync();
         await Task.WhenAny(Task.Delay(limit < options.DrainTimeout ? limit : options.DrainTimeout, options.Time), noMoreStreams).ConfigureAwait(false);

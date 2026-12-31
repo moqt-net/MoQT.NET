@@ -8,6 +8,9 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
     // Section "Subscriptions": an endpoint has "at most one subscription to a Track acting as the publisher and at most one acting as a subscriber".
     internal override bool HasOneSubscriptionPerTrack => true;
 
+    // Section "Subscribing to Namespaces": it "can be cancelled by closing the stream with either a FIN or RESET_STREAM".
+    internal override bool EndCancelsNamespaceRequest => true;
+
     // Section "Message Parameters": the delivery timeouts can be in PUBLISH_OK.
     internal override bool HasWishesInPublishOk => true;
 
@@ -68,6 +71,7 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
             ParameterType.ObjectDeliveryTimeout, ParameterType.SubgroupDeliveryTimeout, ParameterType.Expires, ParameterType.Forward,
             ParameterType.SubscriberPriority, ParameterType.LocationFilter, ParameterType.GroupOrder, ParameterType.NewGroupRequest,
         ],
+        ParameterScope.SubscribeNamespace => [ParameterType.AuthorizationToken],
         _ => throw new ArgumentOutOfRangeException(nameof(scope)),
     };
 

@@ -443,6 +443,45 @@ public class SubscriptionTests
         Assert.False(second.IsCompleted);
     }
 
+    // Section "Request Cancellation and Rejection" lets the publisher reset the request, but doesn't say what happens to objects that have arrived.
+    // They're kept, as after a PUBLISH_DONE. A browser that closes its session resets the streams too, and that can arrive before the session's end does.
+    // Section "Graceful Request Stream Closure": with only a FIN, the request has failed.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Objects_outlive_a_request_that_the_publisher_breaks_off(bool isReset, bool isLate)
+    {
+        (_, Subscription subscription, ITransportStream request) = await SubscribeAsync(new MoqtOptions { Time = _time });
+        if (!isLate)
+        {
+            await OpenAsync(Subgroup, endStream: true);
+            await Wait.UntilAsync(() => subscription.Unread.Subgroups == 1);
+        }
+
+        if (isReset)
+        {
+            request.Reset((ulong)StreamError.Cancelled);
+        }
+        else
+        {
+            await request.WriteAsync(default, endStream: true);
+        }
+
+        Assert.Null(await subscription.Done.WaitAsync(Cancel));
+        if (isLate)
+        {
+            await OpenAsync(Subgroup, endStream: true);
+            await Wait.UntilAsync(() => subscription.Unread.Subgroups == 1);
+        }
+
+        await _time.WaitForTimerAsync(s_reorderingTimeout); // Nothing says how many streams there are, but much later than this, none will come.
+        _time.Advance(s_reorderingTimeout);
+        SubgroupReader subgroup = Assert.Single(await subscription.ReadSubgroupsAsync(Cancel).ToListAsync(Cancel));
+        Assert.True(await subgroup.ReadAsync());
+    }
+
     // Section "PUBLISH_DONE": "The subscriber MAY dispense with a timer if it unsubscribed".
     [Fact]
     public async Task A_cancelled_subscription_is_soon_forgotten()
@@ -761,6 +800,124 @@ public class SubscriptionTests
 
         _time.Advance(TimeSpan.FromMilliseconds(1));
         Assert.Equal(1, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel));
+    }
+
+    // A live track whose application has stopped reading has its streams refused, so it can't hold up the connection's other tracks.
+    // Drafts 18/22/23, section "Request Cancellation and Rejection": a subscriber MAY send STOP_SENDING on a stream it is receiving.
+    [Fact]
+    public async Task A_live_tracks_streams_are_refused_once_the_application_stops_reading()
+    {
+        MoqtSession session = await StartAsync(options: new() { UnreadTrackTimeout = TimeSpan.FromSeconds(1), Time = _time });
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { SubgroupDeliveryTimeout = 100, ObjectDeliveryTimeout = 100 }, Cancel);
+        ITransportStream request = await _server.AcceptStreamAsync(Cancel);
+        await SendAsync(request, "04000207000b0003020900", endStream: true);
+        Subscription subscription = await subscribing;
+
+        // A group arrives and the application never reads it.
+        ITransportStream waiting = await OpenAsync(Subgroup);
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == 1);
+
+        // After the timeout passes with nothing read, the waiting stream is stopped.
+        Task refusing = Assert.ThrowsAsync<QuicException>(async () => await WriteForeverAsync(waiting).WaitAsync(TimeSpan.FromSeconds(30), Cancel));
+        await Wait.UntilAsync(() =>
+        {
+            _time.Advance(TimeSpan.FromSeconds(1)); // Again and again, because nothing tells when the idle timer started.
+            return refusing.IsCompleted;
+        });
+        await refusing;
+        Assert.False(session.Closed.IsCompleted);
+    }
+
+    // After a live track has been refused, reading again takes it up from the next whole group, not a half-delivered older one.
+    [Fact]
+    public async Task A_refused_live_track_gives_the_next_group_whole_when_the_application_reads_again()
+    {
+        MoqtSession session = await StartAsync(options: new() { UnreadTrackTimeout = TimeSpan.FromSeconds(1), Time = _time });
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { SubgroupDeliveryTimeout = 100, ObjectDeliveryTimeout = 100 }, Cancel);
+        await SendAsync(await _server.AcceptStreamAsync(Cancel), "04000207000b0003020900", endStream: true);
+        Subscription subscription = await subscribing;
+
+        // A group arrives, the application doesn't read it, and after the timeout it's refused.
+        await OpenAsync(SubgroupOf(1));
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == 1);
+        await Wait.UntilAsync(() =>
+        {
+            _time.Advance(TimeSpan.FromSeconds(1));
+            return subscription.Unread.Subgroups == 0;
+        });
+
+        // The application reads again, so the next group is taken and delivered whole.
+        Task<SubgroupReader?> reading = subscription.ReadSubgroupAsync(Cancel).AsTask();
+        await OpenAsync(SubgroupOf(2), endStream: true);
+        SubgroupReader? next = await reading.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+
+        Assert.Equal(2ul, next?.Header.GroupId);
+        Assert.True(await next!.ReadAsync()); // Its object arrives...
+        Assert.False(await next.ReadAsync()); // ...and then the whole group has ended.
+    }
+
+    // A reader waiting inside ReadSubgroupAsync is never refused, however long nothing has been read: it gets the group that then arrives, and the ones after it.
+    [Fact]
+    public async Task A_waiting_reader_gets_a_late_group_and_the_ones_after_it()
+    {
+        MoqtSession session = await StartAsync(options: new() { UnreadTrackTimeout = TimeSpan.FromMilliseconds(200), Time = _time });
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { SubgroupDeliveryTimeout = 50, ObjectDeliveryTimeout = 50 }, Cancel);
+        await SendAsync(await _server.AcceptStreamAsync(Cancel), "04000207000b0003020900", endStream: true);
+        Subscription subscription = await subscribing;
+
+        // The application is waiting for the next group, with nothing read for longer than the timeout.
+        Task<SubgroupReader?> reading = subscription.ReadSubgroupAsync(Cancel).AsTask();
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == 0);
+        _time.Advance(TimeSpan.FromMilliseconds(300));
+
+        // A group arrives on a sparse track; the idle check runs, but the waiting reader still gets it.
+        await OpenAsync(SubgroupOf(1));
+        _time.Advance(TimeSpan.FromMilliseconds(300));
+        Assert.Equal(1ul, (await reading.WaitAsync(TimeSpan.FromSeconds(30), Cancel))?.Header.GroupId);
+
+        // And the next sparse group too, so the track wasn't left refused.
+        Task<SubgroupReader?> next = subscription.ReadSubgroupAsync(Cancel).AsTask();
+        _time.Advance(TimeSpan.FromMilliseconds(300));
+        await OpenAsync(SubgroupOf(2));
+        _time.Advance(TimeSpan.FromMilliseconds(300));
+        Assert.Equal(2ul, (await next.WaitAsync(TimeSpan.FromSeconds(30), Cancel))?.Header.GroupId);
+    }
+
+    // A live track's first group gets the whole timeout from when it arrives, not from when the subscription started, so a late first group isn't refused at once.
+    [Fact]
+    public async Task A_live_tracks_late_first_group_keeps_the_full_time()
+    {
+        MoqtSession session = await StartAsync(options: new() { UnreadTrackTimeout = TimeSpan.FromSeconds(1), Time = _time });
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new() { SubgroupDeliveryTimeout = 100, ObjectDeliveryTimeout = 100 }, Cancel);
+        await SendAsync(await _server.AcceptStreamAsync(Cancel), "04000207000b0003020900", endStream: true);
+        Subscription subscription = await subscribing;
+
+        _time.Advance(TimeSpan.FromSeconds(3)); // The first group comes well after subscribing, with nothing read yet.
+        await OpenAsync(SubgroupOf(1));
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == 1);
+        _time.Advance(TimeSpan.FromMilliseconds(500)); // Less than the timeout, counted from the group's arrival.
+
+        // The group is still there to read, because its time runs from when it arrived.
+        SubgroupReader? group = await subscription.ReadSubgroupAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+        Assert.Equal(1ul, group?.Header.GroupId);
+    }
+
+    // A complete track's streams are kept for their reader however long nobody reads: only a live track is refused.
+    [Fact]
+    public async Task A_complete_track_is_never_refused_for_being_unread()
+    {
+        MoqtSession session = await StartAsync(options: new() { UnreadTrackTimeout = TimeSpan.FromSeconds(1), Time = _time });
+        Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel); // No delivery timeout, so the track is complete.
+        await SendAsync(await _server.AcceptStreamAsync(Cancel), SubscribeOk);
+        Subscription subscription = await subscribing;
+
+        await OpenAsync(Subgroup, endStream: true);
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == 1);
+        _time.Advance(TimeSpan.FromSeconds(5)); // Well past the timeout, which only acts on live tracks.
+
+        SubgroupReader? group = await subscription.ReadSubgroupAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+        Assert.Equal(3ul, group?.Header.GroupId);
+        Assert.True(await group!.ReadAsync()); // The group is still there, whole.
     }
 
     // Section "Track Alias": "Objects can be sent before the Subscriber knows the Track Alias".
@@ -1135,9 +1292,9 @@ public class SubscriptionTests
         return await starting;
     }
 
-    private async Task<(MoqtSession Session, Subscription Subscription, ITransportStream Request)> SubscribeAsync()
+    private async Task<(MoqtSession Session, Subscription Subscription, ITransportStream Request)> SubscribeAsync(MoqtOptions? options = null)
     {
-        MoqtSession session = await StartAsync();
+        MoqtSession session = await StartAsync(options: options);
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
         await SendAsync(request, SubscribeOk);

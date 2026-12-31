@@ -27,11 +27,11 @@ internal readonly partial record struct SetupMessage(string? Authority = null, s
         writer.End();
     }
 
-    /// <summary>Names the server that a client connects to over plain QUIC.</summary>
+    /// <summary>Names the server that a client connects to. Over WebTransport, that goes into the request in place of this message.</summary>
     public static SetupMessage For(Uri server)
     {
         string host = server.HostNameType == UriHostNameType.IPv6 ? server.Host : server.IdnHost; // Only the first one has its brackets.
-        return new(server.Port < 0 ? host : $"{host}:{server.Port}", server.PathAndQuery);
+        return new(server.IsDefaultPort ? host : $"{host}:{server.Port}", server.PathAndQuery);
     }
 
     /// <summary>Reads the body, and passes over the options that aren't known here.</summary>

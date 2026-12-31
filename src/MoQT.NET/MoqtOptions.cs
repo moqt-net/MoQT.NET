@@ -20,6 +20,12 @@ public sealed class MoqtOptions
     public bool AcceptsOffers { get; init; }
 
     /// <summary>
+    /// The namespaces that the other side can ask for, to find out which tracks it could subscribe to. Without this, it's told that such questions aren't supported.
+    /// Everyone who gets a session can see all of them, so leave out what only some may know. A subscription to a track works either way.
+    /// </summary>
+    public PublishedNamespaces? Namespaces { get; init; }
+
+    /// <summary>
     /// The websites whose pages can connect, like https://example.com. All other pages are refused, also those of the application itself.
     /// Clients that aren't browsers don't name a website, and can always connect. Only for listening.
     /// </summary>
@@ -140,7 +146,7 @@ public sealed class MoqtOptions
     } = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// How many requests the other side can have open at once, from 1 to 65,535. Each track that it subscribes to or offers is one. The default is 256.
+    /// How many requests the other side can have open at once, from 1 to 65,535. Each track that it subscribes to or offers is one, and each question for namespaces. The default is 256.
     /// It counts for the memory that <see cref="MaxUnreadBytes"/> is about. A browser needs one more for its session.
     /// </summary>
     public int MaxInboundBidirectionalStreams
@@ -269,6 +275,23 @@ public sealed class MoqtOptions
     } = TimeSpan.FromMinutes(1);
 
     /// <summary>
+    /// How long a live track's streams keep arriving after the application has stopped reading it, before this side refuses them so they can't
+    /// hold up the session's other tracks. The default is 2 seconds, and it can be 0 to about 24 days. It never acts sooner than the track's own
+    /// delivery timeout, because until then the data isn't stale, and it never acts while a read is waiting for the next group. A reader that
+    /// pauses or starts late and comes back within the timeout misses nothing; one that comes back later has missed the groups that were refused
+    /// and takes the track up again from the next group that starts. It's only for live tracks; a complete track's streams wait for their reader.
+    /// </summary>
+    public TimeSpan UnreadTrackTimeout
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value, canBeZero: true);
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(2);
+
+    /// <summary>
     /// How long disposing of a session waits at most for subscribers that don't say whether they have the end of a track.
     /// After that, a browser has as long again to take the reason why the session ends.
     /// The default is 5 seconds. It can be 0 to about 24 days, and with 0 they can lose the end.
@@ -355,8 +378,8 @@ public sealed class MoqtOptions
     } = 256;
 
     /// <summary>
-    /// How many bytes the headers of a browser's request can have, and what comes before it, from 1 KiB to about 2 GiB. The default is 16 KiB.
-    /// With more, the connection ends. Only for listening.
+    /// How many bytes the headers of a WebTransport request or its answer can have, and what comes before them, from 1 KiB to about 2 GiB. The default is 16 KiB.
+    /// With more, the connection ends.
     /// </summary>
     public int MaxRequestHeadersSize
     {

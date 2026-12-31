@@ -23,11 +23,7 @@ public sealed class PublishedTrack : IAsyncDisposable
     public PublishedTrack(TrackName name, Delivery? delivery = null)
     {
         ArgumentNullException.ThrowIfNull(name);
-        if (name.Namespace is [".session", ..])
-        {
-            throw new ArgumentException("Applications can't publish under the namespace .session.", nameof(name)); // Section "Session-Level Tracks and Namespaces"
-        }
-
+        name.ThrowIfSessionLevel(nameof(name));
         Name = name;
         _delivery = delivery ?? Delivery.Complete;
     }

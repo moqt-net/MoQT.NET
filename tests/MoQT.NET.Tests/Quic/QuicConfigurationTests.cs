@@ -13,8 +13,8 @@ public class QuicConfigurationTests
     [Theory]
     [InlineData(false, "moqt-22 moqt-18")]
     [InlineData(true, "moqt-22 moqt-18 h3")]
-    public unsafe void The_newest_draft_is_offered_first(bool isServer, string expected) =>
-        Assert.Equal(expected.Split(' '), QuicConfiguration.ToAlpns(s_options.Drafts, isServer).Select(alpn => Encoding.ASCII.GetString(alpn.Data, (int)alpn.Length)));
+    public unsafe void The_newest_draft_is_offered_first(bool withHttp, string expected) =>
+        Assert.Equal(expected.Split(' '), QuicConfiguration.ToAlpns(s_options.Drafts, withHttp).Select(alpn => Encoding.ASCII.GetString(alpn.Data, (int)alpn.Length)));
 
     [Theory]
     [InlineData(true)]
