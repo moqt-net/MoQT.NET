@@ -12,6 +12,7 @@ public sealed class PublishedTrack : IAsyncDisposable
 {
     private readonly Lock _lock = new();
     private readonly Delivery _delivery;
+    private readonly byte[]? _properties; // Someone else's.
     private readonly List<TrackSubscriber> _subscribers = [];
     private readonly Stack<QueuedObject> _idle = [];
     private ulong _nextGroup = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); // Section "Group IDs": they go up, also after a restart.
@@ -27,7 +28,29 @@ public sealed class PublishedTrack : IAsyncDisposable
         name.ThrowIfSessionLevel(nameof(name));
         Name = name;
         _delivery = delivery ?? Delivery.Complete;
+        IsLive = _delivery.IsLive;
     }
+
+    /// <summary>
+    /// A track of someone else, which this side passes on. What is sent keeps the numbers and properties that its publisher gave it.
+    /// A complete track goes as fast as its fastest subscriber. One that is too far behind that loses the track, because it would hold up the others.
+    /// </summary>
+    /// <param name="name">The track's name.</param>
+    /// <param name="properties">The track's own properties, as they came.</param>
+    /// <param name="largest">The largest object that it has had.</param>
+    internal PublishedTrack(TrackName name, byte[] properties, Location? largest)
+        : this(name)
+    {
+        (_properties, _largest, IsLive) = (properties, largest, new DeliveryTimeouts(properties, new()).IsLive);
+        Priority = (byte)Math.Min(byte.MaxValue, new MessageReader(properties).FindNumber(PropertyType.DefaultPublisherPriority) ?? Priority);
+        if (new MessageReader(properties).FindNumber(PropertyType.DefaultPublisherGroupOrder) == (ulong)GroupOrder.Descending)
+        {
+            GroupScheduling = GroupScheduling.SideBySide; // As for a subscriber that asks for the newest group first.
+        }
+    }
+
+    /// <summary>Whether it's someone else's track, which this side passes on.</summary>
+    internal bool IsForwarded => _properties is not null;
 
     /// <summary>The track's name.</summary>
     public TrackName Name { get; }
@@ -130,7 +153,7 @@ public sealed class PublishedTrack : IAsyncDisposable
     /// <summary>What its limits are measured with.</summary>
     internal TimeProvider Time { get; init; } = TimeProvider.System;
 
-    internal bool IsLive => _delivery.IsLive;
+    internal bool IsLive { get; }
 
     /// <summary>Starts the next group. A subscriber can start with any group, so its objects shouldn't need those of an earlier one.</summary>
     public GroupWriter StartGroup()
@@ -156,8 +179,21 @@ public sealed class PublishedTrack : IAsyncDisposable
         lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_isOver, this);
-            var item = new ObjectDatagram(TrackAlias: 0, _nextGroup++, ObjectId: 0, Priority: null, payload, EndsGroup: true);
-            _largest = new(item.GroupId, item.ObjectId);
+            return TrySend(new(TrackAlias: 0, _nextGroup++, ObjectId: 0, Priority: null, payload, EndsGroup: true));
+        }
+    }
+
+    /// <summary>Sends someone else's object in a datagram. Returns false if a subscriber won't get it, or if the track is over, because it can arrive after that.</summary>
+    internal bool TrySend(ObjectDatagram item)
+    {
+        lock (_lock)
+        {
+            if (_isOver)
+            {
+                return false;
+            }
+
+            Count(new(item.GroupId, item.ObjectId));
             bool hasAll = true;
             foreach (TrackSubscriber subscriber in _subscribers)
             {
@@ -172,7 +208,10 @@ public sealed class PublishedTrack : IAsyncDisposable
     /// Ends the track for every subscriber, after all that was written has reached the other side. Its application may not have read it yet.
     /// This doesn't wait for a subscriber that takes too little for <see cref="SubscriberTimeout"/>.
     /// </summary>
-    public async ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync() => await EndAsync(PublishDoneStatus.TrackEnded, "").ConfigureAwait(false);
+
+    /// <summary>Does the same, and says why. Subgroups that aren't complete have to be ended before this.</summary>
+    internal async Task EndAsync(PublishDoneStatus status, string reason)
     {
         List<(TrackSubscriber Subscriber, Task Arriving)> ending;
         lock (_lock)
@@ -181,7 +220,7 @@ public sealed class PublishedTrack : IAsyncDisposable
             ending = _subscribers.ConvertAll(subscriber => (subscriber, subscriber.EndGroups()));
         }
 
-        await Task.WhenAll(ending.Select(one => one.Subscriber.EndAsync(one.Arriving))).ConfigureAwait(false);
+        await Task.WhenAll(ending.Select(one => one.Subscriber.EndAsync(one.Arriving, status, reason))).ConfigureAwait(false);
     }
 
     /// <summary>Adds a subscriber, which gets every object from here on.</summary>
@@ -202,7 +241,7 @@ public sealed class PublishedTrack : IAsyncDisposable
         Publication? publication = null;
         try
         {
-            publication = await start(largest, _delivery.ToProperties(Priority), asking.Token).ConfigureAwait(false);
+            publication = await start(largest, _properties ?? _delivery.ToProperties(Priority), asking.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -228,6 +267,18 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Waits until there is room for the next object of someone else's subgroup. One that has nothing waiting can always go on: a subscriber may want it before
+    /// the others that fill the room now, and would never take those then.
+    /// </summary>
+    internal async ValueTask WaitForRoomAsync(SubgroupWriter subgroup, CancellationToken cancellationToken)
+    {
+        while (!IsLive && FindRoom(subgroup) is { } room)
+        {
+            await room.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     internal SubgroupWriter StartSubgroup(GroupWriter group, byte? priority)
     {
         lock (_lock)
@@ -246,6 +297,22 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     }
 
+    /// <summary>Starts a stream of someone else's objects.</summary>
+    /// <param name="original">What the publisher's stream said. Only the alias of its track changes.</param>
+    internal SubgroupWriter StartSubgroup(SubgroupHeader original) => new GroupWriter(this, original).Main;
+
+    /// <summary>Sends someone else's object, in a subgroup that <see cref="StartSubgroup(SubgroupHeader)"/> has started. Call <see cref="WaitForRoomAsync(SubgroupWriter, CancellationToken)"/> first.</summary>
+    internal void Send(SubgroupWriter subgroup, ulong objectId, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> properties, ObjectStatus status = ObjectStatus.Normal)
+    {
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_isOver, this);
+            ObjectDisposedException.ThrowIf(subgroup.HasEnded, subgroup);
+            CutOffThoseBehind();
+            Add(subgroup, objectId, payload, properties, status);
+        }
+    }
+
     internal void Send(SubgroupWriter subgroup, ReadOnlySpan<byte> payload, ObjectStatus status = ObjectStatus.Normal)
     {
         lock (_lock)
@@ -254,22 +321,8 @@ public sealed class PublishedTrack : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_isOver, this);
             ObjectDisposedException.ThrowIf(group.HasEnded, group);
             ObjectDisposedException.ThrowIf(subgroup.HasEnded, subgroup);
-            bool startsSubgroup = !subgroup.HasStarted;
-            subgroup.HasStarted = true;
             group.Order ??= _nextOrder++;
-            var location = new Location(group.Id, group.NextId++);
-            _largest = _largest is { } last && last.IsAtLeast(location) ? last : location;
-            if (_subscribers.Count == 0)
-            {
-                return;
-            }
-
-            QueuedObject item = _idle.TryPop(out QueuedObject? idle) ? idle : new();
-            item.Fill(location.Object, payload, Time.GetTimestamp(), uses: _subscribers.Count, startsSubgroup, status);
-            foreach (TrackSubscriber subscriber in _subscribers)
-            {
-                subscriber.Add(subgroup, item);
-            }
+            Add(subgroup, group.NextId++, payload, properties: default, status);
         }
     }
 
@@ -289,19 +342,21 @@ public sealed class PublishedTrack : IAsyncDisposable
             }
 
             End(group.Main);
-            group.Others.ForEach(End);
+            group.Others.ForEach(subgroup => End(subgroup));
             group.HasEnded = true;
         }
     }
 
-    internal void End(SubgroupWriter subgroup)
+    /// <param name="subgroup">What has ended.</param>
+    /// <param name="isComplete">Whether it has all of its objects. Otherwise, the subscribers hear that some are missing.</param>
+    internal void End(SubgroupWriter subgroup, bool isComplete = true)
     {
         lock (_lock)
         {
             if (!subgroup.HasEnded)
             {
                 subgroup.HasEnded = true;
-                _subscribers.ForEach(subscriber => subscriber.End(subgroup));
+                _subscribers.ForEach(subscriber => subscriber.End(subgroup, isComplete));
             }
         }
     }
@@ -361,6 +416,60 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
 
         await subscriber.CutOffAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Queues an object for everyone who has subscribed by now. The lock protects this.</summary>
+    private void Add(SubgroupWriter subgroup, ulong objectId, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> properties, ObjectStatus status)
+    {
+        bool startsSubgroup = !subgroup.HasStarted && subgroup.Original?.StartsSubgroup != false;
+        subgroup.HasStarted = true;
+        Count(new(subgroup.Group.Id, objectId));
+        if (_subscribers.Count == 0)
+        {
+            return;
+        }
+
+        QueuedObject item = _idle.TryPop(out QueuedObject? idle) ? idle : new();
+        item.Fill(objectId, payload, Time.GetTimestamp(), uses: _subscribers.Count, startsSubgroup, status, properties);
+        foreach (TrackSubscriber subscriber in _subscribers)
+        {
+            subscriber.Add(subgroup, item);
+        }
+    }
+
+    private void Count(Location location) => _largest = _largest is { } last && last.IsAtLeast(location) ? last : location;
+
+    /// <summary>
+    /// Ends the subscriptions that have too much waiting while another one is far ahead. If none is, it's the publisher that is too fast.
+    /// A live track skips something instead. The lock protects this.
+    /// </summary>
+    private void CutOffThoseBehind()
+    {
+        if (IsLive || !_subscribers.Exists(subscriber => subscriber.IsAhead))
+        {
+            return;
+        }
+
+        for (int i = _subscribers.Count - 1; i >= 0; i--)
+        {
+            TrackSubscriber subscriber = _subscribers[i];
+            if (subscriber.IsFull)
+            {
+                _subscribers.RemoveAt(i); // What it still has is dropped once its subscription has ended.
+                _ = Task.Run(subscriber.CutOffAsync); // Outside of the lock.
+            }
+        }
+    }
+
+    private Task<Task>? FindRoom(SubgroupWriter subgroup)
+    {
+        lock (_lock)
+        {
+            return _subscribers.TrueForAll(subscriber => subscriber.HasRoom) || _subscribers.Exists(subscriber => subscriber.IsAhead)
+                || !_subscribers.Exists(subscriber => subscriber.HasWaiting(subgroup))
+                ? null
+                : Task.WhenAny(_subscribers.Select(subscriber => subscriber.WaitForChange()));
+        }
     }
 
     private Task? FindFull()

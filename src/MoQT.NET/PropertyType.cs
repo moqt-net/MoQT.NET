@@ -6,4 +6,5 @@ internal enum PropertyType : ulong
     ObjectDeliveryTimeout = 0x02,
     SubgroupDeliveryTimeout = 0x06,
     DefaultPublisherPriority = 0x0E,
+    DefaultPublisherGroupOrder = 0x22,
 }

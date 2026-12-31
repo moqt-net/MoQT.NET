@@ -11,6 +11,14 @@ public sealed class GroupWriter : IAsyncDisposable
         Main = new(track, this, id: 0, track.Priority);
     }
 
+    /// <summary>A group of someone else's track. Its subgroups come one by one, so each one has a group of its own here, with the same number.</summary>
+    internal GroupWriter(PublishedTrack track, SubgroupHeader original)
+    {
+        (_track, Id) = (track, original.GroupId);
+        Main = new(track, this, original.SubgroupId ?? 0, original.Priority ?? track.Priority) { Original = original };
+        Order = unchecked((long)(Id ^ (1ul << 63))); // Section "Scheduling Algorithm": groups go by their number. This keeps their order in a signed one.
+    }
+
     internal ulong Id { get; }
 
     /// <summary>The group's own stream.</summary>
@@ -19,7 +27,7 @@ public sealed class GroupWriter : IAsyncDisposable
     /// <summary>What <see cref="StartSubgroup"/> has returned. The track's lock protects this, and what follows.</summary>
     internal List<SubgroupWriter> Others { get; } = [];
 
-    /// <summary>A group whose first object was written later has a higher one. It's only there once it has an object.</summary>
+    /// <summary>A group whose first object was written later has a higher one. An own one only has it once it has an object.</summary>
     internal long? Order { get; set; }
 
     /// <summary>The number of the next object.</summary>

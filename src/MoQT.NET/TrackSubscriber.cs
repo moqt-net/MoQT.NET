@@ -19,7 +19,7 @@ internal sealed class TrackSubscriber
     private readonly CancellationTokenSource _asking;
     private readonly ITimer _timer;
     private readonly Dictionary<ulong, (int Open, (byte Priority, long Group, ulong Subgroup) Order)> _numbers = []; // Of the subgroups that are open, with the last one's place.
-    private readonly Dictionary<GroupWriter, byte> _givenUp = []; // The most important priority that was given up in each open group.
+    private readonly Dictionary<ulong, byte> _givenUp = []; // The most important priority that was given up in each open group, by its number.
     private Task _lastStarted = Task.CompletedTask;
     private long _count;
     private TaskCompletionSource? _room;
@@ -48,11 +48,12 @@ internal sealed class TrackSubscriber
     /// <summary>Returns null if there is room for more. Otherwise, the result completes when there is, or when the subscriber is cut off.</summary>
     public Task? WaitForRoom()
     {
-        if (_waiting < _track.MaxSubscriberBuffer)
-        {
-            return null;
-        }
+        return HasRoom ? null : WaitForChange();
+    }
 
+    /// <summary>Completes when half of the room is free, or when the subscriber is cut off. On someone else's track, also when nothing waits in one of its subgroups.</summary>
+    public Task WaitForChange()
+    {
         if (_room is null)
         {
             _room = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -61,6 +62,17 @@ internal sealed class TrackSubscriber
 
         return _room.Task;
     }
+
+    /// <summary>Whether a writer can go on without waiting for this.</summary>
+    public bool HasRoom => _waiting < _track.MaxSubscriberBuffer;
+
+    /// <summary>Whether at least half of the room is free.</summary>
+    public bool IsAhead => _waiting <= _track.MaxSubscriberBuffer / 2;
+
+    /// <summary>Whether more waits than the track allows. The largest object doesn't count, so that any single one can be sent.</summary>
+    public bool IsFull => _waiting - _largest >= _track.MaxSubscriberBuffer;
+
+    public bool HasWaiting(SubgroupWriter subgroup) => _groups.TryGetValue(subgroup, out (GroupQueue Queue, Task) open) && open.Queue.Waiting > 0;
 
     /// <summary>Starts sending what waits by now. Without a publication, all of it is dropped.</summary>
     public void Start(Publication? publication) => _publication.SetResult(publication);
@@ -72,13 +84,13 @@ internal sealed class TrackSubscriber
             GroupQueue queue = new(_track.Time) { Order = FindPlace(subgroup), Number = _count++, Earlier = _lastStarted };
             _lastStarted = queue.Started;
             open = _groups[subgroup] = (queue, SendAsync(subgroup, queue));
-            if (_givenUp.TryGetValue(subgroup.Group, out byte priority) && subgroup.Priority > priority)
+            if (_givenUp.TryGetValue(subgroup.Group.Id, out byte priority) && subgroup.Priority > priority)
             {
                 GiveUp(queue);
             }
         }
 
-        while (_track.IsLive && _waiting - _largest >= _track.MaxSubscriberBuffer && !open.Queue.GivenUp.IsCompleted)
+        while (_track.IsLive && IsFull && !open.Queue.GivenUp.IsCompleted)
         {
             GiveUpLeastImportant(open.Queue);
         }
@@ -96,7 +108,7 @@ internal sealed class TrackSubscriber
             _turns.Insert(index, open.Queue);
         }
 
-        int cost = ObjectCost + item.Payload.Length;
+        int cost = GetCost(item);
         _largest = Math.Max(_waiting == 0 ? 0 : _largest, cost);
         Take(open.Queue, cost);
         open.Queue.Add(item);
@@ -107,12 +119,12 @@ internal sealed class TrackSubscriber
         !_publication.Task.IsCompletedSuccessfully || _publication.Task.Result?.TrySend(item) != false;
 
     /// <summary>From here on, the group itself waits too. Before, an application with many open groups would wait for itself.</summary>
-    public void End(SubgroupWriter subgroup)
+    public void End(SubgroupWriter subgroup, bool isComplete = true)
     {
         if (_groups.TryGetValue(subgroup, out (GroupQueue Queue, Task) open))
         {
             Take(open.Queue, GroupCost);
-            open.Queue.End();
+            open.Queue.End(isComplete);
         }
     }
 
@@ -166,10 +178,14 @@ internal sealed class TrackSubscriber
 
     public void OnSent(GroupQueue queue, QueuedObject item)
     {
-        Free(queue, ObjectCost + item.Payload.Length);
+        Free(queue, GetCost(item));
         if (--queue.Waiting == 0)
         {
             PassTurn(queue);
+            if (_track.IsForwarded)
+            {
+                ReportRoom();
+            }
         }
     }
 
@@ -178,9 +194,9 @@ internal sealed class TrackSubscriber
         if (_groups.Remove(subgroup, out (GroupQueue Queue, Task) sent))
         {
             Free(sent.Queue, GroupCost);
-            if (subgroup.Id == 0)
+            if (_givenUp.Count > 0 && !_groups.Keys.Any(other => other.Group.Id == subgroup.Group.Id))
             {
-                _givenUp.Remove(subgroup.Group); // This one is always there until the group ends.
+                _givenUp.Remove(subgroup.Group.Id);
             }
 
             (int open, (byte, long, ulong) order) = _numbers[subgroup.Id];
@@ -284,20 +300,17 @@ internal sealed class TrackSubscriber
         SubgroupWriter least = _groups.Where(open => open.Value.Queue.Cost > 0 || open.Value.Queue == next).Select(open => open.Key)
             .MinBy(subgroup => (-subgroup.Priority, subgroup.Group.Id, ulong.MaxValue - subgroup.Id))!;
         GiveUp(_groups[least].Queue);
-        if (least.Group.Others.Count == 0)
-        {
-            return;
-        }
-
-        _givenUp[least.Group] = Math.Min(least.Priority, _givenUp.GetValueOrDefault(least.Group, byte.MaxValue));
+        _givenUp[least.Group.Id] = Math.Min(least.Priority, _givenUp.GetValueOrDefault(least.Group.Id, byte.MaxValue));
         foreach ((SubgroupWriter subgroup, (GroupQueue queue, _)) in _groups)
         {
-            if (subgroup.Group == least.Group && subgroup.Priority > least.Priority)
+            if (subgroup.Group.Id == least.Group.Id && subgroup.Priority > least.Priority)
             {
                 GiveUp(queue);
             }
         }
     }
+
+    private static int GetCost(QueuedObject item) => ObjectCost + item.Payload.Length + item.Properties.Length;
 
     private void GiveUp(GroupQueue queue)
     {
@@ -325,21 +338,28 @@ internal sealed class TrackSubscriber
         queue.Cost -= cost;
         _waiting -= cost;
         OnTaken(cost);
-        if (_waiting <= _track.MaxSubscriberBuffer / 2)
+        if (IsAhead)
         {
-            _room?.TrySetResult(); // Not at the first gap, so that a writer that's faster doesn't have to wait for each object.
-            _room = null;
+            ReportRoom(); // Not at the first gap, so that a writer that's faster doesn't have to wait for each object.
         }
+    }
+
+    private void ReportRoom()
+    {
+        _room?.TrySetResult();
+        _room = null;
     }
 
     /// <summary>Tells the subscriber that the track is over, and waits until it knows.</summary>
     /// <param name="arriving">What <see cref="EndGroups"/> returned. Ending the subscription any earlier would reset the groups.</param>
-    public async Task EndAsync(Task arriving)
+    /// <param name="status">Why it's over.</param>
+    /// <param name="reason">Why, for people.</param>
+    public async Task EndAsync(Task arriving, PublishDoneStatus status, string reason)
     {
         await arriving.ConfigureAwait(false);
         if (await _publication.Task.ConfigureAwait(false) is { } publication)
         {
-            await publication.EndAsync(PublishDoneStatus.TrackEnded, "").ConfigureAwait(false);
+            await publication.EndAsync(status, reason).ConfigureAwait(false);
             await publication.Ended.ConfigureAwait(false);
         }
     }
@@ -350,7 +370,7 @@ internal sealed class TrackSubscriber
         Publication? publication = queue.GivenUp.IsCompleted ? null : await _publication.Task.ConfigureAwait(false);
         await queue.SendAsync(
             first => publication?.OpenSubgroup(
-                subgroup.Group.Id, subgroup.Id, subgroup.Priority, startsSubgroup: first.StartsSubgroup, endsGroup: subgroup.Group.Others.Count == 0, onPartSent: length => _track.OnPartSent(this, length)),
+                subgroup.Group.Id, subgroup.Id, subgroup.Priority, subgroup.Original?.HasProperties == true, first.StartsSubgroup, subgroup.EndsGroup, onPartSent: length => _track.OnPartSent(this, length)),
             item => _track.OnSent(this, queue, item),
             () => _track.WaitForTurn(this, queue),
             () => _track.OnWriting(this, queue)).ConfigureAwait(false);

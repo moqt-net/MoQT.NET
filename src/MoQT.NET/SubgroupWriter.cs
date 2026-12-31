@@ -18,6 +18,12 @@ public sealed class SubgroupWriter : IAsyncDisposable
 
     internal byte Priority { get; }
 
+    /// <summary>What its publisher's stream said, if it's someone else's.</summary>
+    internal SubgroupHeader? Original { get; init; }
+
+    /// <summary>Whether it has the last object of the group. With other subgroups, any of them can have it.</summary>
+    internal bool EndsGroup => Original?.EndsGroup ?? Group.Others.Count == 0;
+
     /// <summary>Whether it has had an object. The track's lock protects this and <see cref="HasEnded"/>.</summary>
     internal bool HasStarted { get; set; }
 

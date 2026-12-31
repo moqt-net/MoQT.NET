@@ -35,7 +35,7 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
         ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default,
         TimeSpan waited = default, bool moreFollows = false)
     {
-        if (!_hasStarted && publication.HasTimeoutsOnObjects)
+        if (!_hasStarted && header.StartsSubgroup && publication.HasTimeoutsOnObjects)
         {
             // Whether or not the subscriber wants this object. On later ones, these properties are ignored.
             _objectTimeout = DeliveryTimeouts.FindForObject(properties.Span);
@@ -129,10 +129,11 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     }
 
     /// <summary>Tells the subscriber whether it has every object of the subgroup from the first one it wanted.</summary>
-    public async ValueTask EndAsync()
+    /// <param name="isComplete">Whether the subgroup has no objects besides those that were written.</param>
+    public async ValueTask EndAsync(bool isComplete = true)
     {
         StartEnding();
-        if (_hasGap || _isRefused || publication.Over.IsCancellationRequested)
+        if (!isComplete || _hasGap || _isRefused || publication.Over.IsCancellationRequested)
         {
             Cut();
         }
