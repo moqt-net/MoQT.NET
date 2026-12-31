@@ -137,7 +137,7 @@ Without that list, the websites in the application's default CORS policy count. 
 
 Every limit and timeout of ours can be changed in `MoqtOptions` and `PublishedTrack`, and their descriptions say what each one costs. [All of them](#all-settings) are in the tables below. These are worth knowing first:
 
-- `CongestionControl`: choose `Bbr` to send video over links that lose about 1 in 100 packets, like some mobile networks. The default, `Cubic`, can fall far behind there.
+- `CongestionControl`: choose `Bbr` to send video over links that lose about 1 in 100 packets, like some mobile networks. The default, `Cubic`, can fall far behind there. Don't choose `Bbr` for other links: if a router on the way has only a small buffer, it sends far more than fits, gets slower itself, and leaves other traffic very little. Live video also arrives later with it.
 - `StreamWindow`: how much of a group can arrive before a round trip is needed. For one fast track over a long distance, raise this first, before `MaxUnreadBytesPerStream`. A larger window leaves room for fewer unread groups, so raise `MaxUnreadBytes` with it if you leave groups unread.
 - `MaxRetainedBufferSize`: a track keeps the memory of objects up to 1 MiB for the next ones. If yours are larger, raise it.
 - `MaxUnreadBytes`: how much a session can hold before you read it. With the defaults, a client can make MoQT.NET hold up to 36 MiB; MsQuic holds its own received memory besides, which grows with this setting, so the process can hold more. A smaller value, or fewer streams, lowers it. Raise it for hundreds of Mbit/s over a single far connection, where this value divided by the round trip is the ceiling (about 335 Mbit/s at 100 ms).
