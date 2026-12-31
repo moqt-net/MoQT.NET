@@ -4,7 +4,7 @@ These compare MoQT.NET with three other MoQT libraries on one machine. Every lib
 
 - **With two processors for each side, MoQT.NET is fastest with small objects:** about 2.5 to 3 times as many as the others for one subscriber, and about 2 to 2.5 times for 25.
 - **It's also fastest with video for one subscriber,** but it uses more processor time for that.
-- **With one processor for each side, cloudflare/moq-rs is fastest nearly everywhere.** MoQT.NET loses the most there, partly because .NET takes longer to reach full speed.
+- **With one processor for each side, cloudflare/moq-rs is fastest nearly everywhere.** MoQT.NET loses the most there.
 - **With 25 subscribers or a long line, video is about as fast in all of them** with two processors.
 - **cloudflare/moq-rs has the lowest delay for live audio,** and needs the least processor time for a steady stream.
 - **For live video over a line that loses packets, choose `Bbr`.** MoQT.NET's default, `Cubic`, falls far behind there.
@@ -54,7 +54,7 @@ The settings are the same as above, but the publisher has one processor, and so 
 
 - MoQT.NET varied most: from 312,000 to 685,000 small objects a second in the first row.
 - One of MoQT.NET's five video runs stopped, because nothing arrived any more. The figure is the median of the other four. We're looking into the reason.
-- .NET improves the code while it runs, which takes longer with one processor. In a single longer run, MoQT.NET started at 180,000 small objects a second and reached about 550,000 to 630,000 after 9 seconds. These figures are from before that.
+- MoQT.NET often gets faster during the first 10 seconds. These figures are from seconds 2 to 7.
 
 ## With BBR
 
