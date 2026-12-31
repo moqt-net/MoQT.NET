@@ -20,7 +20,7 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     {
         File.WriteAllText(_trustedFile, _certificate.ExportCertificatePem());
         _listener = new(s_defaults, _certificate);
-        _client = await QuicConnection.ConnectAsync("localhost", _listener.Port, new() { Drafts = [MoqtDraft.Draft22], TrustedCertificateFile = _trustedFile }, Cancel);
+        _client = await ConnectAsync();
         _server = await _listener.AcceptAsync(Cancel);
         (Client, Server) = (_client, _server);
     }
@@ -89,6 +89,53 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
                 await last;
                 await senders[stream].WriteAsync(new byte[length], end);
             }
+        }
+    }
+
+    // MsQuic can still have to note that bytes were taken when their stream ends. As above, it's made to wait in between, and short waits bring about the order.
+    // That only works if it uses different threads for both sides, so there are several connections.
+    [Fact]
+    public async Task A_stream_can_end_while_MsQuic_is_told_that_bytes_were_taken()
+    {
+        const int Large = 100_000; // So much that the other side has to wait until some is taken.
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            await using QuicConnection client = await ConnectAsync();
+            await using QuicConnection server = await _listener.AcceptAsync(Cancel);
+            QuicStream[] senders = new QuicStream[3], receivers = new QuicStream[3];
+            for (int i = 0; i < 3; i++)
+            {
+                senders[i] = await client.OpenStreamAsync(bidirectional: false, Cancel);
+                await senders[i].WriteAsync(new byte[1], endStream: false);
+                receivers[i] = await server.AcceptStreamAsync(Cancel);
+                Assert.Equal(1, await receivers[i].ReadAsync(new byte[1]));
+            }
+
+            await senders[2].WriteAsync(new byte[Large], endStream: false);
+            await Wait.UntilAsync(() => receivers[2].UnreadLength == Large);
+            using (var second = new BlockingMemory())
+            {
+                _ = receivers[1].ReadAsync(second.Memory).AsTask();
+                using (var first = new BlockingMemory())
+                {
+                    _ = receivers[0].ReadAsync(first.Memory).AsTask();
+                    _ = senders[0].WriteAsync(new byte[1], endStream: false).AsTask();
+                    await first.IsReached.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+                    _ = senders[1].WriteAsync(new byte[1], endStream: false).AsTask();
+                    await Task.Delay(20, Cancel);
+                    _ = senders[2].WriteAsync(new byte[1], endStream: false).AsTask();
+                    await Task.Delay(20, Cancel);
+                }
+
+                await second.IsReached.WaitAsync(TimeSpan.FromSeconds(5), Cancel); // Before MsQuic hands over the byte on the last stream.
+                senders[2].Reset(0x1);
+                await Task.Delay(20, Cancel);
+                Assert.InRange(await receivers[2].ReadAsync(new byte[2 * Large]), Large, Large + 1);
+            }
+
+            await receivers[2].ReadingEnded.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+            await (await client.OpenStreamAsync(bidirectional: false, Cancel)).WriteAsync(new byte[1], endStream: false); // The connection still works.
+            Assert.Equal(1, await (await server.AcceptStreamAsync(Cancel)).ReadAsync(new byte[1]));
         }
     }
 
@@ -470,6 +517,9 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
     }
 
     /// <summary>Room for one byte. Whoever writes it has to wait until this is disposed of.</summary>
+    private Task<QuicConnection> ConnectAsync() =>
+        QuicConnection.ConnectAsync("localhost", _listener.Port, new() { Drafts = [MoqtDraft.Draft22], TrustedCertificateFile = _trustedFile }, Cancel);
+
     private sealed class BlockingMemory : MemoryManager<byte>
     {
         private readonly TaskCompletionSource _isReached = new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -293,10 +293,11 @@ internal sealed class QuicStream : ITransportStream
 
     private unsafe void CloseMarker()
     {
-        if (_marker != 0)
+        nint marker = _marker;
+        _marker = 0; // First, because closing one that MsQuic hasn't ended yet brings its last event at once, before the call returns.
+        if (marker != 0)
         {
-            MsQuic.Api->StreamClose(_marker);
-            _marker = 0;
+            MsQuic.Api->StreamClose(marker);
         }
     }
 
@@ -340,9 +341,10 @@ internal sealed class QuicStream : ITransportStream
             DropUnread();
         }
 
+        nint handle = _handle;
+        _handle = 0; // Before the marker's last event, which would open another one otherwise. That one's event would come when this object is gone.
         CloseMarker();
-        MsQuic.Api->StreamClose(_handle);
-        _handle = 0;
+        MsQuic.Api->StreamClose(handle);
         _self.Free();
         var ended = new QuicException("The stream has ended.", isClosedByPeer ? e->ConnectionErrorCode : null)
         {
