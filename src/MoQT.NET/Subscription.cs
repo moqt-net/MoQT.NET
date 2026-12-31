@@ -12,7 +12,9 @@ internal sealed class Subscription(
 {
     private const int MaxUnreadDatagrams = 16; // Until the application starts to read them, which it may never do.
 
-    private readonly Channel<SubgroupReader> _subgroups = Channel.CreateBounded<SubgroupReader>(options.MaxWaitingStreams);
+    private readonly Lock _lock = new();
+    private readonly List<SubgroupReader> _waiting = []; // In the order in which they came. The lock protects this and what's about reading.
+    private readonly List<SubgroupReader> _current = []; // Those of a live track that are being read.
     private readonly Channel<ObjectDatagram> _datagrams = Channel.CreateBounded<ObjectDatagram>(
         new BoundedChannelOptions(options.MaxWaitingDatagrams) { FullMode = BoundedChannelFullMode.DropOldest }, itemDropped: datagram => pool.Return(datagram.Payload));
     private readonly TaskCompletionSource<PublishDoneMessage?> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -20,7 +22,8 @@ internal sealed class Subscription(
     private readonly CancellationTokenSource _dropped = new();
     private readonly SemaphoreSlim _updating = new(1); // Section "MAX_REQUEST_UPDATES": every publisher allows at least one at a time.
     private ITimer? _skipping;
-    private SubgroupReader? _current;
+    private TaskCompletionSource? _news;
+    private Action? _onSubgroup;
     private TaskCompletionSource<MessageParameters>? _update;
     private bool _readsDatagrams;
     private Action? _onDatagram;
@@ -28,9 +31,9 @@ internal sealed class Subscription(
     private ulong _ended;
     private ulong? _expected;
     private ITimer? _idle; // Live tracks only: refuses the streams of a track the application has stopped reading, so it can't hold up the session's others.
-    private bool _reading; // A read is waiting for the next group: the track isn't being left unread, so it's never refused.
+    private bool _reading; // A reader is waiting: the track isn't being left unread, so it's never refused.
     private long? _idleSince; // When unread groups began waiting with no reader; null while the application is keeping up.
-    private ulong? _readObjectId;
+    private ulong? _progress;
     private bool _refusing;
 
     public TrackName Track { get; } = track;
@@ -60,7 +63,16 @@ internal sealed class Subscription(
     public bool IsComplete { get; private set; }
 
     /// <summary>How many streams and datagrams wait to be read.</summary>
-    public (int Subgroups, int Datagrams) Unread => (_subgroups.Reader.Count, _datagrams.Reader.Count);
+    public (int Subgroups, int Datagrams) Unread
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return (_waiting.Count, _datagrams.Reader.Count);
+            }
+        }
+    }
 
     /// <summary>Waits for each part of the track that the other side sends, until there is no more.</summary>
     public async IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
@@ -77,37 +89,107 @@ internal sealed class Subscription(
     /// </summary>
     public async ValueTask<SubgroupReader?> ReadSubgroupAsync(CancellationToken cancellationToken)
     {
-        lock (_subgroups)
-        {
-            _reading = true; // A reader is waiting, so this track isn't being left unread and mustn't be refused.
-            _refusing = false; // The application is reading again, so take new streams of this track once more.
-        }
-
+        StartWaiting();
         try
         {
-            while (await _subgroups.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            while (true)
             {
-                lock (_subgroups)
+                Task news;
+                lock (_lock)
                 {
-                    if (_subgroups.Reader.TryRead(out SubgroupReader? next))
+                    while (_waiting.Count > 0)
                     {
-                        _current = Timeouts.IsLive ? next : null;
-                        (_readObjectId, _idleSince) = (null, null); // A group was taken, so the unread-backlog clock resets.
-                        if (!SkipCurrentIfOld())
+                        _current.Clear(); // The application can go on with the ones before, but they aren't in the way of the next ones.
+                        if (Take(0) is { } next)
                         {
                             return next;
                         }
                     }
-                }
-            }
 
-            return null;
+                    if (IsComplete)
+                    {
+                        return null;
+                    }
+
+                    news = (_news ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                }
+
+                await news.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
         }
         finally
         {
-            lock (_subgroups)
+            StopWaiting();
+        }
+    }
+
+    /// <summary>Has <paramref name="onAdded"/> called when there is another part to <see cref="TryRead"/>, or when there won't be any more.</summary>
+    public void WatchSubgroups(Action onAdded)
+    {
+        lock (_lock)
+        {
+            _onSubgroup = onAdded;
+        }
+    }
+
+    /// <summary>Takes the first part whose subgroup number isn't in use. On a live track, it's stopped when a newer one with its number has waited for too long.</summary>
+    /// <param name="inUse">The numbers of those that are being read.</param>
+    /// <param name="subgroup">The part, to be given to <see cref="Finish"/> at its end.</param>
+    public bool TryRead(HashSet<ulong> inUse, [NotNullWhen(true)] out SubgroupReader? subgroup)
+    {
+        lock (_lock)
+        {
+            int index;
+            subgroup = null;
+            while (subgroup is null && (index = _waiting.FindIndex(waiting => !inUse.Contains(waiting.Subgroup))) >= 0)
             {
-                _reading = false;
+                subgroup = Take(index);
+            }
+
+            return subgroup is not null;
+        }
+    }
+
+    /// <summary>Whether all parts have been taken and no more will come.</summary>
+    public bool IsRead
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return IsComplete && _waiting.Count == 0;
+            }
+        }
+    }
+
+    public void Finish(SubgroupReader subgroup)
+    {
+        lock (_lock)
+        {
+            _current.Remove(subgroup);
+        }
+    }
+
+    /// <summary>Says that the application waits for what comes next, until <see cref="StopWaiting"/>. The track isn't being left unread then.</summary>
+    public void StartWaiting()
+    {
+        lock (_lock)
+        {
+            _reading = true;
+            _idleSince = null;
+            _refusing = false; // The application is reading again, so take new streams of this track once more.
+        }
+    }
+
+    public void StopWaiting()
+    {
+        lock (_lock)
+        {
+            _reading = false;
+            if (Timeouts.IsLive && _waiting.Count > 0) // They wait for others with the same subgroup number. If the application stops now, that's a backlog.
+            {
+                _idleSince = options.Time.GetTimestamp();
+                ArmIdle();
             }
         }
     }
@@ -151,11 +233,12 @@ internal sealed class Subscription(
     /// <summary>Takes a stream of objects. Returns false if the subscription is over or too many streams wait already.</summary>
     public bool TryAdd(SubgroupReader subgroup)
     {
-        lock (_subgroups)
+        lock (_lock)
         {
-            while (Timeouts.IsLive && _subgroups.Reader.TryPeek(out SubgroupReader? oldest) && oldest.Header.GroupId < subgroup.Header.GroupId
-                && options.Time.GetElapsedTime(oldest.Since) > Timeouts.ForDatagram() && _subgroups.Reader.TryRead(out _))
+            while (Timeouts.IsLive && _waiting is [{ } oldest, ..] && oldest.Header.GroupId < subgroup.Header.GroupId
+                && options.Time.GetElapsedTime(oldest.Since) > Timeouts.ForDatagram())
             {
+                _waiting.RemoveAt(0);
                 oldest.Cancel(); // An application that doesn't read would hold up the session's other tracks otherwise.
             }
 
@@ -168,15 +251,21 @@ internal sealed class Subscription(
                 return false;
             }
 
-            bool isAdded = _subgroups.Writer.TryWrite(subgroup);
-            _received++;
+            bool isAdded = !IsComplete && _waiting.Count < options.MaxWaitingStreams;
+            if (isAdded)
+            {
+                _waiting.Add(subgroup);
+                Announce();
+            }
+
+            _received++; // After it's been added, because this can be the last one.
             _ = CountAsync(subgroup.Ended);
             if (Timeouts.IsLive && !_reading && _idleSince is null) // A backlog begins with no reader waiting: start the unread clock from here.
             {
                 _idleSince = options.Time.GetTimestamp();
             }
 
-            SkipCurrentIfOld();
+            SkipIfOld();
             ArmIdle();
             EndIfComplete();
             return isAdded;
@@ -199,20 +288,21 @@ internal sealed class Subscription(
     /// <summary>Refuses the streams of a live track that the application has stopped reading while newer ones wait, until it reads again.</summary>
     private void CheckIdle()
     {
-        lock (_subgroups)
+        lock (_lock)
         {
             if (!Timeouts.IsLive || _refusing || _reading) // A reader is waiting, so the track isn't being left unread.
             {
                 return;
             }
 
-            if (_current is { ObjectId: var id } && id != (_readObjectId ?? ulong.MaxValue)) // The application is still taking objects of the group it's reading.
+            ulong progress = _current.Aggregate(0ul, static (sum, subgroup) => unchecked(sum + subgroup.ObjectId));
+            if (_current.Count > 0 && progress != _progress) // The application is still taking objects of what it's reading.
             {
-                (_readObjectId, _idleSince) = (id, null);
+                (_progress, _idleSince) = (progress, null);
                 return;
             }
 
-            if (_subgroups.Reader.Count == 0) // Nothing waits, so the application is keeping up.
+            if (_waiting.Count == 0) // Nothing waits, so the application is keeping up.
             {
                 _idleSince = null;
                 return;
@@ -227,11 +317,12 @@ internal sealed class Subscription(
 
             _refusing = true;
             _idleSince = null;
-            _current?.Cancel();
-            while (_subgroups.Reader.TryRead(out SubgroupReader? waiting))
+            foreach (SubgroupReader unread in _current.Concat(_waiting))
             {
-                waiting.Cancel();
+                unread.Cancel();
             }
+
+            _waiting.Clear();
         }
     }
 
@@ -323,7 +414,7 @@ internal sealed class Subscription(
         finally
         {
             _done.TrySetResult(done);
-            lock (_subgroups)
+            lock (_lock)
             {
                 _expected = done?.StreamCount;
                 EndIfComplete();
@@ -335,7 +426,7 @@ internal sealed class Subscription(
         TimeSpan limit = limits.Append(options.ReorderingTimeout).Max();
         _ = EndRequestAsync();
         await Task.WhenAny(Task.Delay(limit < options.DrainTimeout ? limit : options.DrainTimeout, options.Time), noMoreStreams).ConfigureAwait(false);
-        lock (_subgroups)
+        lock (_lock)
         {
             _expected = _received;
             EndIfComplete();
@@ -349,9 +440,9 @@ internal sealed class Subscription(
     {
         _done.TrySetResult(null);
         End();
-        while (_subgroups.Reader.TryRead(out _))
+        lock (_lock)
         {
-            // The application doesn't have to see these.
+            _waiting.Clear(); // The application doesn't have to see these.
         }
 
         while (_datagrams.Reader.TryRead(out ObjectDatagram datagram))
@@ -389,7 +480,7 @@ internal sealed class Subscription(
     private async Task CountAsync(Task ended)
     {
         await ended.ConfigureAwait(false);
-        lock (_subgroups)
+        lock (_lock)
         {
             _ended++;
             EndIfComplete();
@@ -409,32 +500,66 @@ internal sealed class Subscription(
         }
     }
 
-    /// <summary>Stops the group that is being read if a newer one has waited for too long. If it isn't that long yet, this looks again later.</summary>
-    private bool SkipCurrentIfOld()
+    /// <summary>Hands out one of those that wait. Returns null if a newer one has waited for too long already, so that it's skipped. The lock protects this.</summary>
+    private SubgroupReader? Take(int index)
     {
-        if (!Timeouts.IsLive || !_subgroups.Reader.TryPeek(out SubgroupReader? next) || !(next.Header.GroupId > _current?.Header.GroupId))
+        SubgroupReader subgroup = _waiting[index];
+        _waiting.RemoveAt(index);
+        (_progress, _idleSince) = (null, null); // One was taken, so the unread-backlog clock resets.
+        if (!Timeouts.IsLive)
         {
-            return false;
+            return subgroup;
         }
 
-        TimeSpan left = Timeouts.ForDatagram() - options.Time.GetElapsedTime(next.Since);
-        if (left > TimeSpan.Zero)
+        _current.Add(subgroup);
+        SkipIfOld();
+        return _current.Contains(subgroup) ? subgroup : null;
+    }
+
+    /// <summary>Stops what is being read if a newer group of the same subgroup number has waited for too long. If it isn't that long yet, this looks again later.</summary>
+    private void SkipIfOld()
+    {
+        TimeSpan? soonest = null;
+        for (int i = _current.Count - 1; i >= 0; i--)
+        {
+            SubgroupReader current = _current[i];
+            if (_waiting.Find(waiting => waiting.Subgroup == current.Subgroup) is not { } next || next.Header.GroupId <= current.Header.GroupId)
+            {
+                continue;
+            }
+
+            TimeSpan left = Timeouts.ForDatagram() - options.Time.GetElapsedTime(next.Since);
+            if (left <= TimeSpan.Zero)
+            {
+                _current.RemoveAt(i);
+                current.Cancel();
+            }
+            else if (!(soonest < left))
+            {
+                soonest = left;
+            }
+        }
+
+        if (soonest is { } time)
         {
             _skipping ??= options.Time.CreateTimer(static self => ((Subscription)self!).LookAgain(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
-            _skipping.Change(left + TimeSpan.FromMilliseconds(1), Timeout.InfiniteTimeSpan);
-            return false;
+            _skipping.Change(time + TimeSpan.FromMilliseconds(1), Timeout.InfiniteTimeSpan);
         }
-
-        _current.Cancel();
-        return true;
     }
 
     private void LookAgain()
     {
-        lock (_subgroups)
+        lock (_lock)
         {
-            SkipCurrentIfOld();
+            SkipIfOld();
         }
+    }
+
+    private void Announce()
+    {
+        _news?.TrySetResult();
+        _news = null;
+        _onSubgroup?.Invoke();
     }
 
     private void End()
@@ -445,8 +570,11 @@ internal sealed class Subscription(
 
     private void Complete()
     {
-        IsComplete = true;
-        _subgroups.Writer.TryComplete();
+        lock (_lock)
+        {
+            IsComplete = true;
+            Announce();
+        }
     }
 
     private void EndIfComplete()

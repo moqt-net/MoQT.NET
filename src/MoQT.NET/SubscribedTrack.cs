@@ -11,6 +11,8 @@ namespace MoQT.NET;
 /// It starts with the next object, which can be in the middle of a group. Groups come one after another, in the order in which the publisher
 /// wrote their first objects. On a track that either side made <see cref="Delivery.Live"/>, a newer group can overtake another on the way.
 /// Objects in datagrams come when they arrive, also in the middle of a group.
+/// A publisher can split its groups into subgroups. Those with different numbers don't wait for each other, so the objects of a group can come in
+/// another order than it wrote them in, and the last ones of a group after the first ones of the next. Within a <see cref="MoqtObject.Subgroup"/>, they're in order.
 /// The loop ends when the publisher ends the track. If the subscription or the connection ends before that, it throws a <see cref="MoqtException"/>.
 /// So does a group of which something is missing, but on a live track the loop just goes on with the next group.
 /// It also does that when a newer group has waited for longer than the maximum age.
@@ -30,10 +32,11 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
     private readonly ChannelReader<ObjectDatagram> _datagrams;
     private readonly Channel<bool> _news = Channel.CreateBounded<bool>(new BoundedChannelOptions(1) { FullMode = BoundedChannelFullMode.DropWrite });
     private readonly Action _onNews;
-    private ConfiguredValueTaskAwaitable<MoqtObject?>.ConfiguredValueTaskAwaiter _next;
-    private bool _hasNext; // It can still be waiting when a loop stops, and is there for the next loop then.
-    private SubgroupReader? _group;
-    private byte[] _buffer = [];
+    private readonly List<ObjectReader> _readers = []; // One for each subgroup number. They can still be waiting when a loop stops, and are there for the next loop then.
+    private readonly HashSet<ulong> _inUse = []; // Their subgroup numbers.
+    private ObjectReader? _spare; // Its memory is used again.
+    private bool _canStartReader = true;
+    private long _claimed; // How many bytes the objects have that are being read or wait to be taken.
     private bool _isReading;
     private bool? _readsSubgroups;
     private bool _isDisposed;
@@ -43,6 +46,11 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
         _subscription = subscription;
         _onNews = () => _news.Writer.TryWrite(true);
         _datagrams = subscription.ReadDatagrams(_onNews);
+        subscription.WatchSubgroups(() =>
+        {
+            Volatile.Write(ref _canStartReader, true);
+            _onNews();
+        });
     }
 
     /// <summary>The track's name.</summary>
@@ -59,12 +67,11 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
         using CancellationTokenRegistration cancelling = cancellationToken.UnsafeRegister(static onNews => ((Action)onNews!)(), _onNews);
         try
         {
-            bool hasGroups = true;
             bool wasDatagram = false;
-            while (hasGroups || _datagrams.Count > 0)
+            while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!(wasDatagram && HasNext()) && _datagrams.TryRead(out ObjectDatagram datagram)) // They take turns, so that neither waits for ever.
+                if (!(wasDatagram && FindNext() is not null) && _datagrams.TryRead(out ObjectDatagram datagram)) // They take turns, so that neither waits for ever.
                 {
                     wasDatagram = true;
                     try
@@ -79,21 +86,27 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
                         _subscription.Return(datagram);
                     }
                 }
-                else if (HasNext())
+                else if (FindNext() is { } reader)
                 {
-                    (_hasNext, wasDatagram) = (false, false);
-                    if (_next.GetResult() is { } item)
+                    wasDatagram = false;
+                    try
                     {
-                        yield return item;
+                        yield return reader.Object;
                     }
-                    else
+                    finally
                     {
-                        hasGroups = false;
+                        Reset(reader);
                     }
+                }
+                else if (_readers.Count == 0 && _subscription.IsRead && _datagrams.Count == 0)
+                {
+                    break;
                 }
                 else
                 {
+                    _subscription.StartWaiting();
                     await _news.Reader.ReadAsync(CancellationToken.None).ConfigureAwait(false);
+                    _subscription.StopWaiting();
                 }
             }
 
@@ -157,60 +170,158 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
         }
     }
 
-    /// <summary>Whether the next object from a stream is there. If not, <see cref="_news"/> tells when it is.</summary>
-    private bool HasNext()
+    /// <summary>
+    /// Returns the reader that has the next object from a stream. If several do, the one that's first in the track goes first.
+    /// If none has, this returns null, and <see cref="_news"/> tells when to look again.
+    /// </summary>
+    private ObjectReader? FindNext()
     {
-        if (!_hasNext)
+        ObjectReader? first = null;
+        do
         {
-            SetNext(ReadNextAsync());
-        }
-
-        return _next.IsCompleted;
-    }
-
-    private void SetNext(ValueTask<MoqtObject?> next)
-    {
-        _next = next.ConfigureAwait(false).GetAwaiter();
-        _hasNext = true;
-        if (!_next.IsCompleted)
-        {
-            _next.UnsafeOnCompleted(_onNews);
-        }
-    }
-
-    /// <summary>Waits for the next object that comes in a stream. Returns null if there are no more.</summary>
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<MoqtObject?> ReadNextAsync()
-    {
-        while ((_group ??= await _subscription.ReadSubgroupAsync(CancellationToken.None).ConfigureAwait(false)) is { } group)
-        {
-            if (await ReadObjectAsync(group).ConfigureAwait(false) is { } item)
+            while (Interlocked.Exchange(ref _canStartReader, false))
             {
-                return item;
+                StartReaders();
             }
 
-            _group = null;
+            for (int i = _readers.Count - 1; i >= 0; i--)
+            {
+                ObjectReader reader = _readers[i];
+                if (HasObject(reader) && (first is null || (reader.Object.Group, reader.Object.Id).CompareTo((first.Object.Group, first.Object.Id)) < 0))
+                {
+                    first = reader;
+                }
+            }
         }
+        while (Volatile.Read(ref _canStartReader)); // One has ended, so the next stream with its number can start.
 
-        return null;
+        return first;
     }
 
-    /// <summary>Waits for the next object of a group. Returns null if there are no more.</summary>
-    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<MoqtObject?> ReadObjectAsync(SubgroupReader group)
+    /// <summary>Starts to read each stream that has no earlier one with the same subgroup number in its way.</summary>
+    private void StartReaders()
     {
+        while (_subscription.TryRead(_inUse, out SubgroupReader? subgroup))
+        {
+            ObjectReader reader = _spare ?? new(subgroup);
+            (reader.Subgroup, _spare) = (subgroup, null);
+            _inUse.Add(subgroup.Subgroup);
+            _readers.Add(reader);
+        }
+    }
+
+    /// <summary>Goes on with a reader as far as that's possible without waiting.</summary>
+    private bool HasObject(ObjectReader reader)
+    {
+        while (reader.Progress != ObjectProgress.Read)
+        {
+            if (!reader.IsReading)
+            {
+                if (reader.Progress == ObjectProgress.NoRoom && !TryClaim(reader))
+                {
+                    return false; // It goes on once another object has been taken, which is on this thread.
+                }
+
+                reader.Start(ReadObjectAsync(reader), _onNews);
+            }
+
+            bool hasFailed = true;
+            try
+            {
+                reader.Finish();
+                hasFailed = false;
+            }
+            finally
+            {
+                if (hasFailed)
+                {
+                    Remove(reader);
+                }
+            }
+
+            if (reader.IsReading)
+            {
+                return false;
+            }
+
+            if (reader.Progress == ObjectProgress.Ended)
+            {
+                Remove(reader);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void Remove(ObjectReader reader)
+    {
+        _readers.Remove(reader);
+        _inUse.Remove(reader.Subgroup.Subgroup);
+        _subscription.Finish(reader.Subgroup);
+        Reset(reader);
+        _spare = reader;
+        _canStartReader = true;
+    }
+
+    /// <summary>Forgets a reader's object, whose memory can be used for the next one now.</summary>
+    private void Reset(ObjectReader reader)
+    {
+        Interlocked.Add(ref _claimed, -reader.Claimed);
+        reader.Reset(isOnlyOne: _readers.Count <= 1);
+    }
+
+    /// <summary>
+    /// Makes sure that a publisher with many subgroups can't use much more memory than one with a single one:
+    /// all the objects that are being read can only have <see cref="MoqtOptions.MaxObjectSize"/> bytes together.
+    /// </summary>
+    private bool TryClaim(ObjectReader reader)
+    {
+        int size = (int)reader.Subgroup.PayloadLength;
+        if (Interlocked.Add(ref _claimed, size) > _subscription.MaxObjectSize)
+        {
+            Interlocked.Add(ref _claimed, -size);
+            return false;
+        }
+
+        reader.Claimed = size;
+        return true;
+    }
+
+    /// <summary>Waits for the next object of a stream.</summary>
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private async ValueTask<ObjectProgress> ReadObjectAsync(ObjectReader reader)
+    {
+        SubgroupReader subgroup = reader.Subgroup;
         try
         {
-            return await group.ReadAsync().ConfigureAwait(false)
-                ? new(group.Group, group.ObjectId, await ReadPayloadAsync(group).ConfigureAwait(false))
-                : null;
+            if (reader.Progress != ObjectProgress.NoRoom) // Then it knows the object already, and has room for it now.
+            {
+                if (!await subgroup.ReadAsync().ConfigureAwait(false))
+                {
+                    return ObjectProgress.Ended;
+                }
+
+                if (subgroup.PayloadLength > (ulong)_subscription.MaxObjectSize)
+                {
+                    subgroup.Cancel();
+                    throw new MoqtException($"An object has {subgroup.PayloadLength} bytes, which is too much.");
+                }
+
+                if (!TryClaim(reader))
+                {
+                    return ObjectProgress.NoRoom;
+                }
+            }
+
+            reader.Object = new(subgroup.Group, subgroup.ObjectId, await ReadPayloadAsync(reader).ConfigureAwait(false)) { Subgroup = subgroup.Subgroup };
+            return ObjectProgress.Read;
         }
         catch (QuicException e)
         {
-            _group = null;
             if (_isDisposed || _subscription.Timeouts.IsLive)
             {
-                return null;
+                return ObjectProgress.Ended;
             }
 
             if (_subscription.Done.IsCompleted)
@@ -224,28 +335,21 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
 
     /// <summary>Makes room only for bytes that arrive, because the length can be wrong.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<ReadOnlyMemory<byte>> ReadPayloadAsync(SubgroupReader group)
+    private static async ValueTask<ReadOnlyMemory<byte>> ReadPayloadAsync(ObjectReader reader)
     {
-        if (group.PayloadLength > (ulong)_subscription.MaxObjectSize)
-        {
-            group.Cancel();
-            _group = null;
-            throw new MoqtException($"An object has {group.PayloadLength} bytes, which is too much.");
-        }
-
-        int size = (int)group.PayloadLength;
+        int size = (int)reader.Subgroup.PayloadLength;
         int length = 0;
         while (length < size)
         {
-            if (length == _buffer.Length)
+            if (length == reader.Buffer.Length)
             {
-                Array.Resize(ref _buffer, (int)Math.Min(size, Math.Max(MinBufferSize, length * 2L)));
+                Array.Resize(ref reader.Buffer, (int)Math.Min(size, Math.Max(MinBufferSize, length * 2L)));
             }
 
-            length += await group.ReadPayloadAsync(_buffer.AsMemory(length)).ConfigureAwait(false);
+            length += await reader.Subgroup.ReadPayloadAsync(reader.Buffer.AsMemory(length)).ConfigureAwait(false);
         }
 
-        return _buffer.AsMemory(0, size);
+        return reader.Buffer.AsMemory(0, size);
     }
 
     /// <summary>Drafts 18, 22 and 23, section "PUBLISH_DONE": only TRACK_ENDED means that there is nothing more.</summary>

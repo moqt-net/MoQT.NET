@@ -1132,6 +1132,21 @@ public class SubscriptionTests
     [Theory]
     [InlineData(300)]
     [InlineData(null)]
+    public async Task Only_a_live_track_starts_with_the_newest_group_after_a_break(int? timeout)
+    {
+        Subscription subscription = await SubscribeAsync(timeout);
+        ITransportStream first = await OpenAsync(SubgroupOf(1));
+        await OpenAsync(SubgroupOf(2));
+        await Wait.UntilAsync(() => subscription.Unread.Subgroups == 2);
+        _time.Advance(TimeSpan.FromMilliseconds(301));
+
+        Assert.Equal(timeout is null ? 1ul : 2ul, (await subscription.ReadSubgroupAsync(Cancel))?.Header.GroupId);
+        Assert.Equal(timeout is not null, first.WritingEnded.IsCompleted);
+    }
+
+    [Theory]
+    [InlineData(300)]
+    [InlineData(null)]
     public async Task Only_a_live_track_goes_on_when_a_newer_group_has_waited_for_too_long(int? timeout)
     {
         Subscription subscription = await SubscribeAsync(timeout);

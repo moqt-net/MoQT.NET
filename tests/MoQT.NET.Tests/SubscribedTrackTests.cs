@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace MoQT.NET.Tests;
 
-// Drafts 18 and 22. The subscriber is the client.
+// Drafts 18 and 22, and 23 where it says so. The subscriber is the client.
 public class SubscribedTrackTests
 {
     private static readonly TrackName s_name = new(["live", "room-1"], "chat");
@@ -252,6 +252,158 @@ public class SubscribedTrackTests
         }
     }
 
+    // Drafts 18, 22 and 23, section "Subgroups": a publisher can split a group into streams, so that these don't wait for each other.
+    [Theory]
+    [InlineData(18)]
+    [InlineData(22)]
+    [InlineData(23)]
+    public async Task Subgroups_dont_wait_for_each_other(int draft)
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync(draft: draft);
+        await using IAsyncEnumerator<MoqtObject> objects = track.GetAsyncEnumerator(Cancel);
+        SubgroupSender main = publication.OpenSubgroup(1);
+        SubgroupSender extra = publication.OpenSubgroup(1, subgroupId: 1);
+
+        await main.WriteAsync(0, new byte[] { 1 });
+        Assert.Equal((1, 0, 0, 1), await NextAsync(objects));
+        await extra.WriteAsync(1, new byte[] { 2 });
+        Assert.Equal((1, 1, 1, 2), await NextAsync(objects));
+        await main.WriteAsync(2, new byte[] { 3 });
+        Assert.Equal((1, 0, 2, 3), await NextAsync(objects));
+
+        await main.EndAsync();
+        await SendGroupAsync(publication, 2); // The next group doesn't wait for the part that's still open.
+        Assert.Equal((2, 0, 0, 2), await NextAsync(objects));
+        await extra.WriteAsync(3, new byte[] { 4 });
+        await extra.EndAsync();
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+        Assert.Equal((1, 1, 3, 4), await NextAsync(objects));
+        Assert.False(await objects.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task A_stream_waits_for_an_earlier_one_with_the_same_subgroup_number()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        await using IAsyncEnumerator<MoqtObject> objects = track.GetAsyncEnumerator(Cancel);
+        SubgroupSender first = publication.OpenSubgroup(1, subgroupId: 1);
+        await first.WriteAsync(1, new byte[] { 1 });
+        Assert.Equal((1, 1, 1, 1), await NextAsync(objects));
+
+        SubgroupSender second = publication.OpenSubgroup(2, subgroupId: 1);
+        await second.WriteAsync(1, new byte[] { 2 });
+        await second.EndAsync();
+        await Wait.UntilAsync(() => _subscription!.Unread.Subgroups == 1);
+        await first.WriteAsync(3, new byte[] { 3 });
+        await first.EndAsync();
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+
+        Assert.Equal((1, 1, 3, 3), await NextAsync(objects));
+        Assert.Equal((2, 1, 1, 2), await NextAsync(objects));
+        Assert.False(await objects.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task Objects_that_are_all_there_come_in_the_tracks_order()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        SubgroupSender[] senders = [publication.OpenSubgroup(1, subgroupId: 2), publication.OpenSubgroup(1, subgroupId: 1), publication.OpenSubgroup(1)];
+        for (byte i = 0; i < 9; i++)
+        {
+            await senders[2 - (i % 3)].WriteAsync(i, new[] { i });
+        }
+
+        foreach (SubgroupSender sender in senders)
+        {
+            await sender.EndAsync();
+        }
+
+        await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+        await _subscription!.Done.WaitAsync(Cancel);
+        await Wait.UntilAsync(() => _subscription.Unread.Subgroups == 3);
+
+        Assert.Equal(Enumerable.Range(0, 9), await track.Select(item => (int)item.Id).ToArrayAsync(Cancel));
+    }
+
+    // Section "Subgroup Header": the ID can be left out, and is then "the Object ID of the first Object transmitted in this subgroup".
+    [Fact]
+    public async Task Subgroups_can_be_named_after_their_first_object()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        ITransportStream[] streams = [await OpenAsync(first: 0), await OpenAsync(first: 5)];
+
+        MoqtObject[] objects = await track.Take(2).ToArrayAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+
+        Assert.Equal([(0, 0), (5, 5)], objects.Select(item => ((int)item.Subgroup, (int)item.Id)).Order());
+        await Task.WhenAll(streams.Select(stream => stream.WriteAsync(default, endStream: true).AsTask()));
+
+        async Task<ITransportStream> OpenAsync(ulong first)
+        {
+            ITransportStream stream = await publication.OpenStreamAsync(priority: 0, Cancel);
+            var writer = new MessageWriter();
+            new SubgroupHeader(TrackAlias: 1, 1, SubgroupId: null, null, false, false, true).Write(writer);
+            writer.WriteNumber(first);
+            writer.WriteNumber(1);
+            writer.WriteByte(7);
+            await writer.SendAsync(stream);
+            return stream;
+        }
+    }
+
+    // A publisher can start many subgroups. Their objects are in memory as a whole, so they could take up many times the limit otherwise.
+    [Fact]
+    public async Task Objects_of_all_subgroups_share_the_limit_for_one_object()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync(options: new() { MaxObjectSize = 100 });
+        await using IAsyncEnumerator<MoqtObject> objects = track.GetAsyncEnumerator(Cancel);
+        ITransportStream half = await publication.OpenStreamAsync(priority: 0, Cancel);
+        var writer = new MessageWriter();
+        new SubgroupHeader(TrackAlias: 1, 1, 0, null, false, false, true).Write(writer);
+        writer.WriteNumber(0);
+        writer.WriteNumber(60);
+        await writer.SendAsync(half);
+        Task<bool> next = objects.MoveNextAsync().AsTask();
+        await Wait.UntilAsync(() => ((InMemoryStream)half).Unread == 0);
+        await half.WriteAsync(new byte[1], endStream: false);
+        await Wait.UntilAsync(() => ((InMemoryStream)half).Unread == 0); // This is only read once the object has got its room.
+
+        await publication.OpenSubgroup(1, subgroupId: 1).WriteAsync(1, new byte[60]);
+        await publication.OpenSubgroup(1, subgroupId: 2).WriteAsync(2, new byte[40]);
+        Assert.True(await next);
+        Assert.Equal(2ul, objects.Current.Id); // There's no room for the other one yet.
+        next = objects.MoveNextAsync().AsTask();
+        await Task.Delay(50, Cancel);
+        Assert.False(next.IsCompleted);
+
+        await half.WriteAsync(new byte[59], endStream: true);
+        Assert.True(await next.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+        Assert.Equal(0ul, objects.Current.Id);
+        Assert.Equal((1, 1, 1, 0), await NextAsync(objects));
+    }
+
+    // "Data that waits for too long is skipped": a newer group only shows that for the streams with its own subgroup number.
+    [Fact]
+    public async Task A_live_track_skips_old_groups_in_each_subgroup()
+    {
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync(Delivery.Live(TimeSpan.FromMilliseconds(300)));
+        await using IAsyncEnumerator<MoqtObject> objects = track.GetAsyncEnumerator(Cancel);
+        SubgroupSender main = publication.OpenSubgroup(1);
+        SubgroupSender extra = publication.OpenSubgroup(1, subgroupId: 1);
+        await main.WriteAsync(0, new byte[] { 1 });
+        Assert.Equal((1, 0, 0, 1), await NextAsync(objects));
+        await extra.WriteAsync(1, new byte[] { 2 });
+        Assert.Equal((1, 1, 1, 2), await NextAsync(objects));
+        InMemoryStream stopped = _publisher!.LastOpened!;
+
+        SubgroupSender newer = publication.OpenSubgroup(2, subgroupId: 1);
+        await newer.WriteAsync(1, new byte[] { 3 });
+        Assert.Equal((2, 1, 1, 3), await NextAsync(objects)); // After 300 ms, because the end of the old one never came.
+        Assert.True(stopped.WritingEnded.IsCompleted);
+
+        await main.WriteAsync(2, new byte[] { 5 });
+        Assert.Equal((1, 0, 2, 5), await NextAsync(objects));
+    }
+
     // Section "Object Status": these say something about the group or the track, and aren't data.
     [Fact]
     public async Task Objects_with_another_status_are_left_out()
@@ -362,9 +514,9 @@ public class SubscribedTrackTests
         return await subscribing;
     }
 
-    private async Task<(SubscribedTrack Track, Publication Publication, MoqtSession Publisher)> SubscribeAsync(Delivery? delivery = null, MoqtOptions? options = null)
+    private async Task<(SubscribedTrack Track, Publication Publication, MoqtSession Publisher)> SubscribeAsync(Delivery? delivery = null, MoqtOptions? options = null, int draft = 22)
     {
-        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft: 22, options);
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft, options);
         Task<Subscription> subscribing = subscriber.RequestTrackAsync(s_name, (delivery ?? Delivery.Complete).ToParameters(), Cancel);
         Publication publication = await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), []);
         _subscription = await subscribing;
@@ -377,6 +529,13 @@ public class SubscribedTrackTests
         Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel, options);
         MoqtSession accepted = await MoqtSession.StartAsync(_publisher, isServer: true, new(), Cancel);
         return (accepted, await connecting);
+    }
+
+    private static async Task<(int Group, int Subgroup, int Id, int Payload)> NextAsync(IAsyncEnumerator<MoqtObject> objects)
+    {
+        Assert.True(await objects.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+        MoqtObject item = objects.Current;
+        return ((int)item.Group, (int)item.Subgroup, (int)item.Id, item.Payload.Span[0]);
     }
 
     private static async Task SendGroupAsync(Publication publication, byte group)

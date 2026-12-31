@@ -541,6 +541,11 @@ public sealed class MoqtSession : IAsyncDisposable
     private async Task ReadSubgroupAsync(TransportReader reader, ulong type, Task earlier)
     {
         SubgroupHeader header = await SubgroupHeader.ReadAsync(reader, type).ConfigureAwait(false);
+        if (header.SubgroupId is null)
+        {
+            header = header with { SubgroupId = await reader.PeekNumberAsync().ConfigureAwait(false) }; // It's named after its first object, whose number comes next.
+        }
+
         Subscription? subscription = await _subscriptions.FindAsync(header.TrackAlias, _options.ReorderingTimeout).ConfigureAwait(false);
         if (subscription?.Timeouts.IsLive == false)
         {

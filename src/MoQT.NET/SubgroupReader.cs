@@ -39,6 +39,9 @@ public sealed class SubgroupReader
     /// <summary>The number of the group.</summary>
     public ulong Group => Header.GroupId;
 
+    /// <summary>The number of the subgroup, which tells the parts of a group apart. It's 0 if the publisher doesn't split its groups.</summary>
+    public ulong Subgroup => Header.SubgroupId ?? 0;
+
     /// <summary>The place of the current object in the group, from 0.</summary>
     public ulong ObjectId { get; private set; }
 
