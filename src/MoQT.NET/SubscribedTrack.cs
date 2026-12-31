@@ -203,7 +203,7 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
     {
         while (_subscription.TryRead(_inUse, out SubgroupReader? subgroup))
         {
-            ObjectReader reader = _spare ?? new(subgroup);
+            ObjectReader reader = _spare ?? new(subgroup, _onNews);
             (reader.Subgroup, _spare) = (subgroup, null);
             _inUse.Add(subgroup.Subgroup);
             _readers.Add(reader);
@@ -222,7 +222,7 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
                     return false; // It goes on once another object has been taken, which is on this thread.
                 }
 
-                reader.Start(ReadObjectAsync(reader), _onNews);
+                reader.Start(ReadObjectAsync(reader));
             }
 
             bool hasFailed = true;
