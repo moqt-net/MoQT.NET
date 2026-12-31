@@ -41,6 +41,21 @@ internal sealed class TransportReader(ITransportStream stream, MoqtDraft? draft 
         return value;
     }
 
+    /// <summary>Waits for a number and leaves it there for the next read. Returns null if the stream has ended.</summary>
+    public async ValueTask<ulong?> PeekNumberAsync()
+    {
+        ulong value;
+        while (!VariableInteger.TryRead(_buffer.AsSpan(_start, _end - _start), out value, out _))
+        {
+            if (!await TryFillAsync().ConfigureAwait(false))
+            {
+                return _start == _end ? null : throw EndedEarly();
+            }
+        }
+
+        return value;
+    }
+
     /// <summary>
     /// Reads the rest of a message, after its type. The body can be used until the next read.
     /// The length is 16 bits in drafts 18 and 22, and a variable-length integer in draft 23 (sections "Control Messages").

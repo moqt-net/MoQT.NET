@@ -333,6 +333,7 @@ public sealed class MoqtOptions
 
     /// <summary>
     /// The largest object that a <see cref="SubscribedTrack"/> takes, in bytes, because it's in memory as a whole. A larger one counts as missing.
+    /// If the publisher splits its groups into subgroups, the objects that are being read at the same time share this.
     /// The default is 64 MiB, and it can be 1 byte to about 2 GiB.
     /// </summary>
     public int MaxObjectSize
