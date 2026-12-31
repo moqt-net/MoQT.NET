@@ -12,6 +12,7 @@ internal sealed class GroupQueue(TimeProvider time)
     private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private SubgroupSender? _sender;
     private long? _ended;
+    private bool _isCutOff;
 
     /// <summary>Completes if the rest of the group doesn't have to be sent.</summary>
     public Task GivenUp => _givenUp.Task;
@@ -44,13 +45,14 @@ internal sealed class GroupQueue(TimeProvider time)
     public void Add(QueuedObject item) => _objects.Writer.TryWrite(item);
 
     /// <summary>What waits is still sent, but on a live track its time starts now.</summary>
-    public void End()
+    /// <param name="isComplete">Whether these were all of its objects. Otherwise, its stream is reset once they have arrived.</param>
+    public void End(bool isComplete = true)
     {
         lock (_lock)
         {
             if (_ended is null)
             {
-                _ended = time.GetTimestamp();
+                (_ended, _isCutOff) = (time.GetTimestamp(), !isComplete);
                 _sender?.StartEnding();
                 _objects.Writer.Complete(); // Last, because SendAsync ends the subgroup as soon as it sees this.
             }
@@ -92,7 +94,7 @@ internal sealed class GroupQueue(TimeProvider time)
                     await turn.ConfigureAwait(false);
                 }
 
-                writing = _sender?.WriteAsync(item.Id, item.Payload, item.Status, waited: time.GetElapsedTime(item.Since), moreFollows: _objects.Reader.TryPeek(out _)) ?? ValueTask.CompletedTask;
+                writing = _sender?.WriteAsync(item.Id, item.Payload, item.Status, item.Properties, waited: time.GetElapsedTime(item.Since), moreFollows: _objects.Reader.TryPeek(out _)) ?? ValueTask.CompletedTask;
             }
             finally
             {
@@ -110,7 +112,7 @@ internal sealed class GroupQueue(TimeProvider time)
 
         if (_sender is not null)
         {
-            await _sender.EndAsync().ConfigureAwait(false);
+            await _sender.EndAsync(isComplete: !_isCutOff).ConfigureAwait(false);
             await _sender.Arrived.ConfigureAwait(false);
         }
     }

@@ -16,6 +16,7 @@ public sealed class SubgroupReader
     private readonly CancellationTokenRegistration _cutOff;
     private readonly ReadGuard _guard = new();
     private readonly Func<Memory<byte>, ValueTask<int>> _readObject;
+    private readonly Func<Memory<byte>, ValueTask<int>> _readAny;
     private readonly Func<Memory<byte>, ValueTask<int>> _readPayload;
     private byte[] _properties = [];
     private int _propertiesLength;
@@ -33,6 +34,7 @@ public sealed class SubgroupReader
         (_reader, Header, _onViolation, _maxPropertiesSize, Since) = (reader, header, onViolation, options.MaxObjectPropertiesSize, options.Time.GetTimestamp());
         _cutOff = dropped.UnsafeRegister(static reader => ((TransportReader)reader!).Cancel(), reader);
         _readObject = _ => CheckAsync(ReadNextAsync());
+        _readAny = _ => CheckAsync(ReadObjectAsync());
         _readPayload = buffer => CheckAsync(ReadPartAsync(buffer));
     }
 
@@ -65,6 +67,9 @@ public sealed class SubgroupReader
     /// <exception cref="MoqtException">The rest is missing, for example because the publisher has given it up.</exception>
     /// <exception cref="InvalidOperationException">The last read hasn't been awaited yet.</exception>
     public ValueTask<bool> ReadAsync() => _guard.StartAsync(_readObject);
+
+    /// <summary>Does the same as <see cref="ReadAsync"/>, but also stops at objects that aren't data. Their <see cref="Status"/> says what they are.</summary>
+    internal ValueTask<bool> ReadAnyAsync() => _guard.StartAsync(_readAny);
 
     /// <summary>Waits for a part of the current object and copies it into <paramref name="buffer"/>. Returns 0 at the end of the object.</summary>
     /// <param name="buffer">Room for at least a byte. It doesn't have to hold the whole object.</param>
@@ -102,7 +107,7 @@ public sealed class SubgroupReader
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<int> ReadNextAsync()
     {
-        while (await ReadObjectAsync().ConfigureAwait(false))
+        while (await ReadObjectAsync().ConfigureAwait(false) > 0)
         {
             if (Status == ObjectStatus.Normal)
             {
@@ -113,15 +118,16 @@ public sealed class SubgroupReader
         return 0;
     }
 
+    /// <summary>Returns 0 at the end.</summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private async ValueTask<bool> ReadObjectAsync()
+    private async ValueTask<int> ReadObjectAsync()
     {
         await _reader.SkipAsync(_payloadLeft).ConfigureAwait(false);
         _payloadLeft = 0;
         if (await _reader.ReadNumberAsync().ConfigureAwait(false) is not { } delta)
         {
             _cutOff.Unregister(); // The subscription can go on for long after this.
-            return false;
+            return 0;
         }
 
         if (!_isFirst && (ObjectId == ulong.MaxValue || delta > ulong.MaxValue - ObjectId - 1))
@@ -144,7 +150,7 @@ public sealed class SubgroupReader
             throw new SessionException(SessionError.InvalidObjectStatus, $"An object has the status 0x{Status:x}, which it can't have.");
         }
 
-        return true;
+        return 1;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]

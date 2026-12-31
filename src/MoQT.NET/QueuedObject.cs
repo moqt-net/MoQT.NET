@@ -10,6 +10,9 @@ internal sealed class QueuedObject
 
     public ReadOnlyMemory<byte> Payload { get; private set; }
 
+    /// <summary>Keys and values as in a message.</summary>
+    public ReadOnlyMemory<byte> Properties { get; private set; }
+
     public ObjectStatus Status { get; private set; }
 
     /// <summary>Whether it's the first object of its subgroup.</summary>
@@ -27,14 +30,18 @@ internal sealed class QueuedObject
     /// <param name="uses">How many times <see cref="Release"/> will be called.</param>
     /// <param name="startsSubgroup">Whether it's the first object of its subgroup.</param>
     /// <param name="status">What it says about its group.</param>
-    public void Fill(ulong id, ReadOnlySpan<byte> payload, long since, int uses, bool startsSubgroup = true, ObjectStatus status = ObjectStatus.Normal)
+    /// <param name="properties">Its properties, which are copied too.</param>
+    public void Fill(ulong id, ReadOnlySpan<byte> payload, long since, int uses, bool startsSubgroup = true, ObjectStatus status = ObjectStatus.Normal, ReadOnlySpan<byte> properties = default)
     {
-        if (_bytes.Length < payload.Length)
+        int length = payload.Length + properties.Length;
+        if (_bytes.Length < length)
         {
-            _bytes = new byte[payload.Length];
+            _bytes = new byte[length];
         }
 
         payload.CopyTo(_bytes);
+        properties.CopyTo(_bytes.AsSpan(payload.Length));
+        Properties = _bytes.AsMemory(payload.Length, properties.Length);
         (Id, Payload, Since, _uses, StartsSubgroup, Status) = (id, _bytes.AsMemory(0, payload.Length), since, uses, startsSubgroup, status);
     }
 
