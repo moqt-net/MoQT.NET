@@ -63,6 +63,7 @@ public sealed class PublishedTrack : IAsyncDisposable
 
     /// <summary>
     /// How much can wait for one subscriber, from 1 byte. After that, writing to a complete track waits, and a live one skips the subscriber's oldest group.
+    /// If its groups have subgroups, it skips the least important one, or the oldest of those, and with it the less important ones of the same group.
     /// The default is 8 MiB, which is a few seconds of good video. Each object and each group counts for a little more than its bytes.
     /// One object can go over it.
     /// </summary>
