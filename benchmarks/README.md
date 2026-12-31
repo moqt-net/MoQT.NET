@@ -1,6 +1,6 @@
 # Benchmarks
 
-These programs compare MoQT.NET with three other MoQT libraries. The figures will be in [docs/benchmarks.md](../docs/benchmarks.md).
+These programs compare MoQT.NET with three other MoQT libraries. The figures are in [docs/benchmarks.md](../docs/benchmarks.md).
 
 | Folder | Library | Version | Draft |
 |---|---|---|---|
@@ -56,7 +56,7 @@ Nothing here needs root, apart from the optional `cpus.sh`.
 | Script | What it does |
 |---|---|
 | `check.py` | Looks whether the libraries have the same settings, and prints them |
-| `readme.py` | The runs behind the tables in the README, and the tables |
+| `readme.py` | The runs behind most tables in docs/benchmarks.md, and the tables |
 | `transports.py` | WebTransport against plain QUIC, and datagrams against streams |
 | `bench.py` | One run of one library, with any load |
 | `missing.py` | Counts the objects that subscribers never got |

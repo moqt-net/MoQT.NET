@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The runs for the tables in the README: ./readme.py run <results.jsonl> [rounds] [rounds with losses], then ./readme.py tables <results.jsonl>
+"""The runs for most tables in docs/benchmarks.md: ./readme.py run <results.jsonl> [rounds] [rounds with losses], then ./readme.py tables <results.jsonl>
 
 The runs take about 70 minutes with 5 and 10 rounds. Leave the machine alone meanwhile. They start with ./check.py, which looks whether the
 libraries really have the same settings."""

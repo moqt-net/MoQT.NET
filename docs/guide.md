@@ -142,6 +142,21 @@ Every limit and timeout of ours can be changed in `MoqtOptions` and `PublishedTr
 - `MaxUnreadBytes`: how much a session can hold before you read it. With the defaults, a client can make MoQT.NET hold up to 36 MiB; MsQuic holds its own received memory besides, which grows with this setting, so the process can hold more. A smaller value, or fewer streams, lowers it. Raise it for hundreds of Mbit/s over a single far connection, where this value divided by the round trip is the ceiling (about 335 Mbit/s at 100 ms).
 - `MaxSessions` and `MaxSessionsPerAddress`: on a public server, set these to cap how many clients are connected at once, in total and from one address, so that no one can use up its memory. They are off by default. `MaxSessionsPerAddress` counts an IPv6 client against its /64; leave it well above the clients you expect from a single one, because people behind one office or mobile network share an address.
 
+## Processor time
+
+When there isn't enough processor time, everything gets slower and later. How a track deals with that is up to you:
+
+- A complete track loses nothing, so its delay grows until there's enough time again. A track with `Delivery.Live` skips old groups, so use that where late data is useless.
+- A session ends if one side gets so little that it doesn't confirm for 16 seconds what the other one sent. MsQuic sets that time, and `MoqtOptions` can't change it. Reading a track then throws a `MoqtException`, and `session.Closed` completes. There's no automatic reconnecting, so connect again yourself.
+
+For a long, steady stream, .NET's threads can use more processor time on looking for work than on the work itself. You can turn that off for the whole process with an environment variable:
+
+```sh
+DOTNET_ThreadPool_UnfairSemaphoreSpinLimit=0
+```
+
+In [our tests](benchmarks.md#processor-time), that saved about a third for a video of 200 Mbit/s, but one connection at full speed got about a third slower. So measure your own case first.
+
 ## All settings
 
 Times are a `TimeSpan` and sizes are in bytes. 1 KiB is 1024 bytes, and 1 MiB is 1024 KiB.
