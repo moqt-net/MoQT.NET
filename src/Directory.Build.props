@@ -2,7 +2,7 @@
   <Import Project="../Directory.Build.props" />
   <PropertyGroup>
     <!-- Both packages always have the same version, because one needs the other. -->
-    <Version>0.1.1</Version>
+    <Version>0.2.0</Version>
     <Authors>moqt-net</Authors>
     <PackageTags>moq;moqt;media-over-quic;quic;webtransport;streaming</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
