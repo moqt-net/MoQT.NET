@@ -3,14 +3,28 @@ using System.Runtime.CompilerServices;
 namespace MoQT.NET;
 
 /// <summary>What a <see cref="SubscribedTrack"/> has for each subgroup number that it's reading: the stream, its next object, and memory for that.</summary>
-internal sealed class ObjectReader(SubgroupReader subgroup)
+internal sealed class ObjectReader
 {
     /// <summary>With several of these, a larger buffer isn't kept for the next object. They could take up a lot of memory otherwise.</summary>
     private const int MaxKeptBuffer = 256 << 10;
 
+    private readonly Action _onRead;
     private ConfiguredValueTaskAwaitable<ObjectProgress>.ConfiguredValueTaskAwaiter _reading;
+    private bool _isRead;
 
-    public SubgroupReader Subgroup { get; set; } = subgroup;
+    /// <param name="subgroup">The stream to start with.</param>
+    /// <param name="onNews">Called when a read that had to wait is over.</param>
+    public ObjectReader(SubgroupReader subgroup, Action onNews)
+    {
+        Subgroup = subgroup;
+        _onRead = () =>
+        {
+            Volatile.Write(ref _isRead, true);
+            onNews();
+        };
+    }
+
+    public SubgroupReader Subgroup { get; set; }
 
     public byte[] Buffer = [];
 
@@ -25,20 +39,21 @@ internal sealed class ObjectReader(SubgroupReader subgroup)
 
     public bool IsReading { get; private set; }
 
-    public void Start(ValueTask<ObjectProgress> reading, Action onRead)
+    public void Start(ValueTask<ObjectProgress> reading)
     {
         _reading = reading.ConfigureAwait(false).GetAwaiter();
         IsReading = true;
-        if (!_reading.IsCompleted)
+        _isRead = _reading.IsCompleted; // It can't be asked again after this. A pooled read is still telling of its end then, and another one could already use its memory.
+        if (!_isRead)
         {
-            _reading.UnsafeOnCompleted(onRead);
+            _reading.UnsafeOnCompleted(_onRead);
         }
     }
 
     /// <summary>Sets <see cref="Progress"/> if the read is over. Throws if it has failed.</summary>
     public void Finish()
     {
-        if (IsReading && _reading.IsCompleted)
+        if (IsReading && Volatile.Read(ref _isRead))
         {
             IsReading = false;
             Progress = _reading.GetResult();

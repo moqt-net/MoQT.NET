@@ -404,6 +404,47 @@ public class SubscribedTrackTests
         Assert.Equal((1, 0, 2, 5), await NextAsync(objects));
     }
 
+    // A read uses its memory again as soon as it's over, so the loop has to wait until it's told of that. If it just looks, another read can break. Each datagram makes it look.
+    [Fact]
+    public async Task Datagrams_dont_disturb_the_read_of_a_stream()
+    {
+        const int Count = 100_000;
+        (SubscribedTrack track, Publication publication, _) = await SubscribeAsync();
+        SubgroupSender sender = publication.OpenSubgroup(1);
+        await sender.WriteAsync(0, new byte[1]);
+        Task<int> reading = Task.Run(() => track.Where(item => item.Group == 1).Take(Count).CountAsync(Cancel).AsTask(), Cancel);
+        using var stop = new CancellationTokenSource();
+        var disturbing = Task.Run(() =>
+        {
+            for (ulong i = 0; !stop.IsCancellationRequested; i++)
+            {
+                publication.TrySend(new(0, GroupId: 2, i, null, new byte[1]));
+                Thread.SpinWait(20);
+            }
+        }, Cancel);
+
+        var writing = Task.Run(async () =>
+        {
+            for (int i = 1; i < Count; i++)
+            {
+                await sender.WriteAsync((ulong)i, new byte[1]);
+                Thread.SpinWait(i % 100);
+            }
+        }, Cancel);
+
+        try
+        {
+            Assert.Equal(Count, await reading.WaitAsync(TimeSpan.FromSeconds(30), Cancel));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await disturbing;
+        }
+
+        await writing;
+    }
+
     // Section "Object Status": these say something about the group or the track, and aren't data.
     [Fact]
     public async Task Objects_with_another_status_are_left_out()
