@@ -91,6 +91,8 @@ def tables(path):
         print("|---|" + "---:|" * len(libraries))
         for load in loads:
             print(f"| {ROWS[load][0]} | " + " | ".join(cell(settings, load, library) for library in libraries) + " |")
+        if settings == "defaults":
+            print("\nMsQuic's CUBIC has a bug that makes it too fast after a loss, so MoQT.NET's delay with 1% loss is better than it should be.")
     print("\nMemory at its highest in MB, publisher / subscribers\n")
     for (settings, load, library), some in runs.items():
         peaks = [run["memory"] for run in some if "memory" in run]
