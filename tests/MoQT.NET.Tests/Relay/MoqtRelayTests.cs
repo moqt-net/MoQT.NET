@@ -1,0 +1,229 @@
+using Microsoft.Extensions.Logging;
+using MoQT.NET.Relay;
+using MoQT.NET.Tests.Quic;
+
+namespace MoQT.NET.Tests.Relay;
+
+// Drafts 18, 22 and 23, section "Relays". Each client has an in-memory connection to the same relay.
+public sealed class MoqtRelayTests : IDisposable
+{
+    private static readonly TrackName s_name = new(["room", "anna"], "video");
+
+    private readonly TestLog _log = new(wanted: "");
+    private readonly CancellationTokenSource _stopping = new();
+    private readonly List<Task> _serving = [];
+    private readonly Rules _rules = new();
+    private MoqtRelay _relay;
+
+    public MoqtRelayTests() => _relay = CreateRelay(new());
+
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    private static RelayPass Everything => new("one") { Publish = [[]], Subscribe = [[]] };
+
+    public void Dispose()
+    {
+        _log.Dispose();
+        _stopping.Dispose();
+    }
+
+    // The drafts don't have to be the same on both sides.
+    [Theory]
+    [InlineData(18, 23)]
+    [InlineData(23, 18)]
+    [InlineData(22, 22)]
+    public async Task Everyone_who_subscribes_gets_what_one_session_publishes(int publisherDraft, int subscriberDraft)
+    {
+        MoqtSession publisher = await ConnectAsync(Everything, publisherDraft);
+        MoqtSession[] subscribers = [await ConnectAsync(Everything, subscriberDraft), await ConnectAsync(Everything, subscriberDraft)];
+        var track = new PublishedTrack(s_name) { Priority = 7 };
+        await publisher.PublishAsync(track, Cancel);
+        SubscribedTrack[] subscribed = [await SubscribeAsync(subscribers[0]), await SubscribeAsync(subscribers[1])];
+
+        ulong id;
+        await using (GroupWriter group = track.StartGroup())
+        {
+            id = group.Id;
+            SubgroupWriter extra = group.StartSubgroup(priority: 200);
+            await group.WriteAsync(new byte[] { 1 }, Cancel);
+            await extra.WriteAsync(new byte[] { 2 }, Cancel);
+            await group.WriteAsync(new byte[200_000], Cancel);
+        }
+
+        await track.DisposeAsync();
+
+        foreach (SubscribedTrack one in subscribed)
+        {
+            MoqtObject[] objects = await one.Select(item => item with { Payload = item.Payload.ToArray() }).OrderBy(item => item.Id).ToArrayAsync(Cancel); // It ends without an error.
+            Assert.Equal([(id, 0ul, 0ul, 1), (id, 1ul, 1ul, 1), (id, 2ul, 0ul, 200_000)], objects.Select(item => (item.Group, item.Id, item.Subgroup, item.Payload.Length)));
+            Assert.Equal(7, one.Subscription.Answer.Properties[1]); // DEFAULT_PUBLISHER_PRIORITY
+        }
+    }
+
+    [Fact]
+    public async Task Datagrams_go_through_as_well()
+    {
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        var track = new PublishedTrack(s_name);
+        await publisher.PublishAsync(track, Cancel);
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+
+        track.TrySendDatagram(new byte[] { 5 });
+
+        Assert.Equal([5], (await subscribed.FirstAsync(Cancel)).Payload.ToArray());
+    }
+
+    // Section "Publisher Interactions": it "MUST verify that publishers are authorized", and section "Subscriber Interactions" says the same about subscribers.
+    [Fact]
+    public async Task Rules_say_who_can_publish_and_subscribe_to_what()
+    {
+        MoqtSession anna = await ConnectAsync(new("one") { Publish = [["room", "anna"]] });
+        MoqtSession ben = await ConnectAsync(new("one") { Publish = [["room", "ben"]], Subscribe = [["room"]] });
+        await anna.PublishAsync(new(s_name), Cancel);
+
+        Assert.Equal(RequestError.Unauthorized, await GetErrorAsync(ben.PublishAsync(new(new(["room", "anna"], "sound")), Cancel)));
+        Assert.Equal(RequestError.Unauthorized, await GetErrorAsync(ben.PublishAsync(new(new(["room", "benjamin"], "sound")), Cancel)));
+        Assert.Equal(RequestError.Unauthorized, await GetErrorAsync(anna.SubscribeAsync(s_name, cancellationToken: Cancel)));
+        Assert.Equal(RequestError.Unauthorized, await GetErrorAsync(ben.SubscribeAsync(new(["other"], "sound"), cancellationToken: Cancel)));
+        Assert.Equal(RequestError.DoesNotExist, await GetErrorAsync(ben.SubscribeAsync(new(["room", "anna"], "sound"), cancellationToken: Cancel)));
+        await SubscribeAsync(ben);
+    }
+
+    [Fact]
+    public async Task Sessions_only_meet_others_with_the_same_scope()
+    {
+        MoqtSession here = await ConnectAsync(Everything), there = await ConnectAsync(new("two") { Publish = [[]], Subscribe = [[]] });
+        await here.PublishAsync(new(s_name), Cancel);
+
+        Assert.Equal(RequestError.DoesNotExist, await GetErrorAsync(there.SubscribeAsync(s_name, cancellationToken: Cancel)));
+        await there.PublishAsync(new(s_name), Cancel);
+        Assert.Equal(RequestError.Uninterested, await GetErrorAsync((await ConnectAsync(Everything)).PublishAsync(new(s_name), Cancel)));
+    }
+
+    // Section "Session Termination Error Codes": UNAUTHORIZED is 0x2.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_session_without_a_pass_is_closed(bool rulesFail)
+    {
+        _rules.Error = rulesFail ? new InvalidOperationException("Can't ask.") : null;
+
+        MoqtException refused = await Assert.ThrowsAnyAsync<MoqtException>(async () => throw await (await ConnectAsync(null)).Closed.WaitAsync(Cancel)); // It can come before the client has started.
+
+        Assert.Equal(0x2ul, refused.ErrorCode);
+        await Task.WhenAll(_serving);
+        Assert.Contains("ession 1 was refused", ReadLog(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_track_ends_when_its_publisher_leaves_and_someone_else_can_publish_it_then()
+    {
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        var track = new PublishedTrack(s_name);
+        await publisher.PublishAsync(track, Cancel);
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+        await track.StartGroup().WriteAsync(new byte[] { 1 }, Cancel);
+        await subscribed.FirstAsync(Cancel);
+
+        await publisher.DisposeAsync();
+
+        await Assert.ThrowsAsync<MoqtException>(async () => await subscribed.FirstAsync(Cancel)); // The track isn't complete.
+        Assert.Equal(PublishDoneStatus.InternalError, (await subscribed.Subscription.Done)?.Status);
+        await (await ConnectAsync(Everything)).PublishAsync(new(s_name), Cancel);
+    }
+
+    // Section "Malformed Tracks": it "MUST immediately terminate downstream subscriptions with PUBLISH_DONE" and the code MALFORMED_TRACK, 0x12.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_track_that_breaks_a_rule_ends_for_everyone_but_its_session_goes_on(bool inDatagram)
+    {
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        Publication publication = await publisher.PublishAsync(s_name, new(), [], Cancel);
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+        byte[] properties = [0x0E, 0x01]; // DEFAULT_PUBLISHER_PRIORITY, which an object can't have.
+
+        if (inDatagram)
+        {
+            publication.TrySend(new(TrackAlias: 0, GroupId: 1, ObjectId: 0, Priority: null, new byte[] { 1 }, Properties: properties));
+        }
+        else
+        {
+            await publication.OpenSubgroup(1, hasProperties: true).WriteAsync(0, new byte[] { 1 }, properties: properties);
+        }
+
+        Assert.Equal((PublishDoneStatus)0x12, (await subscribed.Subscription.Done.WaitAsync(Cancel))?.Status);
+        await publisher.PublishAsync(new(new(["room", "anna"], "sound")), Cancel);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Logs_tell_what_happens_and_leave_out_names_if_you_want(bool logNames)
+    {
+        _relay = CreateRelay(new() { LogNames = logNames });
+        var pass = new RelayPass("secret-room") { Label = "Anna", Publish = [[]], Subscribe = [[]] };
+        MoqtSession publisher = await ConnectAsync(pass);
+        await publisher.PublishAsync(new(s_name), Cancel);
+        await SubscribeAsync(publisher);
+        await GetErrorAsync(publisher.SubscribeAsync(new(["room"], "missing"), cancellationToken: Cancel));
+        await publisher.DisposeAsync();
+        await Task.WhenAll(_serving);
+
+        string all = ReadLog();
+        Assert.Contains("Session 1 was let in", all, StringComparison.Ordinal);
+        Assert.Contains("Session 1 publishes", all, StringComparison.Ordinal);
+        Assert.Contains("Session 1 ended", all, StringComparison.Ordinal);
+        Assert.DoesNotContain("comes from", all, StringComparison.Ordinal); // Addresses are only there if you ask for them.
+        Assert.All(["Anna", "secret-room", "room-anna--video", "room--missing"], name => Assert.Equal(logNames, all.Contains(name, StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task Sessions_are_closed_when_the_relay_stops()
+    {
+        MoqtSession session = await ConnectAsync(Everything);
+        await session.PublishAsync(new(s_name), Cancel);
+
+        await _stopping.CancelAsync();
+
+        await Task.WhenAll(_serving).WaitAsync(Cancel);
+        Assert.Equal(0ul, (await session.Closed.WaitAsync(Cancel)).ErrorCode);
+    }
+
+    private static async Task<RequestError> GetErrorAsync(Task request) => (await Assert.ThrowsAsync<RequestException>(() => request)).Error;
+
+    private static Task<SubscribedTrack> SubscribeAsync(MoqtSession session) => session.SubscribeAsync(s_name, cancellationToken: Cancel);
+
+    private string ReadLog()
+    {
+        string all = "";
+        while (_log.Lines.TryRead(out (LogLevel, string Text) line))
+        {
+            all += line.Text + "\n";
+        }
+
+        return all;
+    }
+
+    private MoqtRelay CreateRelay(RelayOptions options) => new(_rules, new LoggerFactory([_log]).CreateLogger<MoqtRelay>(), options);
+
+    /// <summary>Connects a client, which gets this pass.</summary>
+    private async Task<MoqtSession> ConnectAsync(RelayPass? pass, int draft = 22)
+    {
+        (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair(draft);
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
+        MoqtSession accepted = await MoqtSession.StartAsync(server, isServer: true, new(), Cancel, new() { AcceptsOffers = true });
+        _rules.Next = pass;
+        _serving.Add(_relay.ServeAsync(accepted, _stopping.Token));
+        return await connecting;
+    }
+
+    private sealed class Rules : RelayRules
+    {
+        public RelayPass? Next { get; set; }
+
+        public Exception? Error { get; set; }
+
+        public override Task<RelayPass?> AdmitAsync(RelayVisitor visitor, CancellationToken cancellationToken) => Error is null ? Task.FromResult(Next) : throw Error;
+    }
+}

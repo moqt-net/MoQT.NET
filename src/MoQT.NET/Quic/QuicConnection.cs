@@ -1,3 +1,4 @@
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Channels;
@@ -62,6 +63,8 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     /// <summary>Whether the client speaks HTTP/3, as browsers do. Set before it's connected.</summary>
     public bool IsHttp { get; private set; }
 
+    public IPAddress? RemoteAddress { get; private init; }
+
     /// <summary>How many bytes a datagram can hold now. It changes with the network path.</summary>
     public int MaxDatagramSize { get; private set; }
 
@@ -99,9 +102,9 @@ internal sealed class QuicConnection : ITransportConnection, IAsyncDisposable
     }
 
     /// <summary>Takes over a connection from a listener.</summary>
-    public static unsafe QuicConnection Accept(nint handle, QuicConfiguration configuration, MoqtOptions options)
+    public static unsafe QuicConnection Accept(nint handle, QuicConfiguration configuration, MoqtOptions options, IPAddress address)
     {
-        var connection = new QuicConnection(handle, options);
+        var connection = new QuicConnection(handle, options) { RemoteAddress = address };
         if (MsQuic.Failed(MsQuic.Api->ConnectionSetConfiguration(handle, configuration.Handle)))
         {
             connection.Shutdown(errorCode: 0);

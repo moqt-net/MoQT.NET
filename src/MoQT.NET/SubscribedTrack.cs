@@ -56,6 +56,8 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
     /// <summary>The track's name.</summary>
     public TrackName Name => _subscription.Track;
 
+    internal Subscription Subscription => _subscription;
+
     /// <summary>Reads the objects, from where the last loop stopped. Only one loop can run at a time.</summary>
     /// <param name="cancellationToken">Stops the loop. Another one can go on after it.</param>
     /// <exception cref="MoqtException">

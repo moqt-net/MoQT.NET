@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="MoQT.NET.Relay" />
     <InternalsVisibleTo Include="MoQT.NET.Tests" />
     <InternalsVisibleTo Include="CheckRelays" />
   </ItemGroup>

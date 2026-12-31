@@ -55,7 +55,7 @@ internal sealed class InMemoryConnection : ITransportConnection
             : Task.FromException<ITransportStream>(Closed.Result);
     }
 
-    public MoqtStatistics GetStatistics() => throw new NotSupportedException();
+    public MoqtStatistics GetStatistics() => new(TimeSpan.Zero, BytesSent: 0, BytesReceived: 0, PacketsSent: 0, PacketsLost: 0);
 
     public async Task<ITransportStream> AcceptStreamAsync(CancellationToken cancellationToken)
     {
