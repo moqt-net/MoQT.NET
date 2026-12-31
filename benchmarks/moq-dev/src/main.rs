@@ -1,4 +1,4 @@
-//! Publishes a track or subscribes to it with moq-dev/moq, with the library's own defaults.
+//! Publishes a track or subscribes to it with moq-dev/moq.
 #[path = "../../common/shm.rs"]
 mod shm;
 
@@ -12,13 +12,26 @@ async fn main() -> anyhow::Result<()> {
     if args.role == "pub" { publish(args, version).await } else { subscribe(args, version).await }
 }
 
+fn quic_config(args: &shm::Args) -> anyhow::Result<moq_tokio::quic::Config> {
+    let mut config = moq_tokio::quic::Config::default();
+    if let Some(settings) = &args.settings {
+        config.congestion_control = Some(settings.congestion.parse().map_err(anyhow::Error::msg)?);
+        config.max_streams = Some(settings.streams.into());
+        config.stream_receive_window = Some(settings.stream_window.into());
+        config.receive_window = Some(settings.connection_window.into());
+        config.send_window = Some(settings.connection_window.into());
+        config.mtu_discovery = Some(settings.max_packet > 1200); // It can't be told how far to go, and stops at 1452.
+    }
+    Ok(config)
+}
+
 async fn publish(args: shm::Args, version: Version) -> anyhow::Result<()> {
     let mut config = moq_tokio::listen::Config::default();
     config.bind = Some(format!("[::]:{}", args.port).parse()?);
     config.version = vec![version];
     config.tls.cert = vec![args.cert.clone().into()];
     config.tls.key = vec![args.key.clone().into()];
-    let mut listener = config.init(Default::default())?.listen().await?;
+    let mut listener = config.init(quic_config(&args)?)?.listen().await?;
 
     let origin = moq_tokio::origin::spawn_config(origin::Config::default());
     let route = origin.route("bench", origin::RouteOptions::default())?;
@@ -48,7 +61,7 @@ async fn publish(args: shm::Args, version: Version) -> anyhow::Result<()> {
     shm::wait_for_subscribers(&args).await;
     let mut pace = shm::Pace::new(&args);
     let mut current: Option<group::Producer> = None;
-    while let Some((number, payload)) = pace.next(&args).await {
+    while let Some((number, payload)) = pace.next(&args) {
         if let Some(datagrams) = &mut datagrams {
             datagrams.write(datagram::Datagram::new(Timestamp::unscaled(number), payload))?;
             continue;
@@ -90,7 +103,7 @@ async fn read(args: &'static shm::Args, version: Version, index: usize) -> anyho
     config.version = vec![version];
     config.tls.root = vec![args.cert.clone().into()];
     let address = url::Url::parse(&args.address())?;
-    let session = config.init(Default::default())?.with_subscriber(sink.clone()).connect(address).await?;
+    let session = config.init(quic_config(args)?)?.with_subscriber(sink.clone()).connect(address).await?;
 
     let consumer = sink.consume();
     let mut following = consumer.follow("bench", None)?;

@@ -11,17 +11,26 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = f"{HERE}/artifacts"
 
 # Places in the shared memory, which is an array of 64-bit numbers. The README explains them.
-READY, WRITTEN, STOP, DELAY_COUNT, GAPS, WANTS_DELAYS, WINDOW, PAUSE, WANTS_MISSING = 0, 2, 4, 5, 6, 7, 8, 9, 10
+READY, WRITTEN, STOP, DELAY_COUNT, GAPS, WANTS_DELAYS, WINDOW, PAUSE, WANTS_MISSING, LATE_SUM, LATE_MAX = 0, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12
 BYTES_READ, OBJECTS_READ, DIFFERENT_OBJECTS, FIRST_OBJECT, DELAYS = 16, 272, 528, 784, 1024
 MAX_DELAYS = 1 << 20
 
-# name: (command, newest draft, whether it needs the IPv4 adapter)
+# name: (command, draft, whether it needs the IPv4 adapter). MoQT.NET is there with the drafts of the others too.
+MOQT_NET = ["dotnet", f"{OUT}/dotnet/Bench.dll"]
 LIBRARIES = {
-    "moqt-net": (["dotnet", f"{OUT}/dotnet/Bench.dll"], 23, True),
+    "moqt-net": (MOQT_NET, 23, True),
+    "moqt-net-22": (MOQT_NET, 22, True),
+    "moqt-net-18": (MOQT_NET, 18, True),
     "moq-dev": ([f"{OUT}/moq-dev"], 22, True),
     "moq-rs": ([f"{OUT}/moq-rs"], 18, True),
     "go": ([f"{OUT}/go"], 23, False),
 }
+
+# What every library gets, so that they can be compared. The README says what they mean, and check.py looks whether it's true.
+# The buffer is for each UDP socket and direction. Go asks for this much itself.
+UDP_BUFFER = 7 << 20
+EQUAL = {"congestion": "cubic", "stream-window": 4 << 20, "connection-window": 16 << 20, "streams": 1024, "max-packet": 1452}
+SETTINGS = {"equal": EQUAL, "bbr": {**EQUAL, "congestion": "bbr"}, "defaults": {}}
 
 
 class Shared:
@@ -91,14 +100,18 @@ class Programs:
         command = [f"{OUT}/link", delay, loss, mbit, buffer, *pairs]
         return self._start(command, self._link_log, env=dict(os.environ, SEED=str(seed)))
 
-    def start(self, library, role, port, shared, size, group, rate, subs=1, draft=None, transport="quic", datagrams=False, options=()):
-        """Starts a publisher ("pub") or subscribers ("sub"), each side on processors of its own."""
-        command, newest_draft, needs_adapter = LIBRARIES[library]
+    def start(self, library, role, port, shared, size, group, rate, subs=1, transport="quic", datagrams=False, settings=EQUAL):
+        """Starts a publisher ("pub") or subscribers ("sub"), each side on processors of its own. What isn't in the settings stays at the library's default."""
+        if library == "go" and settings.get("congestion") == "bbr":
+            raise ValueError("Go only has Reno.")
+        command, draft, needs_adapter = LIBRARIES[library]
         environment = dict(os.environ, DOTNET_CLI_TELEMETRY_OPTOUT="1", RUST_LOG="error")
         if needs_adapter:
             environment["LD_PRELOAD"] = f"{OUT}/ipv4.so"
-        arguments = {"port": port, "subs": subs, "size": size, "group": group, "rate": float(rate), "draft": draft or newest_draft,
-                     "transport": transport, "datagrams": int(datagrams), "shm": shared.path, "cert": f"{OUT}/cert.pem", "key": f"{OUT}/key.pem", **dict(options)}
+            if settings:
+                environment["UDP_BUFFER"] = str(UDP_BUFFER)
+        arguments = {"port": port, "subs": subs, "size": size, "group": group, "rate": float(rate), "draft": draft,
+                     "transport": transport, "datagrams": int(datagrams), "shm": shared.path, "cert": f"{OUT}/cert.pem", "key": f"{OUT}/key.pem", **settings}
         command = [*command, role, *(part for name, value in arguments.items() for part in (f"--{name}", value))]
         side = "publisher" if role == "pub" else "subscriber"
         return self._start(command, self._log, env=environment, preexec_fn=lambda: join_processors(side))

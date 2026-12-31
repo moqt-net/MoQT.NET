@@ -1,12 +1,15 @@
-//! Publishes a track or subscribes to it with cloudflare/moq-rs, with the library's own defaults.
+//! Publishes a track or subscribes to it with cloudflare/moq-rs.
+mod connect;
 #[path = "../../common/shm.rs"]
 mod shm;
 
-use moq_native_ietf::{quic, tls};
 use moq_transport::coding::TrackNamespace;
 use moq_transport::data::ObjectStatus;
 use moq_transport::serve::{Datagram, Subgroup, SubgroupWriter, Track, TrackReaderMode, Tracks, TracksReader};
 use moq_transport::session::{Publisher, Session, Subscriber};
+use std::collections::BTreeMap;
+
+const MAX_WAITING_GROUPS: usize = 1000;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -24,24 +27,16 @@ fn namespace() -> TrackNamespace {
 }
 
 async fn publish(args: shm::Args) -> anyhow::Result<()> {
-    let certificate = tls::Args {
-        cert: vec![args.cert.clone().into()],
-        key: vec![args.key.clone().into()],
-        root: vec![args.cert.clone().into()],
-        disable_verify: false,
-    }
-    .load()?;
-    let config = quic::Config::new(format!("[::]:{}", args.port).parse()?, None, certificate)?;
-    let mut server = quic::Endpoint::new(config)?.server.unwrap();
+    let mut sessions = connect::listen(&args)?;
     let (mut tracks, _requests, reader) = Tracks { namespace: namespace() }.produce();
     let track = tracks.create("data").unwrap();
     let (mut subgroups, mut datagrams) = if args.datagrams { (None, Some(track.datagrams()?)) } else { (Some(track.subgroups()?), None) };
     tokio::spawn(async move {
-        while let Some((connection, info)) = server.accept().await {
+        while let Some((connection, transport)) = sessions.recv().await {
             let reader = reader.clone();
             tokio::spawn(async move {
                 let result = async {
-                    let (session, publisher, _) = Session::accept(connection, None, info.transport).await?;
+                    let (session, publisher, _) = Session::accept(connection, None, transport).await?;
                     tokio::select! {
                         result = session.run() => anyhow::Ok(result?),
                         _ = serve(publisher.unwrap(), reader) => Ok(()),
@@ -55,7 +50,7 @@ async fn publish(args: shm::Args) -> anyhow::Result<()> {
     shm::wait_for_subscribers(&args).await;
     let mut pace = shm::Pace::new(&args);
     let mut current: Option<SubgroupWriter> = None;
-    while let Some((number, payload)) = pace.next(&args).await {
+    while let Some((number, payload)) = pace.next(&args) {
         if let Some(datagrams) = &mut datagrams {
             let (status, extension_headers) = (ObjectStatus::NormalObject, Default::default());
             datagrams.write(Datagram {
@@ -109,10 +104,7 @@ async fn subscribe(args: shm::Args) -> anyhow::Result<()> {
 }
 
 async fn read(args: &'static shm::Args, index: usize) -> anyhow::Result<()> {
-    let certificate = tls::Args { root: vec![args.cert.clone().into()], ..Default::default() }.load()?;
-    let endpoint = quic::Endpoint::new(quic::Config::new("[::]:0".parse()?, None, certificate)?)?;
-    let address = url::Url::parse(&args.address())?;
-    let (connection, _, transport) = endpoint.client.connect(&address, None).await?;
+    let (connection, transport) = connect::connect(args).await?;
     let (session, mut subscriber) = Subscriber::connect(connection, transport).await?;
     tokio::spawn(async move { report(session.run().await) });
 
@@ -130,9 +122,21 @@ async fn read(args: &'static shm::Args, index: usize) -> anyhow::Result<()> {
         }
         _ => anyhow::bail!("The track comes in another way."),
     };
-    while let Some(mut group) = groups.next().await? {
-        while let Some(payload) = group.read_next().await? {
-            meter.read(&payload);
+    // One group after another, like MoQT.NET and moq-dev/moq do. The library gives them as they arrive.
+    let mut waiting = BTreeMap::new();
+    let mut next = 0;
+    while let Some(group) = groups.next().await? {
+        waiting.insert(group.group_id, group);
+        while let Some(first) = waiting.first_entry() {
+            // With a rate, a group that never comes would hold up all others. The gap is counted.
+            if *first.key() > next && waiting.len() <= MAX_WAITING_GROUPS {
+                break;
+            }
+            let (id, mut group) = waiting.pop_first().unwrap();
+            while let Some(payload) = group.read_next().await? {
+                meter.read(&payload);
+            }
+            next = next.max(id + 1);
         }
     }
     Ok(())

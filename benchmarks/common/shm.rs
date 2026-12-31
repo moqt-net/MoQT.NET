@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicU64, Ordering::*};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::thread::sleep;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const READY: usize = 0;
 pub const WRITTEN: usize = 2;
@@ -14,6 +15,8 @@ pub const WANTS_DELAYS: usize = 7;
 pub const WINDOW: usize = 8;
 pub const PAUSE: usize = 9;
 pub const WANTS_MISSING: usize = 10;
+pub const LATE_SUM: usize = 11;
+pub const LATE_MAX: usize = 12;
 pub const BYTES_READ: usize = 16;
 pub const OBJECTS_READ: usize = 272;
 pub const DIFFERENT_OBJECTS: usize = 528;
@@ -37,6 +40,18 @@ pub struct Args {
     pub web: bool,
     /// Whether each object goes in a datagram rather than in the stream of its group.
     pub datagrams: bool,
+    /// None leaves everything at the library's defaults.
+    pub settings: Option<Settings>,
+}
+
+/// What is the same for every library, so that they can be compared. The README explains them.
+pub struct Settings {
+    pub stream_window: u32,
+    pub connection_window: u32,
+    pub streams: u32,
+    pub max_packet: u16,
+    /// Either cubic or bbr.
+    pub congestion: String,
 }
 
 impl Args {
@@ -49,10 +64,15 @@ impl Args {
 /// Reads the arguments and opens the shared memory.
 pub fn args() -> Args {
     let all: Vec<String> = std::env::args().collect();
-    let get = |name: &str| {
-        let place = all.iter().position(|x| *x == format!("--{name}"));
-        all[place.unwrap_or_else(|| panic!("--{name} is missing")) + 1].clone()
-    };
+    let find = |name: &str| all.iter().position(|x| *x == format!("--{name}"));
+    let get = |name: &str| all[find(name).unwrap_or_else(|| panic!("--{name} is missing")) + 1].clone();
+    let settings = find("congestion").map(|_| Settings {
+        stream_window: get("stream-window").parse().unwrap(),
+        connection_window: get("connection-window").parse().unwrap(),
+        streams: get("streams").parse().unwrap(),
+        max_packet: get("max-packet").parse().unwrap(),
+        congestion: get("congestion"),
+    });
     let file = std::fs::OpenOptions::new().read(true).write(true).open(get("shm")).unwrap();
     let protection = libc::PROT_READ | libc::PROT_WRITE;
     unsafe {
@@ -72,6 +92,7 @@ pub fn args() -> Args {
         key: get("key"),
         web: get("transport") == "webtransport",
         datagrams: get("datagrams") == "1",
+        settings,
     }
 }
 
@@ -112,41 +133,48 @@ pub struct Pace {
     number: u64,
     slowest: u64,
     window: u64,
-    start: Instant,
+    start: u64,
     payload: Vec<u8>,
 }
 
 impl Pace {
     pub fn new(args: &Args) -> Self {
-        Self { number: 0, slowest: 0, window: get(WINDOW), start: Instant::now(), payload: vec![7; args.size] }
+        Self { number: 0, slowest: 0, window: get(WINDOW), start: now(), payload: vec![7; args.size] }
     }
 
     /// Waits until the next object is due, and puts the time and its number into it. None at the end.
-    pub async fn next(&mut self, args: &Args) -> Option<(u64, bytes::Bytes)> {
+    /// This blocks the thread, which is the main one, where the runtime doesn't run anything else.
+    pub fn next(&mut self, args: &Args) -> Option<(u64, bytes::Bytes)> {
         while get(PAUSE) != 0 && !stopped() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            sleep(Duration::from_millis(5));
         }
 
+        // The delays are from when the object was due, because a publisher that falls behind would hide them otherwise.
+        let time;
         if args.rate > 0.0 {
-            let due = Duration::from_secs_f64(self.number as f64 / args.rate);
-            let wait = due.saturating_sub(self.start.elapsed());
-            if !wait.is_zero() {
-                tokio::time::sleep(wait).await; // Even for no time, this would take about 1 ms.
-            }
+            time = self.start + (self.number as f64 / args.rate * 1e9) as u64;
+            sleep(Duration::from_nanos(time.saturating_sub(now())));
+            let late = now().saturating_sub(time);
+            add(LATE_SUM, late);
+            set(LATE_MAX, get(LATE_MAX).max(late));
         } else {
             let needed = (self.number + 1) * args.size as u64;
-            while needed - self.slowest > self.window && !stopped() {
+            // Only one object until all subscribers have it. moq-rs drops what is written before a subscription really runs, and that
+            // would count as unread until the end.
+            let must_wait = |slowest: u64| (slowest == 0 && self.number > 0) || needed - slowest > self.window;
+            while must_wait(self.slowest) && !stopped() {
                 self.slowest = (0..args.subs).map(|i| get(BYTES_READ + i)).min().unwrap();
-                if needed - self.slowest > self.window {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
+                if must_wait(self.slowest) {
+                    sleep(Duration::from_millis(1));
                 }
             }
+            time = now();
         }
 
         if stopped() {
             return None;
         }
-        self.payload[..8].copy_from_slice(&now().to_le_bytes());
+        self.payload[..8].copy_from_slice(&time.to_le_bytes());
         self.payload[8..16].copy_from_slice(&self.number.to_le_bytes());
         self.number += 1;
         set(WRITTEN, self.number);

@@ -12,9 +12,8 @@ internal sealed class Subscriber(Arguments args, SharedMemory memory, MoqtOption
 
     public async Task RunAsync()
     {
-        await using MoqtSession session = args.IsWebTransport
-            ? await WebTransportClient.ConnectAsync(args.Number("port"), options)
-            : await MoqtSession.ConnectAsync(new($"moqt://localhost:{args["port"]}"), options);
+        string scheme = args.IsWebTransport ? "https" : "moqt";
+        await using MoqtSession session = await MoqtSession.ConnectAsync(new($"{scheme}://localhost:{args["port"]}"), options);
         SubscribedTrack track = await session.SubscribeAsync(TrackName);
         memory.Add(SharedMemory.Ready, 1);
 

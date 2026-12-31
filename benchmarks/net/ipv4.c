@@ -2,12 +2,14 @@
 // instead:
 //   LD_PRELOAD=./ipv4.so <program>
 // It turns addresses like ::ffff:127.0.0.1 and the control messages of IPv6 into those of IPv4 and back.
+// With UDP_BUFFER=<bytes>, the sockets get this for their buffers in both directions, whatever the program asks for.
 // It calls the kernel itself, because looking up the real functions can deadlock while libraries load.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <netinet/in.h>
 #include <netinet/ip.h>
 #include <netinet/udp.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
@@ -48,6 +50,12 @@ int socket(int domain, int type, int protocol) {
   int socket = syscall(SYS_socket, domain == AF_INET6 ? AF_INET : domain, type, protocol);
   if (socket >= 0 && socket < MAX_SOCKETS)
     is_replaced[socket] = domain == AF_INET6;
+  const char *buffer = getenv("UDP_BUFFER");
+  if (replaced(socket) && buffer) {
+    int bytes = atoi(buffer);
+    syscall(SYS_setsockopt, socket, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof bytes);
+    syscall(SYS_setsockopt, socket, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof bytes);
+  }
   return socket;
 }
 
@@ -89,6 +97,8 @@ int getpeername(int socket, struct sockaddr *address, socklen_t *length) {
 }
 
 int setsockopt(int socket, int level, int option, const void *value, socklen_t length) {
+  if (replaced(socket) && level == SOL_SOCKET && (option == SO_RCVBUF || option == SO_SNDBUF) && getenv("UDP_BUFFER"))
+    return 0;
   if (!replaced(socket) || level != IPPROTO_IPV6)
     return syscall(SYS_setsockopt, socket, level, option, value, length);
   int probe = IP_PMTUDISC_PROBE;

@@ -41,7 +41,7 @@ func (w *writer) write(number uint64, payload []byte) {
 		must(w.request.SendDatagram(number, 0, 128, true, payload))
 		return
 	}
-	perGroup := uint64(*group)
+	perGroup := uint64(*groupSize)
 	if number%perGroup == 0 {
 		if w.subgroup != nil {
 			must(w.subgroup.Close())
@@ -140,18 +140,25 @@ func writeAll(writers []*writer) {
 	}
 
 	payload := make([]byte, *size)
-	start := time.Now()
+	start := now()
 	var slowest uint64
 	for number := uint64(0); !stopped(); number++ {
 		for get(pause) != 0 && !stopped() {
 			time.Sleep(5 * time.Millisecond)
 		}
+		// The delays are from when the object was due, because a publisher that falls behind would hide them otherwise.
+		var at uint64
 		if *rate > 0 {
-			time.Sleep(time.Duration(float64(number)/(*rate)*1e9) - time.Since(start))
+			at = start + uint64(float64(number)/(*rate)*1e9)
+			time.Sleep(time.Duration(int64(at - now())))
+			late := uint64(max(0, int64(now()-at)))
+			add(lateSum, late)
+			set(lateMax, max(get(lateMax), late))
 		} else {
 			slowest = waitForSubscribers((number+1)*uint64(*size), slowest)
+			at = now()
 		}
-		binary.LittleEndian.PutUint64(payload, now())
+		binary.LittleEndian.PutUint64(payload, at)
 		binary.LittleEndian.PutUint64(payload[8:], number)
 		send(number, payload)
 		set(written, number+1)
@@ -159,13 +166,15 @@ func writeAll(writers []*writer) {
 }
 
 // waitForSubscribers lets the writer get only so many bytes ahead of the slowest subscriber, and returns how far that one is.
+// It's only one object until all of them have that one, because cloudflare/moq-rs drops what is written before a subscription really runs.
 func waitForSubscribers(needed, slowest uint64) uint64 {
-	for needed-slowest > get(window) && !stopped() {
+	mustWait := func() bool { return slowest == 0 && needed > uint64(*size) || needed-slowest > get(window) }
+	for mustWait() && !stopped() {
 		slowest = ^uint64(0)
 		for i := range *subs {
 			slowest = min(slowest, get(bytesRead+i))
 		}
-		if needed-slowest > get(window) {
+		if mustWait() {
 			time.Sleep(time.Millisecond)
 		}
 	}

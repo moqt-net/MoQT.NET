@@ -7,7 +7,8 @@
   ./congestion.py --link 50,0,200,100 cubic:bulk:wide      a long line
 
 A connection is cubic or bbr, then live (60 objects of 20 kB a second) or bulk (as fast as possible). With "wide", the limits
-for unread data are larger, so that they don't hold the connection back.
+for unread data are larger, so that they don't hold the connection back. Everything else is at the library's defaults,
+except that the sockets have larger buffers.
 """
 import argparse
 import json
@@ -15,7 +16,7 @@ import time
 
 from harness import BYTES_READ, DELAY_COUNT, GAPS, Programs, percentile
 
-WIDE = {"stream-window": 2 << 20, "unread-per-stream": 2 << 20, "unread": 16 << 20}
+WIDE = {"stream-window": 2 << 20, "connection-window": 16 << 20}
 
 
 def run(link, connections, warm, seconds, seed=0, port=5000):
@@ -26,10 +27,9 @@ def run(link, connections, warm, seconds, seed=0, port=5000):
         programs.link(*link, ports, seed)
         for role in ("pub", "sub"):
             for kind, shared, (listen, server) in zip(kinds, everything, ports):
-                # The delays are from when an object was due, because a publisher that has to wait would hide them otherwise.
-                options = {"bbr": int(kind[0] == "bbr"), "due": int("live" in kind), **(WIDE if "wide" in kind else {})}
+                settings = {"congestion": kind[0], **(WIDE if "wide" in kind else {})}
                 programs.start("moqt-net", role, server if role == "pub" else listen, shared, size=20_000, group=60,
-                               rate=60 if "live" in kind else 0, options=options)
+                               rate=60 if "live" in kind else 0, settings=settings)
             time.sleep(0.8)
         programs.wait_until_sending(everything)
         time.sleep(warm)

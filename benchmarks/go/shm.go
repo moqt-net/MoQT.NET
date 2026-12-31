@@ -19,6 +19,8 @@ const (
 	window           = 8
 	pause            = 9
 	wantsMissing     = 10
+	lateSum          = 11
+	lateMax          = 12
 	bytesRead        = 16
 	objectsRead      = 272
 	differentObjects = 528

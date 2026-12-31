@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -58,6 +59,7 @@ func read(index int, roots *x509.CertPool) {
 
 	m := newMeter(index)
 	buffer := make([]byte, *size+1)
+	order := inOrder{waiting: map[uint64][][]byte{}}
 	for {
 		o, err := track.ReadObject(ctx)
 		if err != nil {
@@ -71,14 +73,47 @@ func read(index int, roots *x509.CertPool) {
 			log.Print(err)
 			return
 		}
-		m.read(buffer[:n])
+		if *dgram == 1 {
+			m.read(buffer[:n])
+		} else {
+			order.add(o.GroupID, buffer[:n], m.read)
+		}
+	}
+}
+
+// inOrder gives one group after another, like MoQT.NET and moq-dev/moq do. The library gives objects as they arrive.
+type inOrder struct {
+	group   uint64
+	objects int // How many of the group have been read.
+	waiting map[uint64][][]byte
+}
+
+// With a rate, an object that never comes would hold up all others. The gap is counted.
+const maxWaitingGroups = 1000
+
+func (o *inOrder) add(group uint64, payload []byte, read func([]byte)) {
+	if group > o.group {
+		o.waiting[group] = append(o.waiting[group], bytes.Clone(payload))
+	} else {
+		read(payload)
+		if group == o.group {
+			o.objects++
+		}
+	}
+	for *groupSize == o.objects || len(o.waiting) > maxWaitingGroups {
+		o.group++
+		o.objects = len(o.waiting[o.group])
+		for _, payload := range o.waiting[o.group] {
+			read(payload)
+		}
+		delete(o.waiting, o.group)
 	}
 }
 
 // meter counts what one subscriber gets.
 type meter struct {
 	index                int
-	next, bytes, objects uint64
+	next, total, objects uint64
 	wantsDelays          bool
 	numbers              map[uint64]struct{}
 }
@@ -110,8 +145,8 @@ func (m *meter) read(payload []byte) {
 		set(differentObjects+m.index, uint64(len(m.numbers)))
 	}
 	m.next = number + 1
-	m.bytes += uint64(len(payload))
+	m.total += uint64(len(payload))
 	m.objects++
-	set(bytesRead+m.index, m.bytes)
+	set(bytesRead+m.index, m.total)
 	set(objectsRead+m.index, m.objects)
 }

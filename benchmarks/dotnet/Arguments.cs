@@ -1,4 +1,5 @@
 using System.Globalization;
+using MoQT.NET;
 
 namespace Bench;
 
@@ -21,6 +22,10 @@ internal sealed class Arguments(string[] args)
 
     public double Rate => double.Parse(_values["rate"], CultureInfo.InvariantCulture);
 
-    /// <summary>An option that only the MoQT.NET program has, which keeps the library's default if it's left out.</summary>
+    /// <summary>One of the settings that keep the library's default if they're left out.</summary>
     public int Number(string name, int usual) => _values.ContainsKey(name) ? Number(name) : usual;
+
+    /// <summary>CUBIC or BBR, or the library's default if it's left out.</summary>
+    public CongestionControl Congestion(CongestionControl usual) =>
+        _values.TryGetValue("congestion", out string? name) ? Enum.Parse<CongestionControl>(name, ignoreCase: true) : usual;
 }

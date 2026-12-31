@@ -116,8 +116,10 @@ dependencies = [
  "libc",
  "moq-native-ietf",
  "moq-transport",
+ "quinn",
  "tokio",
  "url",
+ "web-transport-quinn",
 ]
 
 [[package]]

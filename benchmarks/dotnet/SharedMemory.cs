@@ -14,6 +14,8 @@ internal sealed unsafe class SharedMemory : IDisposable
     public const int Window = 8;
     public const int Pause = 9;
     public const int WantsMissing = 10;
+    public const int LateSum = 11;
+    public const int LateMax = 12;
     public const int BytesRead = 16;
     public const int ObjectsRead = 272;
     public const int DifferentObjects = 528;
@@ -53,6 +55,15 @@ internal sealed unsafe class SharedMemory : IDisposable
         {
             this[Delays + (int)index] = delay;
         }
+    }
+
+    /// <summary>Notes how long after its time the publisher writes an object. Only the publisher calls this.</summary>
+    public void AddLateness(ulong due)
+    {
+        ulong now = Now;
+        ulong late = now > due ? now - due : 0;
+        this[LateSum] += late;
+        this[LateMax] = Math.Max(this[LateMax], late);
     }
 
     public void Dispose()

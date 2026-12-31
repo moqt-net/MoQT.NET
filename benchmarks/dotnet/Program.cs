@@ -5,16 +5,17 @@ using MoQT.NET;
 var arguments = new Arguments(args);
 using var memory = new SharedMemory(arguments["shm"]);
 
-// Everything that isn't given stays at the library's default.
+// What isn't given stays at the library's default. The others only have one window for a stream, and this library has two parts of it.
 var usual = new MoqtOptions();
 var options = new MoqtOptions
 {
     Drafts = usual.Drafts.Where(draft => draft.Number == arguments.Number("draft")).ToList(),
     TrustedCertificateFile = arguments.IsPublisher ? null : arguments["cert"],
-    CongestionControl = (CongestionControl)arguments.Number("bbr", (int)usual.CongestionControl),
+    CongestionControl = arguments.Congestion(usual.CongestionControl),
     StreamWindow = arguments.Number("stream-window", usual.StreamWindow),
-    MaxUnreadBytes = arguments.Number("unread", usual.MaxUnreadBytes),
-    MaxUnreadBytesPerStream = arguments.Number("unread-per-stream", usual.MaxUnreadBytesPerStream),
+    MaxUnreadBytes = arguments.Number("connection-window", usual.MaxUnreadBytes),
+    MaxUnreadBytesPerStream = arguments.Number("stream-window", usual.MaxUnreadBytesPerStream),
+    MaxInboundUnidirectionalStreams = arguments.Number("streams", usual.MaxInboundUnidirectionalStreams),
 };
 if (arguments.IsPublisher)
 {
