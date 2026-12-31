@@ -276,7 +276,7 @@ internal sealed class Subscription(
         Drop();
     }
 
-    /// <summary>Reads what the publisher says about the subscription until it ends, and then waits a while for streams that are late.</summary>
+    /// <summary>Reads what the publisher says about the subscription until it ends, and then waits a while for streams that are late. What has arrived can still be read.</summary>
     /// <param name="checkRequestId">Only there if the publisher offered the track, because then it can send a REQUEST_UPDATE too.</param>
     /// <param name="noMoreStreams">Completes when the connection has ended and all its streams have been handed on.</param>
     public async Task RunAsync(Action<ulong>? checkRequestId, Task noMoreStreams)
@@ -315,14 +315,14 @@ internal sealed class Subscription(
         {
             Error = e; // One of the sides cancelled it, or the connection has ended.
         }
+        catch
+        {
+            Drop(); // The publisher broke a rule, which closes the session.
+            throw;
+        }
         finally
         {
             _done.TrySetResult(done);
-            if (done is null && Error?.IsConnectionLost != true) // What has arrived before that can still be read.
-            {
-                Drop();
-            }
-
             lock (_subgroups)
             {
                 _expected = done?.StreamCount;
@@ -331,7 +331,7 @@ internal sealed class Subscription(
         }
 
         // Section "PUBLISH_DONE": the number can be unknown or wrong, and streams that are later than this are dropped.
-        IEnumerable<TimeSpan> limits = Dropped.IsCancellationRequested ? [] : [Timeouts.ForObject(), Timeouts.ForSubgroup()];
+        IEnumerable<TimeSpan> limits = done is null || Dropped.IsCancellationRequested ? [] : [Timeouts.ForObject(), Timeouts.ForSubgroup()];
         TimeSpan limit = limits.Append(options.ReorderingTimeout).Max();
         _ = EndRequestAsync();
         await Task.WhenAny(Task.Delay(limit < options.DrainTimeout ? limit : options.DrainTimeout, options.Time), noMoreStreams).ConfigureAwait(false);
