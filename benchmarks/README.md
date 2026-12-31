@@ -30,7 +30,7 @@ Some things can't be the same:
 
 - mengelbart/moqtransport only has Reno, not CUBIC or BBR.
 - The libraries' versions of CUBIC and BBR are their own. moq-dev/moq has version 3 of BBR, and the others have version 1.
-- MsQuic's CUBIC, which is MoQT.NET's default, has a bug: it often speeds up far too quickly after a loss. With 1% loss, it reached about 30 Mbit/s where it should be about 4. So MoQT.NET's figure for live video with loss is better than it should be in the table with the defaults. The other rows have no random loss, or use BBR.
+- MsQuic's CUBIC, which is MoQT.NET's default, has [a bug](https://github.com/microsoft/msquic/issues/6640): it often speeds up far too quickly after a loss. With 1% loss, it reached about 30 Mbit/s where it should be about 4. So MoQT.NET's figure for live video with loss is better than it should be in the table with the defaults. The other rows have no random loss, or use BBR.
 - MoQT.NET's packets have up to 1,472 bytes, and those of mengelbart/moqtransport 1,441.
 - MoQT.NET and cloudflare/moq-rs choose AES-256, and the other two AES-128. That's less than 1% of a processor at 1 GB/s.
 - The drafts. So MoQT.NET also runs with drafts 22 and 18, next to the library that has the same one.
