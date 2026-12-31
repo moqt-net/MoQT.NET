@@ -9,7 +9,7 @@ These compare MoQT.NET with three other MoQT libraries on one machine. Every lib
 - **cloudflare/moq-rs has the lowest delay for live audio,** and needs the least processor time for a steady stream.
 - **For live video over a line that loses packets, choose `Bbr`.** MoQT.NET's default, `Cubic`, falls far behind there.
 
-MoQT.NET is the source after version 0.1.0. The others are moq-dev/moq (commit 26841d7), cloudflare/moq-rs (f9d1880) and mengelbart/moqtransport (8dcc8d5).
+MoQT.NET is version 0.1.1 in the runs with one processor for each side. The other runs are from shortly before that version, which made no clear difference with two. The others are moq-dev/moq (commit 26841d7), cloudflare/moq-rs (f9d1880) and mengelbart/moqtransport (8dcc8d5).
 
 ## The same settings
 
@@ -43,18 +43,18 @@ The settings are the same as above, but the publisher has one processor, and so 
 
 | | MoQT.NET | moq-dev/moq | cloudflare/moq-rs | mengelbart/moqtransport |
 |---|---:|---:|---:|---:|
-| Small objects, up to 1.6 MB ahead, a second | 368,000 | 450,000 | **592,000** | 364,000 |
-| Small objects, up to 400 kB ahead, a second | 335,000 | 442,000 | **526,000** | 353,000 |
-| Small objects to 25 subscribers, up to 1.6 MB ahead, a second for each | 18,600 | 15,200 | 20,000 | - |
-| Small objects to 25 subscribers, up to 400 kB ahead, a second for each | 20,000 | 15,000 | 20,200 | - |
-| Video, Mbit/s | 3,934 | 4,235 | **6,984** | 5,007 |
-| Video to 25 subscribers, Mbit/s for each | 156 | 151 | **202** | - |
-| Video over 200 Mbit/s with a 100 ms round trip, Mbit/s | 192 | 190 | 192 | 192 |
-| Live audio to 100 subscribers, delay in ms (p99) | 11.6 | 10.2 | **4.2** | - |
+| Small objects, up to 1.6 MB ahead, a second | 364,000 | 458,000 | **558,000** | 338,000 |
+| Small objects, up to 400 kB ahead, a second | 370,000 | 427,000 | **520,000** | 336,000 |
+| Small objects to 25 subscribers, up to 1.6 MB ahead, a second for each | 18,400 | 15,100 | 19,800 | - |
+| Small objects to 25 subscribers, up to 400 kB ahead, a second for each | 19,400 | 15,300 | 20,500 | - |
+| Video, Mbit/s | 4,352 | 4,009 | **7,195** | 4,685 |
+| Video to 25 subscribers, Mbit/s for each | 130 | 138 | **179** | - |
+| Video over 200 Mbit/s with a 100 ms round trip, Mbit/s | 192 | 190 | 192 | 182 |
+| Live audio to 100 subscribers, delay in ms (p99) | 14.6 | 15.0 | **6.0** | - |
 
-- MoQT.NET varied most: from 312,000 to 685,000 small objects a second in the first row.
-- One of MoQT.NET's five video runs failed, because nothing arrived for half a second. The figure is the median of the other four. It didn't happen again in more than 900 runs, so we don't know the reason.
+- MoQT.NET varied most with small objects: from 286,000 to 567,000 a second in the first row, and from 9,300 to 28,600 in the third. So the first four rows are medians of 15 runs.
 - MoQT.NET often gets faster during the first 10 seconds. These figures are from seconds 2 to 7.
+- In an earlier round, before version 0.1.1, one of MoQT.NET's video runs failed, because nothing arrived for half a second. It didn't happen again in more than 900 runs, so we don't know the reason.
 
 ## With BBR
 
@@ -137,6 +137,6 @@ cloudflare/moq-rs kept its sessions in the last test. These tracks were complete
 
 - The machine was a virtual one with 4 processors (Intel Xeon, 2.3 GHz) and 16 GB of memory, with Ubuntu 24.04 and .NET 10. The publisher had two processors, and the subscribers the other two, except where it says one.
 - Everything ran on this one machine. The lines with a delay, a limit or losses were simulated.
-- Each figure is the median of 5 runs, or of 10 for live video with loss. Nine out of ten runs were within 13% of their median, but a few were much further off, mostly small objects with 25 subscribers or with cloudflare/moq-rs. Don't read much into small differences.
+- Each figure is the median of 5 runs, or of 10 for live video with loss, unless it says otherwise. With two processors for each side, nine out of ten runs were within 13% of their median, but a few were much further off, mostly small objects with 25 subscribers or with cloudflare/moq-rs. Don't read much into small differences.
 - Some things can't be the same for all libraries. The [list](../benchmarks/README.md#settings) says which.
 - Relays, Windows, browsers and real networks weren't measured.
