@@ -9,7 +9,7 @@ internal sealed class QuicOperation : IValueTaskSource<int>, IValueTaskSource
 
     public bool IsPending { get; private set; }
 
-    /// <summary>Starts a wait and returns its token. The caller holds the stream's lock, here and when finishing.</summary>
+    /// <summary>Starts a wait and returns its token. The caller holds the stream's lock, here and when finishing, except for a write that MsQuic reports as sent.</summary>
     public short Start()
     {
         if (IsPending)
