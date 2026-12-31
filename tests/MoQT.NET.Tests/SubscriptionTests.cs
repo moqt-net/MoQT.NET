@@ -443,6 +443,45 @@ public class SubscriptionTests
         Assert.False(second.IsCompleted);
     }
 
+    // Section "Request Cancellation and Rejection" lets the publisher reset the request, but doesn't say what happens to objects that have arrived.
+    // They're kept, as after a PUBLISH_DONE. A browser that closes its session resets the streams too, and that can arrive before the session's end does.
+    // Section "Graceful Request Stream Closure": with only a FIN, the request has failed.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Objects_outlive_a_request_that_the_publisher_breaks_off(bool isReset, bool isLate)
+    {
+        (_, Subscription subscription, ITransportStream request) = await SubscribeAsync(new MoqtOptions { Time = _time });
+        if (!isLate)
+        {
+            await OpenAsync(Subgroup, endStream: true);
+            await Wait.UntilAsync(() => subscription.Unread.Subgroups == 1);
+        }
+
+        if (isReset)
+        {
+            request.Reset((ulong)StreamError.Cancelled);
+        }
+        else
+        {
+            await request.WriteAsync(default, endStream: true);
+        }
+
+        Assert.Null(await subscription.Done.WaitAsync(Cancel));
+        if (isLate)
+        {
+            await OpenAsync(Subgroup, endStream: true);
+            await Wait.UntilAsync(() => subscription.Unread.Subgroups == 1);
+        }
+
+        await _time.WaitForTimerAsync(s_reorderingTimeout); // Nothing says how many streams there are, but much later than this, none will come.
+        _time.Advance(s_reorderingTimeout);
+        SubgroupReader subgroup = Assert.Single(await subscription.ReadSubgroupsAsync(Cancel).ToListAsync(Cancel));
+        Assert.True(await subgroup.ReadAsync());
+    }
+
     // Section "PUBLISH_DONE": "The subscriber MAY dispense with a timer if it unsubscribed".
     [Fact]
     public async Task A_cancelled_subscription_is_soon_forgotten()
@@ -1253,9 +1292,9 @@ public class SubscriptionTests
         return await starting;
     }
 
-    private async Task<(MoqtSession Session, Subscription Subscription, ITransportStream Request)> SubscribeAsync()
+    private async Task<(MoqtSession Session, Subscription Subscription, ITransportStream Request)> SubscribeAsync(MoqtOptions? options = null)
     {
-        MoqtSession session = await StartAsync();
+        MoqtSession session = await StartAsync(options: options);
         Task<Subscription> subscribing = session.RequestTrackAsync(s_track, new(), Cancel);
         ITransportStream request = await AcceptRequestAsync(Subscribe);
         await SendAsync(request, SubscribeOk);
