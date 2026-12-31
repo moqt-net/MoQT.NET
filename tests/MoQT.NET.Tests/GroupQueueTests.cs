@@ -93,9 +93,11 @@ public class GroupQueueTests
     // The transport can put each write into a packet of its own, however short that is.
     [Theory]
     [InlineData(50, 160, 1)]
-    [InlineData(1000, 160, 10)] // At most 16 KiB and one more object in each.
-    [InlineData(3, 20_000, 3)] // Longer ones aren't copied, so each has a write of its own.
-    public async Task Small_objects_that_wait_together_are_written_together(int objects, int length, int writes)
+    [InlineData(1000, 160, 3)] // At most 64 KiB and one more object in each.
+    [InlineData(8, 20_000, 2)] // Three are copied, and the fourth leaves with them.
+    [InlineData(3, 50_000, 3)] // The second one is too long to leave with the first as a whole.
+    [InlineData(3, 70_000, 6)] // These don't wait for each other.
+    public async Task Objects_that_wait_together_are_written_together(int objects, int length, int writes)
     {
         (Publication publication, Subscription subscription) = await SubscribeAsync();
         var queue = new GroupQueue(_time);
@@ -105,12 +107,17 @@ public class GroupQueueTests
         }
 
         int sent = 0;
+        byte[] payload = new byte[length];
         Task sending = queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0), _ => sent++);
         SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
         for (int i = 0; i < objects; i++)
         {
             Assert.True(await reader.ReadAsync());
             Assert.Equal(((ulong)i, (ulong)length), (reader.ObjectId, reader.PayloadLength));
+            while (await reader.ReadPayloadAsync(payload) > 0)
+            {
+                // The stream takes the rest only when this has been read.
+            }
         }
 
         await Wait.UntilAsync(() => sent == objects);
@@ -149,9 +156,13 @@ public class GroupQueueTests
         _time.Advance(TimeSpan.FromMilliseconds(700));
         var queue = new GroupQueue(_time);
         queue.Add(Create(id: 0, length: 65_000)); // Nearly all that the stream takes before anyone reads it.
+        var next = new TaskCompletionSource();
+        bool isFirst = true;
+        _ = queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0), _ => isFirst = false, () => isFirst ? null : next.Task);
+        await Wait.UntilAsync(() => _publisher.LastOpened!.Written > 65_000);
         queue.Add(oldest);
         queue.Add(Create(id: 2, length: 1000));
-        _ = queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0), _ => { });
+        next.SetResult();
         SubgroupReader reader = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
         await Wait.UntilAsync(() => _publisher.LastOpened!.Written > 67_000);
 

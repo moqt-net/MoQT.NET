@@ -74,6 +74,7 @@ internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
         await foreach (QueuedObject item in _objects.Reader.ReadAllAsync().ConfigureAwait(false))
         {
             ValueTask writing;
+            bool isLastWrite;
             try
             {
                 if (!hasStarted)
@@ -88,6 +89,7 @@ internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
                     await turn.ConfigureAwait(false);
                 }
 
+                isLastWrite = item.Payload.Length <= _sender?.Room;
                 writing = _sender?.WriteAsync(item.Id, item.Payload, waited: time.GetElapsedTime(item.Since), moreFollows: _objects.Reader.TryPeek(out _)) ?? ValueTask.CompletedTask;
             }
             finally
@@ -95,7 +97,7 @@ internal sealed class GroupQueue(TimeProvider time, Task? earlier = null)
                 _started.TrySetResult(); // By now, the stream has its place among the others. If this failed, they don't have to wait either.
             }
 
-            if (!writing.IsCompleted && item.Payload.Length <= SubgroupWriter.MaxPartLength)
+            if (!writing.IsCompleted && isLastWrite)
             {
                 onWriting?.Invoke();
             }

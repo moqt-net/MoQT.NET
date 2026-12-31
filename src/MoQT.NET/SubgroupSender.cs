@@ -25,6 +25,9 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     /// <inheritdoc cref="SubgroupWriter.HasUnsent"/>
     public bool HasUnsent => _writer?.HasUnsent == true;
 
+    /// <inheritdoc cref="SubgroupWriter.Room"/>
+    public int Room => _writer?.Room ?? SubgroupWriter.MaxPartLength;
+
     /// <summary>
     /// Sends an object, as <see cref="SubgroupWriter.WriteAsync"/> does. Nothing happens if the subscriber doesn't want it.
     /// If the track is live and the object waits too long, it's given up, and so is the rest of the subgroup.

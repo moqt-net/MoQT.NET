@@ -8,7 +8,9 @@ internal sealed class SubgroupWriter
     /// <summary>A longer payload is written in parts of this length, so that it shows how far the other side is.</summary>
     public const int MaxPartLength = 64 << 10;
 
-    private const int MaxCopiedLength = 16 << 10; // Up to here, copying a payload behind its fields is faster than handing it over by itself. Small objects are only collected up to here too.
+    private const int MaxCopiedLength = 16 << 10; // Up to here, copying a payload behind its fields is faster than handing it over by itself.
+    private const int MaxBatchLength = 64 << 10; // Objects are collected up to here. Each hand-over wakes a thread of MsQuic's, which costs more than copying them.
+    private const int MaxWriteLength = MaxPartLength + MaxCopiedLength; // A subscriber has to take each write in time, so what's collected can't make one much longer than a part.
 
     private readonly ITransportStream _stream;
     private readonly bool _hasProperties;
@@ -27,6 +29,9 @@ internal sealed class SubgroupWriter
 
     /// <summary>Whether there are objects that only leave with the next one, with <see cref="FlushAsync"/> or at the end.</summary>
     public bool HasUnsent { get; private set; }
+
+    /// <summary>How long a payload can be that still leaves in a single write, with what waits for it.</summary>
+    public int Room => Math.Clamp(MaxWriteLength - _fields.Written.Length, 0, MaxPartLength);
 
     /// <summary>Sends an object. Its payload and properties have to stay as they are until this completes.</summary>
     /// <param name="objectId">Higher than the last one.</param>
@@ -56,7 +61,7 @@ internal sealed class SubgroupWriter
             _fields.WriteNumber((ulong)status);
         }
 
-        bool isCopied = payload.Length <= MaxCopiedLength;
+        bool isCopied = payload.Length <= MaxCopiedLength || (moreFollows && _fields.Written.Length + payload.Length <= MaxBatchLength);
         if (isCopied)
         {
             _fields.WriteRaw(payload.Span);
@@ -64,13 +69,13 @@ internal sealed class SubgroupWriter
             payload = default;
         }
 
-        HasUnsent = isCopied && moreFollows && _fields.Written.Length < MaxCopiedLength;
+        HasUnsent = isCopied && moreFollows && _fields.Written.Length < MaxBatchLength;
         if (HasUnsent)
         {
             return;
         }
 
-        int length = Math.Min(payload.Length, MaxPartLength);
+        int length = Math.Min(payload.Length, Room);
         await FlushAsync(payload[..length]).ConfigureAwait(false); // The fields would be a packet of their own otherwise.
         for (payload = payload[length..]; !payload.IsEmpty; payload = payload[length..])
         {

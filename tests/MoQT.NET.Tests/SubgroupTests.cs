@@ -163,6 +163,30 @@ public class SubgroupTests
         Assert.Equal((expected, size), (writes, sent));
     }
 
+    // A subscriber that takes too little in some time is given up, and a write only counts as a whole.
+    [Theory]
+    [InlineData(100, 160)]
+    [InlineData(60_000, 16 << 10)]
+    [InlineData(60_000, 20_000)]
+    [InlineData(60_000, 64 << 10)]
+    [InlineData(60_000, 200_000)]
+    public async Task No_write_is_too_long(int first, int second)
+    {
+        var writes = new List<int>();
+        int sent = 0;
+        var writer = new SubgroupWriter(new TestStream([], atATime: 0, writes.Add), Header(hasProperties: false), length => sent += length);
+
+        await writer.WriteAsync(0, new byte[first], moreFollows: true);
+        Assert.Empty(writes);
+        int room = writer.Room;
+        await writer.WriteAsync(1, new byte[second]);
+
+        Assert.InRange(writes.Max(), 1, (80 << 10) + 20); // With the fields.
+        Assert.Equal(second <= room, writes.Count == 1);
+        Assert.Equal(first + second, sent);
+        Assert.False(writer.HasUnsent);
+    }
+
 #if DEBUG
     [Fact(Skip = "The compiler makes async methods allocate in debug builds.")]
 #else
