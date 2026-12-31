@@ -71,6 +71,14 @@ sudo ./cpus.sh 0-1 2-3
 ./readme.py tables results.jsonl
 ```
 
+The same with one processor for each side:
+
+```sh
+sudo ./cpus.sh 0 2
+./readme.py run-one results-one.jsonl
+./readme.py tables-one results-one.jsonl
+```
+
 `cpus.sh` needs cgroup v1. Without it, everything shares all processors, and the figures are different.
 
 For one load, like live video over a line with 20 ms one way, 1% of packets lost, 50 Mbit/s and a buffer of 100 ms:

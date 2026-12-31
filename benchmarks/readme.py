@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The runs for most tables in docs/benchmarks.md: ./readme.py run <results.jsonl> [rounds] [rounds with losses], then ./readme.py tables <results.jsonl>
 
-The runs take about 70 minutes with 5 and 10 rounds. Leave the machine alone meanwhile. They start with ./check.py, which looks whether the
+The runs take about 70 minutes with 5 and 10 rounds. Leave the machine alone meanwhile. After ./cpus.sh 0 2, run-one and tables-one do the
+same with one processor for each side, which takes about 25 minutes. The runs start with ./check.py, which looks whether the
 libraries really have the same settings."""
 import collections
 import json
@@ -10,7 +11,7 @@ import sys
 
 import bench
 import check
-from harness import spread
+from harness import processors, spread
 
 NAMES = {"moqt-net": "MoQT.NET", "moq-dev": "moq-dev/moq", "moq-rs": "cloudflare/moq-rs", "go": "mengelbart/moqtransport"}
 # Each library is next to MoQT.NET with the same draft.
@@ -49,15 +50,17 @@ TABLES = {
     "defaults": ("Each library's defaults", ["small", "video", "video-25", "live-lossy"], NAMES),
 }
 
+ONE_PROCESSOR = {"equal": ("The same settings, with one processor for each side", TABLES["equal"][1], NAMES)}
+
 
 def has_run(load, library):
     """Go has no call for several subscribers, so those rows would measure the test program."""
     return library != "go" or LOADS[load].get("subs", 1) == 1
 
 
-def measure(path, rounds, lossy_rounds):
+def measure(path, chosen, rounds, lossy_rounds):
     for number in range(max(rounds, lossy_rounds)):
-        for settings, (_, loads, libraries) in TABLES.items():
+        for settings, (_, loads, libraries) in chosen.items():
             for load in loads:
                 if number >= (lossy_rounds if load == "live-lossy" else rounds):
                     continue
@@ -72,7 +75,7 @@ def measure(path, rounds, lossy_rounds):
                         file.write(json.dumps({"load": load, "library": library, "settings": settings, **result}) + "\n")
 
 
-def tables(path):
+def tables(path, chosen):
     runs = collections.defaultdict(list)
     with open(path) as file:
         for line in file:
@@ -86,7 +89,7 @@ def tables(path):
         _, key, form = ROWS[load]
         return spread([run[key] for run in good], form) if good else "-"
 
-    for settings, (title, loads, libraries) in TABLES.items():
+    for settings, (title, loads, libraries) in chosen.items():
         print(f"\n{title}\n\n| | " + " | ".join(libraries.values()) + " |")
         print("|---|" + "---:|" * len(libraries))
         for load in loads:
@@ -114,11 +117,14 @@ def warn(name, rate, everything, good):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or sys.argv[1] not in ("run", "tables"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("run", "tables", "run-one", "tables-one"):
         sys.exit(__doc__)
-    if sys.argv[1] == "run":
+    wanted = ONE_PROCESSOR if sys.argv[1].endswith("-one") else TABLES
+    if sys.argv[1].startswith("run"):
+        if wanted is ONE_PROCESSOR and any(not processors(side).isdigit() for side in ("publisher", "subscriber")):
+            sys.exit("Each side needs one processor: sudo ./cpus.sh 0 2")
         counts = [int(value) for value in sys.argv[3:]]
         check.stop_if_different()
-        measure(sys.argv[2], *(counts + [5, 10][len(counts):]))
+        measure(sys.argv[2], wanted, *(counts + [5, 10][len(counts):]))
     else:
-        tables(sys.argv[2])
+        tables(sys.argv[2], wanted)

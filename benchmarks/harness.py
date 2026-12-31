@@ -151,6 +151,15 @@ def join_processors(side):
             file.write(str(os.getpid()))
 
 
+def processors(side):
+    """The processors of a side, like "0-1", or nothing if cpus.sh hasn't set them up."""
+    path = f"/sys/fs/cgroup/cpuset/moqt-bench-{side}/cpuset.cpus"
+    if not os.path.exists(path):
+        return ""
+    with open(path) as file:
+        return file.read().strip()
+
+
 def cpu_seconds(process):
     with open(f"/proc/{process.pid}/stat") as file:
         fields = file.read().rsplit(")", 1)[1].split()
