@@ -516,10 +516,10 @@ public sealed class QuicStreamTests : TransportTests, IAsyncLifetime
         }
     }
 
-    /// <summary>Room for one byte. Whoever writes it has to wait until this is disposed of.</summary>
     private Task<QuicConnection> ConnectAsync() =>
         QuicConnection.ConnectAsync("localhost", _listener.Port, new() { Drafts = [MoqtDraft.Draft22], TrustedCertificateFile = _trustedFile }, Cancel);
 
+    /// <summary>Room for one byte. Whoever writes it has to wait until this is disposed of.</summary>
     private sealed class BlockingMemory : MemoryManager<byte>
     {
         private readonly TaskCompletionSource _isReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
