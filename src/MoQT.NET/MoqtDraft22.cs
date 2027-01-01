@@ -66,6 +66,7 @@ internal class MoqtDraft22 : MoqtDraft
         ],
         ParameterScope.PublishOk => [ParameterType.Expires],
         ParameterScope.SubscribeNamespace => [ParameterType.AuthorizationToken],
+        ParameterScope.Namespace => [], // Section "NAMESPACE" allows parameters in draft 23, but no parameter says that it can be there.
         _ => throw new ArgumentOutOfRangeException(nameof(scope)),
     };
 

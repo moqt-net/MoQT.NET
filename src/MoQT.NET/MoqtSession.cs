@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
@@ -231,6 +232,21 @@ public sealed class MoqtSession : IAsyncDisposable
         return new(await RequestTrackAsync(track, (delivery ?? Delivery.Complete).ToParameters(), cancellationToken).ConfigureAwait(false));
     }
 
+    /// <summary>
+    /// Looks for the namespaces that the other side has, like ["cameras", "garden"], to find out which tracks there can be. Those that are there come first,
+    /// and then each one that comes or goes. It ends when the other side stops telling or the session ends, and every namespace goes before that.
+    /// To stop it, leave the loop.
+    /// </summary>
+    /// <param name="prefix">The fields that the namespaces start with. Without any, all of them are found.</param>
+    /// <param name="cancellationToken">Stops it too.</param>
+    /// <exception cref="RequestException">The other side doesn't tell, or not about these. Before draft 23, it also refuses to tell about the same ones twice at once.</exception>
+    /// <exception cref="MoqtException">The session ended before there was an answer, or there are more namespaces than <see cref="MoqtOptions.MaxFoundNamespaces"/>.</exception>
+    public IAsyncEnumerable<NamespaceChange> FindNamespacesAsync(string[] prefix, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(prefix);
+        return SearchAsync(new SubscribeNamespaceMessage(new(prefix, "")), cancellationToken);
+    }
+
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
     internal async Task<Subscription> RequestTrackAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
     {
@@ -314,6 +330,54 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             MessageParameters answer = RequestOkMessage.Read(body.Span, _connection.Draft, ParameterScope.PublishOk).Parameters;
             return StartPublication(request, alias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject, properties, () => StopPublishing(track, claim));
+        }
+    }
+
+    private async IAsyncEnumerable<NamespaceChange> SearchAsync(SubscribeNamespaceMessage message, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        NamespaceSearch search = await RequestAsync(id => (writer, _) => message.Write(writer, id), RequestOkMessage.Type, Start, cancellationToken).ConfigureAwait(false);
+        using CancellationTokenRegistration stop = cancellationToken.UnsafeRegister(static search => ((NamespaceSearch)search!).Cancel(), search);
+        try
+        {
+            while (await ReadAsync().ConfigureAwait(false) is { } change)
+            {
+                yield return change;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // Section "Namespace Subscription State Management": "as though each active namespace received a NAMESPACE_DONE".
+            foreach (NamespaceChange known in search.Known)
+            {
+                yield return known with { IsPublished = false };
+            }
+        }
+        finally
+        {
+            search.Cancel();
+        }
+
+        NamespaceSearch Start(RequestStream request, ReadOnlyMemory<byte> body)
+        {
+            RequestOkMessage.Read(body.Span, Draft, ParameterScope.PublishOk);
+            return new(request, message.Prefix, Draft, _options.MaxFoundNamespaces);
+        }
+
+        async Task<NamespaceChange?> ReadAsync()
+        {
+            try
+            {
+                return await search.ReadAsync().ConfigureAwait(false);
+            }
+            catch (QuicException)
+            {
+                return null; // One of the sides has ended it, or the session.
+            }
+            catch (SessionException e)
+            {
+                await EndAsync(e).ConfigureAwait(false);
+                throw;
+            }
         }
     }
 

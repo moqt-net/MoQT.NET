@@ -15,4 +15,13 @@ internal sealed record SubscribeNamespaceMessage(TrackName Prefix)
         reader.End();
         return message;
     }
+
+    public void Write(MessageWriter writer, ulong requestId)
+    {
+        writer.Begin(Type);
+        writer.WriteNumber(requestId);
+        Prefix.WriteNamespace(writer);
+        writer.WriteNumber(0); // Parameters.
+        writer.End();
+    }
 }

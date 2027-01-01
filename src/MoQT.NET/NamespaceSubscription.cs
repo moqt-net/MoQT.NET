@@ -5,9 +5,6 @@ namespace MoQT.NET;
 /// <summary>Drafts 18, 22 and 23, section "Subscribing to Namespaces": tells the other side which namespaces there are, until it cancels.</summary>
 internal sealed class NamespaceSubscription(RequestStream request, TrackName prefix, PublishedNamespaces namespaces, MoqtDraft draft)
 {
-    private const ulong NamespaceType = 0x8;
-    private const ulong NamespaceDoneType = 0xE;
-
     public TrackName Prefix => prefix;
 
     public async Task RunAsync(Action<ulong> checkRequestId)
@@ -48,8 +45,8 @@ internal sealed class NamespaceSubscription(RequestStream request, TrackName pre
                 HashSet<TrackName> before = told;
                 await request.SendAsync(writer =>
                 {
-                    Write(writer, NamespaceDoneType, before.Except(names));
-                    Write(writer, NamespaceType, names.Except(before));
+                    Write(writer, NamespaceSearch.NamespaceDoneType, before.Except(names));
+                    Write(writer, NamespaceSearch.NamespaceType, names.Except(before));
                 }).ConfigureAwait(false);
                 told = names;
             }
@@ -64,7 +61,7 @@ internal sealed class NamespaceSubscription(RequestStream request, TrackName pre
         {
             writer.Begin(type);
             name.WriteNamespace(writer, prefix);
-            if (type == NamespaceType && draft.HasParametersInNamespace)
+            if (type == NamespaceSearch.NamespaceType && draft.HasParametersInNamespace)
             {
                 writer.WriteNumber(0);
             }

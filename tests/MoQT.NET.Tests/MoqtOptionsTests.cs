@@ -30,6 +30,7 @@ public class MoqtOptionsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { CloseTimeout = tooLong });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { RetryAfter = tooLong });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxPendingRequests = 0 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxFoundNamespaces = 0 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxObjectSize = 0 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxObjectSize = int.MaxValue });
         Assert.Throws<ArgumentOutOfRangeException>(() => new MoqtOptions { MaxObjectPropertiesSize = -1 });

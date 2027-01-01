@@ -78,7 +78,10 @@ public sealed record TrackName
     }
 
     /// <summary>Reads a namespace alone, as the name of a track without a name.</summary>
-    internal static TrackName ReadNamespace(ref MessageReader reader) => Create(ReadFields(ref reader), []);
+    /// <param name="reader">Has the namespace, or what comes after the fields of <paramref name="prefix"/>.</param>
+    /// <param name="prefix">What it starts with, if that was left out.</param>
+    internal static TrackName ReadNamespace(ref MessageReader reader, TrackName? prefix = null) =>
+        Create([.. Array.ConvertAll(prefix?.Fields ?? [], ToBytes), .. ReadFields(ref reader)], []);
 
     internal void Write(MessageWriter writer)
     {
