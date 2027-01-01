@@ -50,9 +50,9 @@ public class GroupQueueTests
         Assert.Equal(objects, sent);
         Assert.Equal([objects[0]], opened);
 
-        SubgroupSender? Open(QueuedObject first)
+        SubgroupSender? Open(QueuedObject? first)
         {
-            opened.Add(first);
+            opened.Add(first!);
             return hasSubscriber ? publication.OpenSubgroup(groupId: 0) : null;
         }
     }

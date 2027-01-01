@@ -126,7 +126,16 @@ internal sealed class Publication(
         lock (_lock)
         {
             _largest = _largest is { } last && last.IsAtLeast(location) ? last : location;
-            return !_isPaused && !Over.IsCancellationRequested && !_range.StartsAfter(location) && !_range.EndsBefore(location);
+            return IsWanted(location);
+        }
+    }
+
+    /// <summary>Whether the subscriber wants whatever still comes of a group, to its end.</summary>
+    public bool WantsEnd(ulong groupId)
+    {
+        lock (_lock)
+        {
+            return IsWanted(new(groupId, ulong.MaxValue));
         }
     }
 
@@ -243,6 +252,8 @@ internal sealed class Publication(
             cancelling.Cancel();
         }
     }
+
+    private bool IsWanted(Location location) => !_isPaused && !Over.IsCancellationRequested && !_range.StartsAfter(location) && !_range.EndsBefore(location);
 
     private async Task WaitForEndAsync()
     {
