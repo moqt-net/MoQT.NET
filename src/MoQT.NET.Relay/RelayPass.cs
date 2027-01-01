@@ -37,6 +37,9 @@ public sealed class RelayPass(string scope)
 
     internal bool CanSubscribe(TrackName track) => Array.Exists(_subscribe, track.IsIn);
 
+    /// <summary>Whether it can subscribe to any track in a namespace.</summary>
+    internal bool CanSee(TrackName name) => Array.Exists(_subscribe, allowed => name.IsIn(allowed) || allowed.IsIn(name));
+
     private static TrackName[] ToPrefixes(IReadOnlyList<string[]> namespaces)
     {
         ArgumentNullException.ThrowIfNull(namespaces);

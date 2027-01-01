@@ -20,8 +20,8 @@ public sealed class MoqtOptions
     public bool AcceptsOffers { get; init; }
 
     /// <summary>
-    /// Whether the sessions are for a relay, as in MoQT.NET.Relay. It takes the tracks that the other side offers and the namespaces that it announces.
-    /// Without a relay that reads them, nobody answers them.
+    /// Whether the sessions are for a relay, as in MoQT.NET.Relay. It takes the tracks that the other side offers and the namespaces that it announces,
+    /// and tells it about the namespaces of others in place of <see cref="Namespaces"/>. Without a relay, nobody answers any of that.
     /// </summary>
     public bool IsForRelay { get; init; }
 

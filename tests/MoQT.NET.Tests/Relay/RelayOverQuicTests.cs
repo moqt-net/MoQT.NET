@@ -16,7 +16,7 @@ public sealed class RelayOverQuicTests : IAsyncDisposable
     public RelayOverQuicTests()
     {
         File.WriteAllText(_trustedFile, _certificate.ExportCertificatePem());
-        _listener = new(port: 0, _certificate, new() { AcceptsOffers = true });
+        _listener = new(port: 0, _certificate, new() { IsForRelay = true });
         _serving = ServeAsync(new(new TokenRules(), new LoggerFactory([_log]).CreateLogger<MoqtRelay>(), new() { LogAddresses = true }));
     }
 
