@@ -10,6 +10,7 @@ namespace MoQT.NET;
 /// <param name="draft">The draft whose format to read.</param>
 internal sealed class FetchReader(TransportReader reader, MoqtDraft draft)
 {
+    private const ulong FirstMarker = 0x80; // A lower number has a bit for each field of an object. From here on, it says something about the objects before it.
     private const ulong EndOfNonExistentRange = 0x8C;
     private const ulong EndOfTimedOutRange = 0x20C;
     private const ulong EndOfGoneRange = 0x40C;
@@ -27,7 +28,7 @@ internal sealed class FetchReader(TransportReader reader, MoqtDraft draft)
         reader.HasObjects = true;
         while (await reader.ReadNumberAsync().ConfigureAwait(false) is { } type)
         {
-            if (type < 128)
+            if (type < FirstMarker)
             {
                 _last = await ReadObjectAsync(type).ConfigureAwait(false);
                 return (_object, _last.Value.Object);
