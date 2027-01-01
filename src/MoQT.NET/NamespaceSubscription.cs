@@ -1,5 +1,3 @@
-using MoQT.NET.Quic;
-
 namespace MoQT.NET;
 
 /// <summary>Drafts 18, 22 and 23, section "Subscribing to Namespaces": tells the other side which namespaces there are, until it cancels.</summary>
@@ -10,25 +8,7 @@ internal sealed class NamespaceSubscription(RequestStream request, TrackName pre
     public async Task RunAsync(Action<ulong> checkRequestId)
     {
         Task telling = TellAsync();
-        try
-        {
-            if (await request.ReadAsync().ConfigureAwait(false) is ({ } type, var body))
-            {
-                checkRequestId(type == RequestUpdateMessage.Type ? new MessageReader(body.Span).ReadNumber() : throw RequestStream.Unexpected(type, isPublisher: true));
-
-                // Section "REQUEST_UPDATE": after an update that fails, the stream has to be closed.
-                await request.SendAsync(new RequestErrorMessage(RequestError.NotSupported, "Ask again for another prefix.").Write, endStream: true).ConfigureAwait(false);
-            }
-            else if (draft.EndCancelsNamespaceRequest)
-            {
-                request.Cancel();
-            }
-        }
-        catch (QuicException)
-        {
-            request.Cancel();
-        }
-
+        await request.WaitForEndAsync(checkRequestId, isPublisher: true).ConfigureAwait(false);
         await telling.ConfigureAwait(false);
     }
 

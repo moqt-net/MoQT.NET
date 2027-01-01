@@ -87,6 +87,31 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
         return (null, default);
     }
 
+    /// <summary>Waits until a request about namespaces is cancelled, or says nothing more. It can't be changed, so an update ends it.</summary>
+    /// <param name="checkRequestId">Checks the ID of an update.</param>
+    /// <param name="isPublisher">Whether this side tells about the namespaces.</param>
+    public async Task WaitForEndAsync(Action<ulong> checkRequestId, bool isPublisher)
+    {
+        try
+        {
+            if (await ReadAsync().ConfigureAwait(false) is ({ } type, var body))
+            {
+                checkRequestId(type == RequestUpdateMessage.Type ? new MessageReader(body.Span).ReadNumber() : throw Unexpected(type, isPublisher));
+
+                // Section "REQUEST_UPDATE": after an update that fails, the stream has to be closed.
+                await SendAsync(new RequestErrorMessage(RequestError.NotSupported, "Make a new request.").Write, endStream: true).ConfigureAwait(false);
+            }
+            else if (draft?.EndCancelsNamespaceRequest == true)
+            {
+                Cancel();
+            }
+        }
+        catch (QuicException)
+        {
+            Cancel();
+        }
+    }
+
     /// <summary>Section "Request Cancellation and Rejection": ends both directions at once.</summary>
     public void Cancel()
     {

@@ -21,6 +21,7 @@ public sealed class MoqtSession : IAsyncDisposable
     private readonly SubscriptionTable _subscriptions;
     private readonly Channel<SubscribeRequest> _requests;
     private readonly Channel<PublishRequest> _offers = Channel.CreateUnbounded<PublishRequest>(); // Offers are counted until they're over.
+    private readonly Channel<AnnounceRequest> _announcements;
     private readonly HashSet<ulong> _earlyRequestIds = [];
     private readonly ConcurrentDictionary<TrackName, object> _published = new(); // With whatever claimed the track.
     private readonly ConcurrentDictionary<Publication, Task> _publications = new(); // Each until both sides have ended it.
@@ -47,6 +48,7 @@ public sealed class MoqtSession : IAsyncDisposable
         _isServer = isServer;
         _options = options;
         _requests = Channel.CreateBounded<SubscribeRequest>(options.MaxPendingRequests);
+        _announcements = Channel.CreateBounded<AnnounceRequest>(options.MaxPendingRequests);
         _subscriptions = new(options.Time, connection.Draft.HasOneSubscriptionPerTrack);
         (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
         _afterPeerRequests = _nextPeerRequestId;
@@ -216,7 +218,10 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="cancellationToken">Stops waiting. Another loop can go on after it.</param>
     /// <exception cref="InvalidOperationException"><see cref="MoqtOptions.AcceptsOffers"/> wasn't set.</exception>
     public IAsyncEnumerable<PublishRequest> ReadOffersAsync(CancellationToken cancellationToken = default) =>
-        _options.AcceptsOffers ? _offers.Reader.ReadAllAsync(cancellationToken) : throw new InvalidOperationException("This session was started without AcceptsOffers.");
+        _options.AcceptsOffers || _options.IsForRelay ? _offers.Reader.ReadAllAsync(cancellationToken) : throw new InvalidOperationException("This session was started without AcceptsOffers.");
+
+    /// <summary>Waits for each namespace that the other side announces, until the session ends. Each one needs an answer.</summary>
+    internal IAsyncEnumerable<AnnounceRequest> ReadAnnouncementsAsync(CancellationToken cancellationToken) => _announcements.Reader.ReadAllAsync(cancellationToken);
 
     /// <summary>Asks the other side for a track.</summary>
     /// <param name="track">The track's name.</param>
@@ -233,6 +238,31 @@ public sealed class MoqtSession : IAsyncDisposable
     }
 
     /// <summary>
+    /// Tells the other side, usually a relay, that this side has tracks in a namespace. It can ask for them from then on, which <see cref="ReadRequestsAsync"/>
+    /// returns. A track that was offered with <see cref="PublishAsync(PublishedTrack, CancellationToken)"/> doesn't need this.
+    /// </summary>
+    /// <param name="namespaceFields">The fields of the namespace, as in <see cref="TrackName"/>. It's also for all namespaces that start with them.</param>
+    /// <param name="cancellationToken">Gives up on an answer.</param>
+    /// <returns>What to dispose of to withdraw it.</returns>
+    /// <exception cref="RequestException">The other side doesn't allow it, or doesn't support it.</exception>
+    /// <exception cref="MoqtException">The session has ended.</exception>
+    public async Task<Announcement> AnnounceAsync(string[] namespaceFields, CancellationToken cancellationToken = default)
+    {
+        var name = new TrackName(namespaceFields, "");
+        name.ThrowIfSessionLevel(nameof(namespaceFields));
+        var message = new NamespaceRequestMessage(RequestType.PublishNamespace, name);
+        return await RequestAsync(id => (writer, _) => message.Write(writer, id), RequestOkMessage.Type, Start, cancellationToken).ConfigureAwait(false);
+
+        Announcement Start(RequestStream request, ReadOnlyMemory<byte> body)
+        {
+            RequestOkMessage.Read(body.Span, Draft, ParameterScope.PublishOk);
+            var announcement = new Announcement(request, name);
+            _ = RunAsync(announcement.RunAsync());
+            return announcement;
+        }
+    }
+
+    /// <summary>
     /// Looks for the namespaces that the other side has, like ["cameras", "garden"], to find out which tracks there can be. Those that are there come first,
     /// and then each one that comes or goes. It ends when the other side stops telling or the session ends, and every namespace goes before that.
     /// To stop it, leave the loop.
@@ -244,7 +274,7 @@ public sealed class MoqtSession : IAsyncDisposable
     public IAsyncEnumerable<NamespaceChange> FindNamespacesAsync(string[] prefix, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(prefix);
-        return SearchAsync(new SubscribeNamespaceMessage(new(prefix, "")), cancellationToken);
+        return SearchAsync(new NamespaceRequestMessage(RequestType.SubscribeNamespace, new(prefix, "")), cancellationToken);
     }
 
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
@@ -333,7 +363,7 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
-    private async IAsyncEnumerable<NamespaceChange> SearchAsync(SubscribeNamespaceMessage message, [EnumeratorCancellation] CancellationToken cancellationToken)
+    private async IAsyncEnumerable<NamespaceChange> SearchAsync(NamespaceRequestMessage message, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         NamespaceSearch search = await RequestAsync(id => (writer, _) => message.Write(writer, id), RequestOkMessage.Type, Start, cancellationToken).ConfigureAwait(false);
         using CancellationTokenRegistration stop = cancellationToken.UnsafeRegister(static search => ((NamespaceSearch)search!).Cancel(), search);
@@ -360,7 +390,7 @@ public sealed class MoqtSession : IAsyncDisposable
         NamespaceSearch Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
             RequestOkMessage.Read(body.Span, Draft, ParameterScope.PublishOk);
-            return new(request, message.Prefix, Draft, _options.MaxFoundNamespaces);
+            return new(request, message.Namespace, Draft, _options.MaxFoundNamespaces);
         }
 
         async Task<NamespaceChange?> ReadAsync()
@@ -477,6 +507,7 @@ public sealed class MoqtSession : IAsyncDisposable
 
         _requests.Writer.TryComplete();
         _offers.Writer.TryComplete();
+        _announcements.Writer.TryComplete();
     }
 
     private async Task OpenControlStreamAsync(MessageWriter setup)
@@ -676,9 +707,15 @@ public sealed class MoqtSession : IAsyncDisposable
                 return;
             }
 
-            if (type == SubscribeNamespaceMessage.Type && _options.Namespaces is { } namespaces)
+            if (type == (ulong)RequestType.PublishNamespace && _options.IsForRelay)
             {
-                TrackName prefix = SubscribeNamespaceMessage.Read(body.Span, _connection.Draft).Prefix;
+                TakeAnnouncement(NamespaceRequestMessage.Read(RequestType.PublishNamespace, body.Span, _connection.Draft).Namespace, request);
+                return;
+            }
+
+            if (type == (ulong)RequestType.SubscribeNamespace && _options.Namespaces is { } namespaces)
+            {
+                TrackName prefix = NamespaceRequestMessage.Read(RequestType.SubscribeNamespace, body.Span, _connection.Draft).Namespace;
                 AddPrefix(prefix);
                 _ = RunAsync(TellNamespacesAsync(new(request, prefix, namespaces, _connection.Draft)));
                 return;
@@ -740,10 +777,20 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
+    private void TakeAnnouncement(TrackName name, RequestStream request)
+    {
+        if (!_announcements.Writer.TryWrite(new(name, request, _connection.Draft)))
+        {
+            throw TooMany();
+        }
+
+        _ = RunAsync(request.WaitForEndAsync(CheckRequestId, isPublisher: false));
+    }
+
     /// <summary>Hands an offer to the application. The track's objects can already come in while that thinks about it.</summary>
     private void TakeOffer(PublishMessage message, RequestStream request)
     {
-        if (!_options.AcceptsOffers)
+        if (!_options.AcceptsOffers && !_options.IsForRelay)
         {
             throw new RequestException(new(RequestError.Uninterested, "This side doesn't take offers."));
         }
