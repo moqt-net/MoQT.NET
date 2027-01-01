@@ -25,6 +25,18 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     private readonly Dictionary<string, RelayScope> _scopes = []; // Those with sessions.
     private long _lastSession;
 
+    /// <summary>How many scopes have sessions. The others take no memory.</summary>
+    internal int ScopeCount
+    {
+        get
+        {
+            lock (_scopes)
+            {
+                return _scopes.Count;
+            }
+        }
+    }
+
     /// <summary>Serves a client until it leaves, and closes its session.</summary>
     /// <param name="session">The client's session. Nothing else can read its requests and offers.</param>
     /// <param name="cancellationToken">Closes the session at once.</param>
