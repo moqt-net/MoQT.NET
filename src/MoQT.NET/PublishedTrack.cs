@@ -217,6 +217,7 @@ public sealed class PublishedTrack : IAsyncDisposable
             {
                 QueuedObject copy = Copy(item.ObjectId, item.Payload.Span, item.Properties.Span, item.Status, uses: 1);
                 NewestGroup.Add(new(copy, SubgroupId: null, item.Priority ?? Priority));
+                NewestGroup.HasEnd |= item.EndsGroup;
             }
 
             bool hasAll = true;
@@ -382,6 +383,7 @@ public sealed class PublishedTrack : IAsyncDisposable
             if (!subgroup.HasEnded)
             {
                 subgroup.HasEnded = true;
+                NewestGroup.HasEnd |= isComplete && subgroup.EndsGroup && subgroup.Group.Id == NewestGroup.Id;
                 _subscribers.ForEach(subscriber => subscriber.End(subgroup, isComplete));
             }
         }
@@ -441,14 +443,14 @@ public sealed class PublishedTrack : IAsyncDisposable
         await subscriber.CutOffAsync().ConfigureAwait(false);
     }
 
-    /// <summary>Returns what the track still has of a group, from its first object that counts up to a place. Their memory isn't used again before <see cref="Return"/>.</summary>
-    internal IReadOnlyList<KeptObject> Take(Location end, ulong first)
+    /// <summary>Returns what the track still has of a group, from its first object that counts up to a place, and whether the group ends there. Their memory isn't used again before <see cref="Return"/>.</summary>
+    internal (IReadOnlyList<KeptObject> Objects, bool HasEnd) Take(Location end, ulong first)
     {
         lock (_lock)
         {
             List<KeptObject> taken = NewestGroup.Id == end.Group ? [.. NewestGroup.Objects.Where(kept => kept.Item.Id >= first && kept.Item.Id <= end.Object)] : [];
             taken.ForEach(kept => kept.Item.Hold());
-            return taken;
+            return (taken, NewestGroup.HasEnd && taken.Count > 0 && taken[^1] == NewestGroup.Objects[^1]);
         }
     }
 
