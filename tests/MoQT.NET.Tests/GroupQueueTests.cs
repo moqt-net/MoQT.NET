@@ -57,6 +57,22 @@ public class GroupQueueTests
         }
     }
 
+    // Otherwise, the subscription could end while they are on their way, which resets them.
+    [Fact]
+    public async Task A_group_isnt_over_until_its_objects_have_arrived()
+    {
+        (Publication publication, Subscription subscription) = await SubscribeAsync();
+        var queue = new GroupQueue(_time);
+        queue.Add(Create(id: 0, length: 1));
+        queue.End();
+
+        Task sending = queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0), onSent: _ => { }); // Nothing here has to wait until all is written.
+
+        Assert.False(sending.IsCompleted);
+        await ReadAllAsync(await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel));
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancel);
+    }
+
     // Drafts 18 and 22, section "Delivery Timeouts and Data Reliability": the time starts when the application writes an object or ends the group.
     // DELIVERY_TIMEOUT is 0x2.
     [Theory]

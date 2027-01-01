@@ -72,15 +72,4 @@ public class ObjectDatagramTests
 
         Assert.Null(ObjectDatagram.Read(writer.Written.ToArray()));
     }
-
-    [Theory]
-    [InlineData("aa", "", false)]
-    [InlineData("", "2203", false)]
-    [InlineData("", "", true)]
-    public void Only_a_normal_object_can_have_more_than_its_status(string payload, string properties, bool endsGroup)
-    {
-        var datagram = new ObjectDatagram(7, 5, 3, null, Convert.FromHexString(payload), ObjectStatus.EndOfGroup, Convert.FromHexString(properties), endsGroup);
-
-        Assert.Throws<ArgumentException>(() => datagram.Write(new()));
-    }
 }

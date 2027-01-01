@@ -51,7 +51,7 @@ public class SubgroupHeaderTests
         (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair();
         ITransportStream stream = await client.OpenStreamAsync(bidirectional: false, priority: 0, TestContext.Current.CancellationToken);
         await stream.WriteAsync(bytes, endStream: true);
-        var reader = new TransportReader(await server.AcceptStreamAsync(TestContext.Current.CancellationToken));
+        var reader = new TransportReader(await server.AcceptStreamAsync(TestContext.Current.CancellationToken), MoqtDraft.Draft22);
         return await SubgroupHeader.ReadAsync(reader, (await reader.ReadNumberAsync())!.Value);
     }
 }

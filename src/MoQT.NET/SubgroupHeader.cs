@@ -19,9 +19,10 @@ internal readonly record struct SubgroupHeader(
     private const ulong SubgroupBit = 0x10;
     private const ulong DefaultPriorityBit = 0x20;
     private const ulong FirstObjectBit = 0x40;
+    private const ulong KnownBits = PropertiesBit | SubgroupMode | EndOfGroupBit | SubgroupBit | DefaultPriorityBit | FirstObjectBit;
 
     /// <summary>Whether a stream that starts with this type is a subgroup.</summary>
-    public static bool IsType(ulong type) => type < 128 && (type & SubgroupBit) != 0 && (type & SubgroupMode) != SubgroupMode;
+    public static bool IsType(ulong type) => (type & ~KnownBits) == 0 && (type & SubgroupBit) != 0 && (type & SubgroupMode) != SubgroupMode;
 
     /// <summary>Reads the rest of the header, after its type.</summary>
     public static async ValueTask<SubgroupHeader> ReadAsync(TransportReader reader, ulong type)

@@ -12,7 +12,7 @@ public class TransportReaderTests
     {
         byte[] big = new byte[65_535];
         new Random(22).NextBytes(big);
-        var reader = new TransportReader(new TestStream([.. Convert.FromHexString("af0000020102" + "030000" + "04ffff"), .. big], atATime));
+        var reader = new TransportReader(new TestStream([.. Convert.FromHexString("af0000020102" + "030000" + "04ffff"), .. big], atATime), MoqtDraft.Draft22);
 
         Assert.Equal(0x2F00ul, await reader.ReadNumberAsync());
         Assert.Equal([1, 2], (await reader.ReadBodyAsync()).ToArray());
@@ -32,7 +32,7 @@ public class TransportReaderTests
     [InlineData("af00000201")]
     public async Task A_stream_that_ends_inside_a_message_breaks_a_rule(string bytes)
     {
-        var reader = new TransportReader(new TestStream(Convert.FromHexString(bytes), atATime: 1));
+        var reader = new TransportReader(new TestStream(Convert.FromHexString(bytes), atATime: 1), MoqtDraft.Draft22);
 
         SessionException error = await Assert.ThrowsAsync<SessionException>(async () =>
         {
@@ -46,7 +46,7 @@ public class TransportReaderTests
     [Fact]
     public async Task Memory_is_taken_for_the_bytes_that_arrive_and_not_for_the_length_they_claim()
     {
-        var reader = new TransportReader(new TestStream(Convert.FromHexString("03ffff" + "00"), atATime: 1));
+        var reader = new TransportReader(new TestStream(Convert.FromHexString("03ffff" + "00"), atATime: 1), MoqtDraft.Draft22);
         await reader.ReadNumberAsync();
         long before = GC.GetAllocatedBytesForCurrentThread();
 
@@ -63,7 +63,7 @@ public class TransportReaderTests
     public async Task Reading_messages_allocates_nothing()
     {
         byte[] messages = [.. Enumerable.Repeat(Convert.FromHexString("af0000020102"), 1000).SelectMany(message => message)];
-        var reader = new TransportReader(new TestStream(messages, atATime: 100));
+        var reader = new TransportReader(new TestStream(messages, atATime: 100), MoqtDraft.Draft22);
         await reader.ReadNumberAsync();
         await reader.ReadBodyAsync(); // The runtime allocates once for the first call.
         long before = GC.GetAllocatedBytesForCurrentThread();

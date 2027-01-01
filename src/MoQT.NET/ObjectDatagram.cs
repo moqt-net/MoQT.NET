@@ -66,11 +66,6 @@ internal readonly record struct ObjectDatagram(
 
     public void Write(MessageWriter writer)
     {
-        if (Status != ObjectStatus.Normal && (EndsGroup || !(Payload.IsEmpty && Properties.IsEmpty)))
-        {
-            throw new ArgumentException("Only a normal object can have a payload or properties, or end its group.");
-        }
-
         // Section "Object Status": "Zero-length objects explicitly encode the Normal status". That can't be done for one that ends its group.
         bool hasStatus = Payload.IsEmpty && !EndsGroup;
         ulong type = (Properties.IsEmpty ? 0 : PropertiesBit)

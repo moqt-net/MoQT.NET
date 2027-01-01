@@ -7,9 +7,9 @@ namespace MoQT.NET;
 /// Reads numbers and messages from a stream. Its buffer only grows to hold bytes that have arrived.
 /// The methods with a pooled builder run for each object, and use their memory again even when they have to wait.
 /// </summary>
-internal sealed class TransportReader(ITransportStream stream, MoqtDraft? draft = null)
+internal sealed class TransportReader(ITransportStream stream, MoqtDraft draft)
 {
-    private readonly bool _variableLength = draft?.HasVariableControlMessageLength ?? false;
+    private readonly bool _variableLength = draft.HasVariableControlMessageLength;
     private byte[] _buffer = new byte[256];
     private int _start;
     private int _end;

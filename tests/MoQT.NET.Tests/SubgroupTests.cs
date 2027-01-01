@@ -96,7 +96,7 @@ public class SubgroupTests
     public async Task Properties_have_a_limit(string bytes, int limit)
     {
         var reader = new SubgroupReader(
-            new TransportReader(new TestStream(Convert.FromHexString(bytes), atATime: 100)), Header(hasProperties: true), options: new() { MaxObjectPropertiesSize = limit });
+            new TransportReader(new TestStream(Convert.FromHexString(bytes), atATime: 100), MoqtDraft.Draft22), Header(hasProperties: true), options: new() { MaxObjectPropertiesSize = limit });
 
         SessionException error = await Assert.ThrowsAsync<SessionException>(async () => await reader.ReadAsync());
 
@@ -107,7 +107,7 @@ public class SubgroupTests
     public async Task Only_a_broken_rule_is_reported_to_the_session()
     {
         var reported = new List<Exception>();
-        var reader = new SubgroupReader(new TransportReader(new TestStream([0, 2, 0xaa], atATime: 100)), Header(hasProperties: false), error =>
+        var reader = new SubgroupReader(new TransportReader(new TestStream([0, 2, 0xaa], atATime: 100), MoqtDraft.Draft22), Header(hasProperties: false), error =>
         {
             reported.Add(error);
             return Task.CompletedTask;
@@ -214,7 +214,7 @@ public class SubgroupTests
         byte[] first = Convert.FromHexString("310705" + "00022010" + "02aabb");
         byte[] next = Convert.FromHexString("00022010" + "02aabb");
         var stream = new TestStream([.. first, .. Enumerable.Repeat(next, 1000).SelectMany(bytes => bytes)], atATime: 100);
-        var transportReader = new TransportReader(stream);
+        var transportReader = new TransportReader(stream, MoqtDraft.Draft22);
         var reader = new SubgroupReader(
             transportReader, await SubgroupHeader.ReadAsync(transportReader, (await transportReader.ReadNumberAsync())!.Value));
         await reader.ReadAsync();
@@ -238,7 +238,7 @@ public class SubgroupTests
     public async Task Waiting_for_objects_allocates_nothing()
     {
         var stream = new WaitingStream();
-        var reader = new SubgroupReader(new TransportReader(stream), Header(hasProperties: true));
+        var reader = new SubgroupReader(new TransportReader(stream, MoqtDraft.Draft22), Header(hasProperties: true));
         byte[] payload = new byte[2];
         long before = 0;
 
@@ -262,7 +262,7 @@ public class SubgroupTests
     public async Task Awaiting_a_read_twice_or_two_at_once_is_an_error()
     {
         var stream = new WaitingStream();
-        var reader = new SubgroupReader(new TransportReader(stream), Header(hasProperties: false));
+        var reader = new SubgroupReader(new TransportReader(stream, MoqtDraft.Draft22), Header(hasProperties: false));
         ValueTask<bool> first = reader.ReadAsync();
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await reader.ReadAsync());
         ValueTask<int> second = reader.ReadPayloadAsync(new byte[1]);
@@ -286,8 +286,8 @@ public class SubgroupTests
         {
             var broken = new WaitingStream();
             var stream = new WaitingStream();
-            ValueTask<bool> failing = new SubgroupReader(new TransportReader(broken), Header(hasProperties: true)).ReadAsync();
-            var reader = new SubgroupReader(new TransportReader(stream), Header(hasProperties: true));
+            ValueTask<bool> failing = new SubgroupReader(new TransportReader(broken, MoqtDraft.Draft22), Header(hasProperties: true)).ReadAsync();
+            var reader = new SubgroupReader(new TransportReader(stream, MoqtDraft.Draft22), Header(hasProperties: true));
             ValueTask<bool> reading = reader.ReadAsync();
 
             broken.Send([7, 2]);
@@ -308,7 +308,7 @@ public class SubgroupTests
 
     private async Task<SubgroupReader> AcceptAsync()
     {
-        var reader = new TransportReader(await _server.AcceptStreamAsync(Cancel));
+        var reader = new TransportReader(await _server.AcceptStreamAsync(Cancel), MoqtDraft.Draft22);
         return new(reader, await SubgroupHeader.ReadAsync(reader, (await reader.ReadNumberAsync())!.Value));
     }
 

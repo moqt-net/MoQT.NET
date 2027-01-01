@@ -37,7 +37,7 @@ public class MoqtSessionTests
         ITransportStream stream = await _server.AcceptStreamAsync(Cancel);
 
         Assert.False(stream.IsBidirectional);
-        Assert.Equal(SetupMessage.Type, await new TransportReader(stream).ReadNumberAsync());
+        Assert.Equal(SetupMessage.Type, await new TransportReader(stream, MoqtDraft.Draft22).ReadNumberAsync());
     }
 
     // The last three lines are from the section "SETUP": a server must not send a path or an authority, not even an empty one.
@@ -226,7 +226,7 @@ public class MoqtSessionTests
         Task leaving = session.GoAwayAsync(milliseconds is { } limit ? TimeSpan.FromMilliseconds(limit) : null);
         if (closes)
         {
-            var reader = new TransportReader(await _server.AcceptStreamAsync(Cancel));
+            var reader = new TransportReader(await _server.AcceptStreamAsync(Cancel), MoqtDraft.Draft22);
             while (await reader.ReadNumberAsync() != GoawayMessage.Type)
             {
                 await reader.ReadBodyAsync(); // The setup message comes first.

@@ -79,7 +79,7 @@ public class SubscriptionTests
     [Fact]
     public async Task An_answer_is_read_even_if_the_request_couldnt_be_sent()
     {
-        var request = new RequestStream(await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel));
+        var request = new RequestStream(await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel), MoqtDraft.Draft22);
         ITransportStream other = await _server.AcceptStreamAsync(Cancel);
         await StopReadingAsync(other);
         await SendAsync(other, "050005" + "1000" + "026e6f");
@@ -93,7 +93,7 @@ public class SubscriptionTests
     [Fact]
     public async Task Nothing_is_sent_of_a_message_that_cant_be_written()
     {
-        var request = new RequestStream(await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel));
+        var request = new RequestStream(await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel), MoqtDraft.Draft22);
 
         await Assert.ThrowsAsync<NotSupportedException>(() => request.SendAsync(
             writer => new SubscribeOkMessage(7, new() { SubscriberPriority = 5 }, []).Write(writer, MoqtDraft.Draft22), endStream: true));
@@ -123,6 +123,19 @@ public class SubscriptionTests
         await SendAsync(request, "0b0003" + "020100", endStream: true);
         Assert.Equal(0, await subscription.ReadSubgroupsAsync(Cancel).CountAsync(Cancel));
         Assert.Equal(PublishDoneStatus.TrackEnded, (await subscription.Done)?.Status);
+    }
+
+    // Section "Subgroup Header": with these types, the subgroup's number is "the Object ID of the first Object transmitted in this Subgroup".
+    [Fact]
+    public async Task A_subgroup_can_be_named_after_its_first_object()
+    {
+        (_, Subscription subscription, _) = await SubscribeAsync();
+
+        await OpenAsync("32" + "0705" + "03" + "01aa", endStream: true);
+
+        SubgroupReader subgroup = await subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        Assert.True(await subgroup.ReadAsync());
+        Assert.Equal((3ul, 3ul), (subgroup.Subgroup, subgroup.ObjectId));
     }
 
     // Draft 23, section "Parameters on SUBSCRIBE_TRACKS": "include FILL_PARAMETERS [...] in a REQUEST_UPDATE following PUBLISH_OK". If the publisher refuses that,
@@ -510,7 +523,7 @@ public class SubscriptionTests
     [Fact]
     public async Task A_cancelled_subscription_is_soon_forgotten()
     {
-        var request = new RequestStream(await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel));
+        var request = new RequestStream(await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel), MoqtDraft.Draft22);
         byte[] tenSeconds = [0x02, 0xa7, 0x10];
         var subscription = new Subscription(request, s_track, new(TrackAlias: 7, new(), tenSeconds), MoqtDraft.Draft22, () => 0, new(), new(256), new() { ReorderingTimeout = TimeSpan.Zero });
 
@@ -1096,6 +1109,7 @@ public class SubscriptionTests
         await using SubscribedTrack track = await offer.AcceptAsync(isLive ? Delivery.Live(TimeSpan.FromMilliseconds(500)) : null); // Without waiting for an answer.
 
         Assert.Equal((s_track, s_track), (offer.Track, track.Name));
+        Assert.Equal(isLive, track.Subscription.Timeouts.IsLive);
         string sent = "";
         while (sent.Length < expected.Length)
         {
