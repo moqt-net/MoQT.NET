@@ -22,6 +22,9 @@ internal sealed class Subscription(
     private readonly CancellationTokenSource _dropped = new();
     private readonly SemaphoreSlim _updating = new(1); // Section "MAX_REQUEST_UPDATES": every publisher allows at least one at a time.
     private ITimer? _skipping;
+    private ulong? _joined; // The group whose older objects come before everything else, until all of them have been read.
+    private SubgroupReader? _missed; // They, once they're there.
+    private bool _readsMissed;
     private TaskCompletionSource? _news;
     private Action? _onSubgroup;
     private TaskCompletionSource<MessageParameters>? _update;
@@ -100,7 +103,13 @@ internal sealed class Subscription(
                 Task news;
                 lock (_lock)
                 {
-                    while (_waiting.Count > 0)
+                    if (TakeMissed() is { } missed)
+                    {
+                        EndMissed(); // The application can read the others at the same time.
+                        return missed;
+                    }
+
+                    while (_joined is null && _waiting.Count > 0)
                     {
                         _current.Clear(); // The application can go on with the ones before, but they aren't in the way of the next ones.
                         if (Take(0) is { } next)
@@ -109,7 +118,7 @@ internal sealed class Subscription(
                         }
                     }
 
-                    if (IsComplete)
+                    if (IsComplete && _joined is null)
                     {
                         return null;
                     }
@@ -135,7 +144,7 @@ internal sealed class Subscription(
         }
     }
 
-    /// <summary>Takes the first part whose subgroup number isn't in use. On a live track, it's stopped when a newer one with its number has waited for too long.</summary>
+    /// <summary>Takes the first part whose subgroup number isn't in use. Older objects come before all others. On a live track, it's stopped when a newer one with its number has waited for too long.</summary>
     /// <param name="inUse">The numbers of those that are being read.</param>
     /// <param name="subgroup">The part, to be given to <see cref="Finish"/> at its end.</param>
     public bool TryRead(HashSet<ulong> inUse, [NotNullWhen(true)] out SubgroupReader? subgroup)
@@ -143,8 +152,8 @@ internal sealed class Subscription(
         lock (_lock)
         {
             int index;
-            subgroup = null;
-            while (subgroup is null && (index = _waiting.FindIndex(waiting => !inUse.Contains(waiting.Subgroup))) >= 0)
+            subgroup = TakeMissed();
+            while (subgroup is null && _joined is null && (index = _waiting.FindIndex(waiting => !inUse.Contains(waiting.Subgroup))) >= 0)
             {
                 subgroup = Take(index);
             }
@@ -160,7 +169,7 @@ internal sealed class Subscription(
         {
             lock (_lock)
             {
-                return IsComplete && _waiting.Count == 0;
+                return IsComplete && _joined is null && _waiting.Count == 0;
             }
         }
     }
@@ -170,6 +179,41 @@ internal sealed class Subscription(
         lock (_lock)
         {
             _current.Remove(subgroup);
+            if (subgroup == _missed)
+            {
+                EndMissed();
+            }
+        }
+    }
+
+    /// <summary>Has everything wait for the objects of the current group that this side has missed. Returns false if the track has had no objects.</summary>
+    public bool ExpectMissed() => (_joined = Answer.Parameters.LargestObject?.Group) is not null;
+
+    /// <summary>Adds the stream of these objects, or goes on without them if it's null.</summary>
+    public void AddMissed(SubgroupReader? missed)
+    {
+        lock (_lock)
+        {
+            if (missed is null)
+            {
+                EndMissed();
+            }
+            else
+            {
+                _missed = missed;
+                Announce();
+            }
+        }
+    }
+
+    /// <summary>Counts a stream as one of those that PUBLISH_DONE tells about.</summary>
+    public void Count(Task ended)
+    {
+        lock (_lock)
+        {
+            _received++;
+            _ = CountAsync(ended);
+            EndIfComplete();
         }
     }
 
@@ -249,9 +293,7 @@ internal sealed class Subscription(
             if (_refusing)
             {
                 subgroup.Cancel(); // The application isn't reading this live track, so its streams don't get to hold up the others.
-                _received++;
-                _ = CountAsync(subgroup.Ended);
-                EndIfComplete();
+                Count(subgroup.Ended);
                 return false;
             }
 
@@ -262,8 +304,7 @@ internal sealed class Subscription(
                 Announce();
             }
 
-            _received++; // After it's been added, because this can be the last one.
-            _ = CountAsync(subgroup.Ended);
+            Count(subgroup.Ended); // After it's been added, because this can be the last one.
             if (Timeouts.IsLive && !_reading && _idleSince is null) // A backlog begins with no reader waiting: start the unread clock from here.
             {
                 _idleSince = options.Time.GetTimestamp();
@@ -271,7 +312,6 @@ internal sealed class Subscription(
 
             SkipIfOld();
             ArmIdle();
-            EndIfComplete();
             return isAdded;
         }
     }
@@ -447,6 +487,8 @@ internal sealed class Subscription(
         lock (_lock)
         {
             _waiting.Clear(); // The application doesn't have to see these.
+            _joined = null;
+            Announce();
         }
 
         while (_datagrams.Reader.TryRead(out ObjectDatagram datagram))
@@ -549,6 +591,25 @@ internal sealed class Subscription(
             _skipping ??= options.Time.CreateTimer(static self => ((Subscription)self!).LookAgain(), this, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             _skipping.Change(time + TimeSpan.FromMilliseconds(1), Timeout.InfiniteTimeSpan);
         }
+    }
+
+    /// <summary>Hands out the older objects, if they're there and nobody has them yet. The lock protects this.</summary>
+    private SubgroupReader? TakeMissed()
+    {
+        if (_readsMissed || _missed is null)
+        {
+            return null;
+        }
+
+        _readsMissed = true;
+        return _missed;
+    }
+
+    /// <summary>Lets the others go on. The lock protects this.</summary>
+    private void EndMissed()
+    {
+        (_joined, _missed) = (null, null);
+        Announce();
     }
 
     private void LookAgain()

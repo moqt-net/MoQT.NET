@@ -27,6 +27,7 @@ public sealed class MoqtSession : IAsyncDisposable
     private readonly ConcurrentDictionary<Publication, Task> _publications = new(); // Each until both sides have ended it.
     private readonly List<TrackName> _askedPrefixes = []; // Of the namespaces that the other side has asked for.
     private readonly JoinTable _joins;
+    private readonly ConcurrentDictionary<ulong, TaskCompletionSource<TransportReader?>> _missed = []; // The streams of older objects that this side has asked for, by request.
     private readonly bool _isServer;
     private readonly MoqtOptions _options;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -290,10 +291,21 @@ public sealed class MoqtSession : IAsyncDisposable
     {
         using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _subscriptions.StartRequest(track, giveUp);
+        ulong? requestId = null;
+        bool isJoining = false;
         try
         {
             return await RequestAsync(
-                id => new SubscribeMessage(id, track, parameters).Write, SubscribeOkMessage.Type, Start, giveUp.Token).ConfigureAwait(false);
+                id =>
+                {
+                    requestId = id;
+                    if (parameters.Fill is not null)
+                    {
+                        _missed[id] = new(TaskCreationOptions.RunContinuationsAsynchronously); // Before the request goes out, because the stream can come before the answer.
+                    }
+
+                    return new SubscribeMessage(id, track, parameters).Write;
+                }, SubscribeOkMessage.Type, Start, giveUp.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -303,6 +315,10 @@ public sealed class MoqtSession : IAsyncDisposable
         finally
         {
             _subscriptions.EndRequest(giveUp);
+            if (!isJoining && requestId is { } id && _missed.TryRemove(id, out TaskCompletionSource<TransportReader?>? missed) && !missed.TrySetResult(null))
+            {
+                (await missed.Task.ConfigureAwait(false))!.Cancel(); // They have come already, but there's nothing to add them to.
+            }
         }
 
         Subscription Start(RequestStream request, ReadOnlyMemory<byte> body)
@@ -314,8 +330,10 @@ public sealed class MoqtSession : IAsyncDisposable
                 throw new MoqtException("The track has a mandatory property that this library doesn't know.");
             }
 
+            isJoining = parameters.Fill is not null && subscription.ExpectMissed();
             _subscriptions.Add(subscription);
             _ = RunAsync(RunSubscriptionAsync(subscription, checkRequestId: null));
+            _ = isJoining ? RunAsync(TakeMissedAsync(subscription, requestId!.Value)) : null;
             return subscription;
         }
     }
@@ -638,9 +656,13 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             reader.Cancel(); // Section "Padding Streams": either side "MAY cancel a padding stream at any time".
         }
-        else if (type == FetchStream.HeaderType && !stream.IsBidirectional && _connection.Draft.HasCountedFillParameters)
+        else if (type == FetchStream.HeaderType && !stream.IsBidirectional)
         {
-            reader.Cancel(); // Draft 23: a publisher that offered a track with FILL_PARAMETERS opens a fill fetch stream, which we don't serve, so we stop reading it.
+            ulong requestId = await reader.ReadFieldAsync().ConfigureAwait(false);
+            if (!_missed.TryGetValue(requestId, out TaskCompletionSource<TransportReader?>? missed) || !missed.TrySetResult(reader))
+            {
+                reader.Cancel(); // It's too late, or nobody asked. In draft 23, a publisher that offers a track can send this anyway.
+            }
         }
         else
         {
@@ -667,6 +689,23 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             reader.Cancel();
         }
+    }
+
+    /// <summary>Waits for the older objects of a track, and gives them to its subscription.</summary>
+    private async Task TakeMissedAsync(Subscription subscription, ulong requestId)
+    {
+        TaskCompletionSource<TransportReader?> stream = _missed[requestId];
+        await Task.WhenAny(stream.Task, _streamsTaken.Task).ConfigureAwait(false);
+        SubgroupReader? missed = null;
+        if (!stream.TrySetResult(null) && await stream.Task.ConfigureAwait(false) is { } reader)
+        {
+            var header = new SubgroupHeader { GroupId = subscription.Answer.Parameters.LargestObject!.Value.Group };
+            missed = new(reader, header, error => StopAsync(subscription, error), _options, new FetchReader(reader, _connection.Draft), subscription.Dropped);
+            subscription.Count(missed.Ended);
+        }
+
+        _missed.TryRemove(requestId, out _);
+        subscription.AddMissed(missed);
     }
 
     private async Task ReadDatagramsAsync()

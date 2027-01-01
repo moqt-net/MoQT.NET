@@ -278,7 +278,7 @@ public class PublicationTests
         await OpenAsync("af0000", bidirectional: false); // The client's control stream; draft 23 frames the setup length as a variable-length integer.
         MoqtSession session = await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel, new() { Time = _time });
 
-        ITransportStream fill = await OpenAsync("05", bidirectional: false); // A fill fetch stream.
+        ITransportStream fill = await OpenAsync("05" + "00", bidirectional: false); // A fill fetch stream, for request 0.
         await fill.WritingEnded.WaitAsync(TimeSpan.FromSeconds(5), Cancel); // This side stops reading it, so the client gets STOP_SENDING.
 
         await OpenAsync("0307" + "00" + Track + "00"); // A normal subscribe still arrives, so the session stayed open.
