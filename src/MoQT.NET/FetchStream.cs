@@ -97,6 +97,9 @@ internal sealed class FetchStream
     /// <summary>Sends what still waits for the next object.</summary>
     public async ValueTask FlushAsync() => await _fields.SendAsync(_stream).ConfigureAwait(false);
 
+    /// <summary>Cuts off the stream. A write that still waits fails then.</summary>
+    public void Reset(StreamError error) => _stream.Reset((ulong)error);
+
     /// <summary>Ends the stream, which tells the other side that there is nothing else in the range.</summary>
     public async ValueTask EndAsync() => await _fields.SendAsync(_stream, endStream: true).ConfigureAwait(false);
 }

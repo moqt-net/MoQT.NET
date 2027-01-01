@@ -441,6 +441,28 @@ public sealed class PublishedTrack : IAsyncDisposable
         await subscriber.CutOffAsync().ConfigureAwait(false);
     }
 
+    /// <summary>Returns what the track still has of a group, up to a place. Their memory isn't used again before <see cref="Return"/>.</summary>
+    internal IReadOnlyList<KeptObject> Take(Location end)
+    {
+        lock (_lock)
+        {
+            List<KeptObject> taken = NewestGroup.Id == end.Group ? [.. NewestGroup.Objects.Where(kept => kept.Item.Id <= end.Object)] : [];
+            taken.ForEach(kept => kept.Item.Hold());
+            return taken;
+        }
+    }
+
+    internal void Return(IReadOnlyList<KeptObject> taken)
+    {
+        lock (_lock)
+        {
+            foreach (KeptObject kept in taken)
+            {
+                Release(kept.Item);
+            }
+        }
+    }
+
     private void Release(QueuedObject item)
     {
         if (item.Release() && _idle.Count < MaxRetainedBuffers && item.Size <= MaxRetainedBufferSize)

@@ -167,8 +167,9 @@ internal sealed class Publication(
         try
         {
             ITransportStream stream = await OpenStreamAsync(DefaultPriority, Over).ConfigureAwait(false);
-            await new FetchStream(stream, requestId, connection.Draft).FlushAsync().ConfigureAwait(false);
-            stream.Reset((ulong)StreamError.InternalError);
+            var fetch = new FetchStream(stream, requestId, connection.Draft);
+            await fetch.FlushAsync().ConfigureAwait(false);
+            fetch.Reset(StreamError.InternalError);
         }
         catch (Exception e) when (e is QuicException or OperationCanceledException)
         {

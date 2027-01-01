@@ -45,6 +45,9 @@ internal sealed class QueuedObject
         (Id, Payload, Since, _uses, StartsSubgroup, Status) = (id, _bytes.AsMemory(0, payload.Length), since, uses, startsSubgroup, status);
     }
 
+    /// <summary>Makes it necessary to call <see cref="Release"/> once more.</summary>
+    public void Hold() => _uses++;
+
     /// <summary>Returns true if nobody needs it any more.</summary>
     public bool Release() => --_uses == 0;
 }
