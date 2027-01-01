@@ -30,6 +30,8 @@ internal sealed class Publication(
     private bool _isPaused = wishes.Forward == false;
     private ulong _streamCount;
     private bool _hasEnded;
+    private Task _filling = Task.CompletedTask;
+    private TaskCompletionSource? _opened;
 
     /// <summary>Cancelled when either side ends the subscription.</summary>
     public CancellationToken Over => _over.Token;
@@ -51,6 +53,9 @@ internal sealed class Publication(
 
     /// <summary>Why this side has ended it. Null if it hasn't.</summary>
     public PublishDoneStatus? Status { get; private set; }
+
+    /// <summary>Completes when there's a stream for the older objects that the subscriber has asked for, or when it won't get any.</summary>
+    public Task FillOpened => _opened is null ? Task.CompletedTask : Task.WhenAny(_opened.Task, _filling);
 
     /// <summary>Completes if the subscriber asks for the subscription to be moved.</summary>
     public Task<GoawayMessage> Goaway => request.Goaway;
@@ -145,7 +150,7 @@ internal sealed class Publication(
     public async Task RunAsync(Action<ulong> checkRequestId, ulong requestId = 0)
     {
         Task ending = WaitForEndAsync();
-        Task filling = FillAsync(requestId, wishes.Fill, FindFill(wishes.Fill, _joined)); // Which is what the subscriber has been told so far.
+        _filling = FillAsync(requestId, wishes.Fill, FindFill(wishes.Fill, _joined)); // Which is what the subscriber has been told so far.
         try
         {
             while (await request.ReadAsync().ConfigureAwait(false) is ({ } type, var body))
@@ -154,8 +159,8 @@ internal sealed class Publication(
                 checkRequestId(update.RequestId);
                 if (await UpdateAsync(update.Parameters).ConfigureAwait(false) is { } range)
                 {
-                    await filling.ConfigureAwait(false); // Only one at a time, and changes without a fill go on.
-                    filling = FillAsync(update.RequestId, update.Parameters.Fill, range);
+                    await _filling.ConfigureAwait(false); // Only one at a time, and changes without a fill go on.
+                    _filling = FillAsync(update.RequestId, update.Parameters.Fill, range);
                 }
             }
         }
@@ -165,7 +170,7 @@ internal sealed class Publication(
         }
 
         await ending.ConfigureAwait(false);
-        await filling.ConfigureAwait(false);
+        await _filling.ConfigureAwait(false);
     }
 
     /// <summary>Drafts 22 and 23, section "Fill Semantics": finds what a fill is about. Returns null if it gets no stream.</summary>
@@ -193,6 +198,7 @@ internal sealed class Publication(
 
         if (track is not null && (start.Group == end.Group || (fill!.GroupOrder ?? Order) != GroupOrder.Descending))
         {
+            _opened = new(TaskCreationOptions.RunContinuationsAsynchronously);
             await new MissedObjects(track, start, end).SendAsync(OpenAsync, _cancelled.Token).ConfigureAwait(false);
             return;
         }
@@ -208,8 +214,12 @@ internal sealed class Publication(
             // Nobody is waiting for it any more.
         }
 
-        async Task<FetchStream> OpenAsync(CancellationToken giveUp) => new(
-            await OpenStreamAsync(track?.Priority ?? DefaultPriority, giveUp, fill!.SubscriberPriority).ConfigureAwait(false), requestId, connection.Draft);
+        async Task<FetchStream> OpenAsync(CancellationToken giveUp)
+        {
+            ITransportStream stream = await OpenStreamAsync(track?.Priority ?? DefaultPriority, giveUp, fill!.SubscriberPriority).ConfigureAwait(false);
+            _opened?.TrySetResult();
+            return new(stream, requestId, connection.Draft);
+        }
     }
 
     /// <summary>Draft 18, section "Joining Fetches": finds what the subscriber asks for. Fails with a <see cref="RequestException"/> if it can't have that.</summary>

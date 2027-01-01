@@ -863,6 +863,24 @@ public class PublicationTests
         await Assert.ThrowsAsync<QuicException>(() => ReadToEndAsync(fill));
     }
 
+    [Theory]
+    [InlineData("0102", false, false)] // It won't be sent in this order anyway,
+    [InlineData("", true, false)] // nobody wants objects of this track any more,
+    [InlineData("", false, true)] // or the subscriber hasn't allowed a stream for too long.
+    public async Task A_track_ends_without_a_fill_that_gets_no_stream(string order, bool isMalformed, bool takesTooLong)
+    {
+        PublishedTrack track = CreateTrack(objects: 1, out _);
+        string fill = "01" + "23" + (order == "" ? "03" : "05") + "210102" + order;
+        ITransportStream request = await SubscribeByHandAsync(track, $"03{6 + (fill.Length / 2):x4}00" + Track + fill, draft: 22, room: new TaskCompletionSource().Task);
+
+        Task ending = track.EndAsync(isMalformed ? PublishDoneStatus.MalformedTrack : PublishDoneStatus.TrackEnded, "");
+        _time.Advance(takesTooLong ? track.SubscriberTimeout : TimeSpan.Zero);
+
+        await ReadToEndAsync(request);
+        await request.WriteAsync(default, endStream: true);
+        await ending;
+    }
+
     // Section "FETCH": a publisher "indicates the range of Unknown Objects". A reset could overtake the header, and then the subscriber doesn't know what it was about.
     [Theory]
     [InlineData(22)]
@@ -1495,12 +1513,13 @@ public class PublicationTests
         return (publication, request);
     }
 
-    private async Task<ITransportStream> SubscribeByHandAsync(PublishedTrack track, string subscribe = "030007" + "00" + Track + "00", int draft = 18)
+    private async Task<ITransportStream> SubscribeByHandAsync(PublishedTrack track, string subscribe = "030007" + "00" + Track + "00", int draft = 18, Task? room = null)
     {
         (_client, _server) = InMemoryConnection.CreatePair(draft);
         MoqtSession session = _session = await StartAsync();
         await _client.AcceptStreamAsync(Cancel); // The control stream.
         ITransportStream request = await OpenAsync(subscribe);
+        _server.Room = room ?? Task.CompletedTask;
         await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(track);
         await ReadAsync(request, count: 100);
         return request;

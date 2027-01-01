@@ -370,6 +370,11 @@ internal sealed class TrackSubscriber
         await arriving.ConfigureAwait(false);
         if (await _publication.Task.ConfigureAwait(false) is { } publication)
         {
+            if (status != PublishDoneStatus.MalformedTrack)
+            {
+                await publication.FillOpened.ConfigureAwait(false); // PUBLISH_DONE has the number of streams, so none can open after it.
+            }
+
             await publication.EndAsync(status, reason).ConfigureAwait(false);
             await publication.Ended.ConfigureAwait(false);
         }

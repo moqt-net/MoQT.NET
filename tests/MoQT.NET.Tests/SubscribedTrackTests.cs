@@ -78,6 +78,27 @@ public class SubscribedTrackTests
         }
     }
 
+    [Theory]
+    [InlineData(22)]
+    [InlineData(23)]
+    public async Task Older_objects_come_even_if_the_track_ends_before_their_stream_opens(int draft)
+    {
+        var published = new PublishedTrack(s_name) { MaxNewestGroupSize = 1000 };
+        await published.StartGroup().WriteAsync(new byte[] { 1 }, Cancel);
+        (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft);
+        Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(s_name, TrackStart.CurrentGroup, cancellationToken: Cancel);
+        SubscribeRequest request = await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        var room = new TaskCompletionSource();
+        _publisher!.Room = room.Task;
+        await request.AcceptAsync(published);
+
+        ValueTask ending = published.DisposeAsync();
+        room.SetResult();
+
+        Assert.Equal([1], await (await subscribing).Select(item => item.Payload.Span[0]).ToArrayAsync(Cancel));
+        await ending;
+    }
+
     [Fact]
     public async Task Reading_can_go_on_where_it_stopped()
     {
