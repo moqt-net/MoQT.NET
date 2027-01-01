@@ -53,6 +53,20 @@ public sealed class RelayOptions
     } = 64 << 10;
 
     /// <summary>
+    /// How large the newest group of a track can be, in bytes, to be kept for subscribers that join in the middle of it. A larger one isn't kept at all,
+    /// and they only get what comes next. Each object counts for a little more than its bytes. The default is 8 MiB for each track, and with 0 nothing is kept.
+    /// </summary>
+    public int MaxNewestGroupSize
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            field = value;
+        }
+    } = 8 << 20;
+
+    /// <summary>
     /// How long a publisher that has announced a namespace can take to answer when someone wants a track of it. After that, the relay asks the next one, or
     /// says that there is no such track. The default is 5 seconds. It can be a millisecond to about 24 days.
     /// </summary>
