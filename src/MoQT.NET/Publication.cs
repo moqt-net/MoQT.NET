@@ -46,6 +46,9 @@ internal sealed class Publication(
         }
     }
 
+    /// <summary>Why this side has ended it. Null if it hasn't.</summary>
+    public PublishDoneStatus? Status { get; private set; }
+
     /// <summary>Completes if the subscriber asks for the subscription to be moved.</summary>
     public Task<GoawayMessage> Goaway => request.Goaway;
 
@@ -100,7 +103,7 @@ internal sealed class Publication(
                 return;
             }
 
-            _hasEnded = true;
+            (_hasEnded, Status) = (true, status);
             message = new(status, _streamCount, reason);
         }
 

@@ -220,7 +220,7 @@ public sealed class PublishedTrack : IAsyncDisposable
             ending = _subscribers.ConvertAll(subscriber => (subscriber, subscriber.EndGroups()));
         }
 
-        await Task.WhenAll(ending.Select(one => one.Subscriber.EndAsync(one.Arriving, status, reason))).ConfigureAwait(false);
+        await Task.WhenAll(ending.Select(one => one.Subscriber.EndAsync(status == PublishDoneStatus.MalformedTrack ? Task.CompletedTask : one.Arriving, status, reason))).ConfigureAwait(false);
     }
 
     /// <summary>Adds a subscriber, which gets every object from here on.</summary>

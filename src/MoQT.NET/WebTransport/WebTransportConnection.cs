@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Net;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
 
@@ -43,6 +44,8 @@ internal sealed class WebTransportConnection : ITransportConnection
     public Uri? RequestedAddress { get; private set; }
 
     public string? Origin { get; private set; }
+
+    public IPAddress? RemoteAddress => _connection.RemoteAddress;
 
     public int MaxDatagramSize => _connection.MaxDatagramSize - _datagramHeader.Length;
 

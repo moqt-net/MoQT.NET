@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/MoQT.NET.AspNetCore/MoQT.NET.AspNetCore.csproj" />
+    <ProjectReference Include="../../src/MoQT.NET.Relay/MoQT.NET.Relay.csproj" />
     <ProjectReference Include="../../src/MoQT.NET/MoQT.NET.csproj" />
   </ItemGroup>
 

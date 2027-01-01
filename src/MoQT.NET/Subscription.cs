@@ -59,6 +59,9 @@ internal sealed class Subscription(
     /// <summary>Cancelled when the rest of the track isn't wanted or won't come, which stops all its streams.</summary>
     public CancellationToken Dropped => _dropped.Token;
 
+    /// <summary>Whether it was cancelled because the publisher broke a rule of the track.</summary>
+    public bool IsMalformed { get; set; }
+
     /// <summary>Whether it takes no more streams of objects.</summary>
     public bool IsComplete { get; private set; }
 
@@ -216,6 +219,7 @@ internal sealed class Subscription(
         }
         catch (MalformedTrackException)
         {
+            IsMalformed = true;
             Cancel(); // Sections "Mandatory Track Properties" and "Track and Object Properties": an object can't have these.
             return false;
         }

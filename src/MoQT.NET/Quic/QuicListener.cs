@@ -94,13 +94,14 @@ internal sealed class QuicListener : IDisposable
         var self = (QuicListener)GCHandle.FromIntPtr(context).Target!;
         lock (self._lock) // MsQuic tells about new connections on several threads, and each has to see the ones before it.
         {
+            IPAddress address = RemoteAddress(e->Info);
             IDisposable? counted;
-            if (!self._hasRoom() || (counted = self._limit.TryAdd(RemoteAddress(e->Info))) is null)
+            if (!self._hasRoom() || (counted = self._limit.TryAdd(address)) is null)
             {
                 return MsQuic.Refused;
             }
 
-            var connection = QuicConnection.Accept(e->Connection, self._configuration, self._options);
+            var connection = QuicConnection.Accept(e->Connection, self._configuration, self._options, address);
             _ = connection.Closed.ContinueWith(static (_, token) => ((IDisposable)token!).Dispose(), counted, TaskScheduler.Default); // Free the place once it has fully closed.
             self._onConnection(connection);
         }

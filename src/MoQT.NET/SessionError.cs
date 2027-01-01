@@ -8,6 +8,7 @@ internal enum SessionError : ulong
 {
     NoError = 0x0,
     InternalError = 0x1,
+    Unauthorized = 0x2,
     ProtocolViolation = 0x3,
     InvalidRequestId = 0x4,
     DuplicateTrackAlias = 0x5,

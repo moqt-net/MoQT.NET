@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>A relay for Media over QUIC Transport (MoQT) that you run yourself, with MoQT.NET. Your application decides who can publish and subscribe.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
+    <ProjectReference Include="../MoQT.NET/MoQT.NET.csproj" />
+  </ItemGroup>
+
+</Project>

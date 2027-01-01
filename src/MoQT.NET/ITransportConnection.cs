@@ -1,3 +1,4 @@
+using System.Net;
 using System.Threading.Channels;
 using MoQT.NET.Quic;
 
@@ -14,6 +15,9 @@ internal interface ITransportConnection
 
     /// <summary>The website whose page connected, or null.</summary>
     string? Origin => null;
+
+    /// <summary>The network address that a client connects from, at the start. Null on the client's side.</summary>
+    IPAddress? RemoteAddress => null;
 
     /// <summary>How many bytes a datagram can hold now. It changes with the network path.</summary>
     int MaxDatagramSize { get; }
