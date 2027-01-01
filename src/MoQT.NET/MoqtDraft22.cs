@@ -65,6 +65,11 @@ internal class MoqtDraft22 : MoqtDraft
             ParameterType.LocationFilter, ParameterType.GroupOrder,
         ],
         ParameterScope.PublishOk => [ParameterType.Expires],
+        ParameterScope.Fill => // Section "FILL PARAMETERS Parameter": the only parameters that can be inside FILL_PARAMETERS.
+        [
+            ParameterType.FillTimeout, ParameterType.SubscriberPriority, ParameterType.LocationFilter, ParameterType.GroupOrder,
+            ParameterType.SubgroupFilter, ParameterType.ObjectIdFilter, ParameterType.PriorityFilter, ParameterType.ObjectPropertyFilter,
+        ],
         ParameterScope.NamespaceRequest => [ParameterType.AuthorizationToken],
         ParameterScope.Namespace => [], // Section "NAMESPACE" allows parameters in draft 23, but no parameter says that it can be there.
         _ => throw new ArgumentOutOfRangeException(nameof(scope)),

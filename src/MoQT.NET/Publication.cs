@@ -137,7 +137,7 @@ internal sealed class Publication(
                 var update = RequestUpdateMessage.Read(type == RequestUpdateMessage.Type ? body.Span : throw RequestStream.Unexpected(type, isPublisher: true), connection.Draft);
                 checkRequestId(update.RequestId);
                 await UpdateAsync(update.Parameters).ConfigureAwait(false);
-                if (update.Parameters.HasFill)
+                if (update.Parameters.Fill is not null)
                 {
                     await refusing.ConfigureAwait(false); // Only one at a time waits for room, and changes without a fill go on.
                     refusing = RefuseFillAsync(update.RequestId, update.Parameters);
@@ -160,7 +160,7 @@ internal sealed class Publication(
     {
         lock (_lock)
         {
-            if (!parameters.HasFill || _isPaused || _largest is null)
+            if (parameters.Fill is null || _isPaused || _largest is null)
             {
                 return;
             }

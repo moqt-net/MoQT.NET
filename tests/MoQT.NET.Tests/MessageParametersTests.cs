@@ -91,19 +91,38 @@ public class MessageParametersTests
     public void A_pause_in_the_wrong_draft_or_out_of_range_closes_the_session(string bytes, int draft) =>
         Assert.Equal(0x305ul, Assert.Throws<SessionException>(() => Read(bytes, Drafts.Get(draft))).ErrorCode);
 
-    // Draft 23, section "FILL PARAMETERS Parameter": its value is a count and that many parameters, which we read past so the rest of the message parses.
-    [Fact]
-    public void Draft_23_reads_past_a_counted_fill_parameters()
+    // Section "FILL PARAMETERS Parameter": parameters in a scope of their own. Draft 22 says how many bytes they have, and draft 23 how many there are.
+    [Theory]
+    [InlineData("05", 22)]
+    [InlineData("02", 23)]
+    public void A_fill_has_parameters_of_its_own(string length, int draft)
     {
-        MessageParameters read = Read("01" + "23" + "01" + "2005", Drafts.Get(23)); // FILL_PARAMETERS { SUBSCRIBER_PRIORITY = 5 }.
+        MessageParameters read = Read("03" + "2009" + "03" + length + "2005" + "010101" + "0f07", Drafts.Get(draft));
 
-        Assert.True(read.HasFill);
+        Assert.Equal(((byte?)9, (LocationFilter?)null), (read.SubscriberPriority, read.Filter));
+        Assert.Equal(((byte?)5, new LocationFilter(LocationFilterType.RelativeStart, new(1, 0))), (read.Fill?.SubscriberPriority, read.Fill?.Filter));
     }
 
-    // A parameter inside FILL_PARAMETERS that isn't one of the eight allowed ones closes the session.
+    [Theory]
+    [InlineData("01" + "23" + "00", 22)]
+    [InlineData("01" + "23" + "00", 23)]
+    public void A_fill_can_have_no_parameters(string bytes, int draft) => Assert.NotNull(Read(bytes, Drafts.Get(draft)).Fill);
+
+    // "An endpoint that receives a parameter inside FILL_PARAMETERS that is not listed above MUST close the session", and FORWARD (0x10) and PAUSED (0x11) aren't.
+    [Theory]
+    [InlineData("01" + "23" + "02" + "1001", 22)]
+    [InlineData("01" + "23" + "01" + "1101", 23)]
+    public void A_fill_cant_have_other_parameters(string bytes, int draft) =>
+        Assert.Equal(SessionError.InvalidParameter, Assert.Throws<SessionException>(() => Read(bytes, Drafts.Get(draft))).Error);
+
+    // Section "Range Filters": they "are only allowed if the setup option MAX_FILTER_RANGES is non-zero", and we don't send it.
     [Fact]
-    public void Draft_23_refuses_an_unknown_fill_parameter() =>
-        Assert.Equal(0x305ul, Assert.Throws<SessionException>(() => Read("01" + "23" + "01" + "08", Drafts.Get(23))).ErrorCode); // EXPIRES inside a fill.
+    public void A_fill_cant_have_range_filters()
+    {
+        MessageParameters read = Read("01" + "23" + "05" + "2503000005");
+
+        Assert.Equal(RequestError.InvalidFilter, Assert.Throws<RequestException>(read.ThrowIfUnsupported).Error);
+    }
 
     // Draft 23, section "PUBLISH": FILL_PARAMETERS and SUBSCRIBE_TRACKS_ID can be in a PUBLISH, where draft 22 doesn't allow them.
     [Theory]
