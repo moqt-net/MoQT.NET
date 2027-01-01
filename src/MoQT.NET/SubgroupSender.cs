@@ -82,12 +82,10 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
 
             if (_writer is null)
             {
-                _stream = await publication.OpenStreamAsync(header.Priority!.Value, _giveUp.Token).ConfigureAwait(false);
-                _cutOff = _giveUp.Token.UnsafeRegister(static sender => ((SubgroupSender)sender!).Reset(), this);
-                _writer = new(_stream, header, onPartSent);
+                await StartAsync().ConfigureAwait(false);
             }
 
-            await _writer.WriteAsync(objectId, payload, status, properties, moreFollows).ConfigureAwait(false);
+            await _writer!.WriteAsync(objectId, payload, status, properties, moreFollows).ConfigureAwait(false);
         }
         catch (Exception e) when (e is QuicException or OperationCanceledException)
         {
@@ -99,6 +97,24 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
             {
                 _timer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); // The time until the next object doesn't count.
             }
+        }
+    }
+
+    /// <summary>Opens the stream without an object, if the subscriber wants the group to its end. With <see cref="EndAsync"/>, that only says that the group has ended.</summary>
+    public async ValueTask OpenAsync()
+    {
+        if (!publication.WantsEnd(header.GroupId))
+        {
+            return;
+        }
+
+        try
+        {
+            await StartAsync().ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is QuicException or OperationCanceledException)
+        {
+            _isRefused = true;
         }
     }
 
@@ -152,6 +168,14 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
 
         await _cutOff.DisposeAsync().ConfigureAwait(false);
         _hasEnded.SetResult();
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
+    private async ValueTask StartAsync()
+    {
+        _stream = await publication.OpenStreamAsync(header.Priority!.Value, _giveUp.Token).ConfigureAwait(false);
+        _cutOff = _giveUp.Token.UnsafeRegister(static sender => ((SubgroupSender)sender!).Reset(), this);
+        _writer = new(_stream, header, onPartSent);
     }
 
     /// <summary>

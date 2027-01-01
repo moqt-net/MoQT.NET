@@ -864,6 +864,110 @@ public class PublicationTests
         await Assert.ThrowsAsync<QuicException>(() => ReadToEndAsync(fill));
     }
 
+    // Section "Subgroup Header": the bit 0x08 says that a subgroup has the last object of its group, and then its end says that there are no others.
+    // Someone who joins after that object gets an empty one. This one is subgroup 2 (0x04), and its first object isn't there (0x40).
+    [Theory]
+    [InlineData(true, true, 0)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 3)] // An object says it instead of the header.
+    [InlineData(false, false, 4)]
+    public async Task A_subscriber_hears_that_a_group_has_ended(bool isFirst, bool endsGroup, int status)
+    {
+        PublishedTrack track = CreateTrack(objects: 0, out _);
+        SubgroupWriter subgroup = Start(track, endsGroup);
+        track.Send(subgroup, objectId: 7, [], [], (ObjectStatus)status);
+        if (!isFirst)
+        {
+            track.End(subgroup);
+        }
+
+        ITransportStream request = await SubscribeByHandAsync(track, "03000b" + "00" + Track + "02" + "2105" + "0102", draft: 22); // What comes next, with the newest group first.
+        track.End(subgroup);
+
+        Assert.Equal("1c" + "01" + "05" + "02" + "09", await ReadToEndAsync(await _client.AcceptStreamAsync(Cancel)));
+        track.Send(Start(track, endsGroup, group: 6), objectId: 0, [1], []); // Which doesn't have to wait for anything.
+        ITransportStream next = await _client.AcceptStreamAsync(Cancel);
+        Task ending = track.DisposeAsync().AsTask();
+        Assert.Equal((endsGroup ? "5c" : "54") + "01" + "06" + "02" + "09" + "000101", await ReadToEndAsync(next));
+        Assert.Equal("0b0003" + "02" + "02" + "00", await ReadToEndAsync(request));
+        await ending;
+    }
+
+    [Theory]
+    [InlineData("00", false, true, 1000)] // The header doesn't say that it has the last object.
+    [InlineData("00", true, false, 1000)] // There were others.
+    [InlineData("00", false, false, 1000, 3)]
+    [InlineData("00", true, true, 0)] // Nothing is kept, so the subscriber can't get the rest of the group.
+    [InlineData("01" + "210100", true, true, 1000)] // It wants the next group,
+    [InlineData("01" + "1000", true, true, 1000)] // or nothing now.
+    public async Task A_subscriber_only_hears_of_an_end_that_matters(string parameters, bool endsGroup, bool isComplete, int size, int status = 0)
+    {
+        PublishedTrack track = CreateTrack(objects: 0, out _, size);
+        SubgroupWriter subgroup = Start(track, endsGroup);
+        track.Send(subgroup, objectId: 0, [], [], (ObjectStatus)status);
+
+        ITransportStream request = await SubscribeByHandAsync(track, $"03{6 + (parameters.Length / 2):x4}00" + Track + parameters, draft: 22);
+        track.End(subgroup, isComplete);
+
+        Task ending = track.DisposeAsync().AsTask();
+        Assert.Equal("0b0003" + "02" + "00" + "00", await ReadToEndAsync(request));
+        await ending;
+    }
+
+    [Theory]
+    [InlineData(5, 1000)] // Too large to keep.
+    [InlineData(6, 1)] // There is a newer group.
+    public async Task An_earlier_end_can_matter_just_as_little(ulong group, int length)
+    {
+        PublishedTrack track = CreateTrack(objects: 0, out _);
+        SubgroupWriter subgroup = Start(track, endsGroup: true);
+        track.Send(subgroup, objectId: 0, [1], []);
+        if (group == 5)
+        {
+            track.Send(subgroup, objectId: 1, new byte[length], []);
+        }
+
+        track.End(subgroup);
+        if (group == 6)
+        {
+            track.Send(Start(track, endsGroup: true, group), objectId: 0, new byte[length], []);
+        }
+
+        ITransportStream request = await SubscribeByHandAsync(track);
+
+        Task ending = track.DisposeAsync().AsTask();
+        Assert.Equal("0b0003" + "02" + "00" + "00", await ReadToEndAsync(request));
+        await ending;
+    }
+
+    // The other side may not allow another stream yet.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_end_waits_for_its_stream_until_the_subscriber_is_given_up(bool isGivenUp)
+    {
+        var opening = new TaskCompletionSource<ITransportStream>();
+        var publication = new Publication(
+            new FakeConnection(opening.Task.WaitAsync), new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: []);
+        var queue = new GroupQueue(_time);
+        queue.End();
+
+        Task sending = queue.SendAsync(_ => publication.OpenSubgroup(groupId: 0, endsGroup: true), _ => { });
+
+        Assert.False(sending.IsCompleted);
+        if (isGivenUp)
+        {
+            queue.GiveUp();
+        }
+        else
+        {
+            opening.SetResult(await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel));
+            Assert.Equal("58" + "01" + "00" + "80", await ReadToEndAsync(await _client.AcceptStreamAsync(Cancel)));
+        }
+
+        await sending.WaitAsync(TimeSpan.FromSeconds(30), Cancel);
+    }
+
     // Draft 18, section "Joining Fetches": one that comes before the subscription has started waits for that. Here, it even overtakes the SUBSCRIBE.
     // REQUEST_ERROR is 0x5, INVALID_RANGE 0x11 and INVALID_JOINING_REQUEST_ID 0x32.
     [Theory]
@@ -1401,6 +1505,9 @@ public class PublicationTests
 
         return track;
     }
+
+    private static SubgroupWriter Start(PublishedTrack track, bool endsGroup, ulong group = 5) =>
+        track.StartSubgroup(new(0, group, SubgroupId: 2, Priority: 9, HasProperties: false, endsGroup, StartsSubgroup: true));
 
     private async Task<MoqtSession> StartAsync()
     {

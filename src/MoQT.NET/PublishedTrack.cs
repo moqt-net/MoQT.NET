@@ -263,6 +263,10 @@ public sealed class PublishedTrack : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_isOver, this);
             largest = _largest;
             _subscribers.Add(subscriber);
+            if (NewestGroup is { Objects.Count: > 0, Last: { HasEnded: true } last })
+            {
+                subscriber.End(last, tellsAnyway: true);
+            }
         }
 
         Publication? publication = null;
@@ -383,8 +387,13 @@ public sealed class PublishedTrack : IAsyncDisposable
             if (!subgroup.HasEnded)
             {
                 subgroup.HasEnded = true;
-                NewestGroup.HasEnd |= isComplete && subgroup.EndsGroup && subgroup.Group.Id == NewestGroup.Id;
-                _subscribers.ForEach(subscriber => subscriber.End(subgroup, isComplete));
+                if (isComplete && subgroup.EndsGroup && subgroup.Group.Id == NewestGroup.Id)
+                {
+                    (NewestGroup.HasEnd, NewestGroup.Last) = (true, subgroup);
+                }
+
+                bool tellsAnyway = isComplete && NewestGroup.Objects.Count > 0 && NewestGroup.Last == subgroup;
+                _subscribers.ForEach(subscriber => subscriber.End(subgroup, isComplete, tellsAnyway));
             }
         }
     }
@@ -491,6 +500,7 @@ public sealed class PublishedTrack : IAsyncDisposable
         if (isKept)
         {
             NewestGroup.Add(new(item, subgroup.Original is { SubgroupId: null } ? subgroup.FirstObject : subgroup.Id, subgroup.Priority));
+            NewestGroup.Last = status == ObjectStatus.Normal ? NewestGroup.Last : subgroup;
         }
 
         foreach (TrackSubscriber subscriber in _subscribers)

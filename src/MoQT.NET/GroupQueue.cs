@@ -70,12 +70,12 @@ internal sealed class GroupQueue(TimeProvider time)
     }
 
     /// <summary>Sends the objects until the group has ended. The result completes when all have arrived or were given up.</summary>
-    /// <param name="open">Opens the subgroup that starts with the first object, or returns null if there is no subscriber. Called once at most.</param>
+    /// <param name="open">Opens the subgroup that starts with the first object, or returns null if there is no subscriber. Without any objects, it only says that the group has ended. Called once at most.</param>
     /// <param name="onSent">Called for each object that doesn't wait any more, even if it wasn't sent.</param>
     /// <param name="waitForTurn">Called before each write. It returns null if there can be one now.</param>
     /// <param name="onWriting">Called when an object takes its last write, which hasn't completed.</param>
     public async Task SendAsync(
-        Func<QueuedObject, SubgroupSender?> open, Action<QueuedObject> onSent, Func<Task?>? waitForTurn = null, Action? onWriting = null)
+        Func<QueuedObject?, SubgroupSender?> open, Action<QueuedObject> onSent, Func<Task?>? waitForTurn = null, Action? onWriting = null)
     {
         bool hasStarted = false;
         await foreach (QueuedObject item in _objects.Reader.ReadAllAsync().ConfigureAwait(false))
@@ -108,6 +108,14 @@ internal sealed class GroupQueue(TimeProvider time)
 
             await writing.ConfigureAwait(false);
             onSent(item);
+        }
+
+        if (!hasStarted)
+        {
+            Start(open(null));
+            ValueTask opening = _sender?.OpenAsync() ?? ValueTask.CompletedTask;
+            _started.TrySetResult();
+            await opening.ConfigureAwait(false);
         }
 
         if (_sender is not null)

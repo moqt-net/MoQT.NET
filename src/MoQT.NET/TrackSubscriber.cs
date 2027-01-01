@@ -81,13 +81,7 @@ internal sealed class TrackSubscriber
     {
         if (!_groups.TryGetValue(subgroup, out (GroupQueue Queue, Task) open))
         {
-            GroupQueue queue = new(_track.Time) { Order = FindPlace(subgroup), Number = _count++, Earlier = _lastStarted };
-            _lastStarted = queue.Started;
-            open = _groups[subgroup] = (queue, SendAsync(subgroup, queue));
-            if (_givenUp.TryGetValue(subgroup.Group.Id, out byte priority) && subgroup.Priority > priority)
-            {
-                GiveUp(queue);
-            }
+            open = Open(subgroup);
         }
 
         while (_track.IsLive && IsFull && !open.Queue.GivenUp.IsCompleted)
@@ -119,10 +113,14 @@ internal sealed class TrackSubscriber
         !_publication.Task.IsCompletedSuccessfully || _publication.Task.Result?.TrySend(item) != false;
 
     /// <summary>From here on, the group itself waits too. Before, an application with many open groups would wait for itself.</summary>
-    public void End(SubgroupWriter subgroup, bool isComplete = true)
+    /// <param name="subgroup">What has ended.</param>
+    /// <param name="isComplete">Whether it has all of its objects.</param>
+    /// <param name="tellsAnyway">Whether the subscriber also hears of it if it hasn't had an object of this subgroup.</param>
+    public void End(SubgroupWriter subgroup, bool isComplete = true, bool tellsAnyway = false)
     {
-        if (_groups.TryGetValue(subgroup, out (GroupQueue Queue, Task) open))
+        if (_groups.TryGetValue(subgroup, out (GroupQueue Queue, Task) open) || tellsAnyway)
         {
+            open = open.Queue is null ? Open(subgroup) : open;
             Take(open.Queue, GroupCost);
             open.Queue.End(isComplete);
         }
@@ -252,6 +250,19 @@ internal sealed class TrackSubscriber
         }
     }
 
+    private (GroupQueue Queue, Task Sending) Open(SubgroupWriter subgroup)
+    {
+        GroupQueue queue = new(_track.Time) { Order = FindPlace(subgroup), Number = _count++, Earlier = _lastStarted };
+        _lastStarted = queue.Started;
+        (GroupQueue, Task) open = _groups[subgroup] = (queue, SendAsync(subgroup, queue));
+        if (_givenUp.TryGetValue(subgroup.Group.Id, out byte priority) && subgroup.Priority > priority)
+        {
+            GiveUp(queue);
+        }
+
+        return open;
+    }
+
     private async Task CheckAsync() => await _track.CutOffIfStuckAsync(this).ConfigureAwait(false);
 
     private void StartTiming()
@@ -370,7 +381,7 @@ internal sealed class TrackSubscriber
         Publication? publication = queue.GivenUp.IsCompleted ? null : await _publication.Task.ConfigureAwait(false);
         await queue.SendAsync(
             first => publication?.OpenSubgroup(
-                subgroup.Group.Id, subgroup.Id, subgroup.Priority, subgroup.Original?.HasProperties == true, first.StartsSubgroup, subgroup.EndsGroup, onPartSent: length => _track.OnPartSent(this, length)),
+                subgroup.Group.Id, subgroup.Id, subgroup.Priority, subgroup.Original?.HasProperties == true, first?.StartsSubgroup == true, subgroup.EndsGroup || first is null, onPartSent: length => _track.OnPartSent(this, length)),
             item => _track.OnSent(this, queue, item),
             () => _track.WaitForTurn(this, queue),
             () => _track.OnWriting(this, queue)).ConfigureAwait(false);
