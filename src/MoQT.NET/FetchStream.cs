@@ -4,16 +4,15 @@ namespace MoQT.NET;
 internal sealed class FetchStream
 {
     public const ulong HeaderType = 0x5;
-
-    private const ulong SubgroupField = 0x03;
-    private const ulong ObjectBit = 0x04;
-    private const ulong GroupBit = 0x08;
-    private const ulong PriorityBit = 0x10;
-    private const ulong PropertiesBit = 0x20;
-    private const ulong DatagramBit = 0x40;
-    private const ulong EndOfGroup = 0x80;
-    private const ulong EndOfTrack = 0x81;
-    private const ulong EndOfUnknownRange = 0x10C;
+    public const ulong SubgroupField = 0x03;
+    public const ulong ObjectBit = 0x04;
+    public const ulong GroupBit = 0x08;
+    public const ulong PriorityBit = 0x10;
+    public const ulong PropertiesBit = 0x20;
+    public const ulong DatagramBit = 0x40;
+    public const ulong EndOfGroup = 0x80;
+    public const ulong EndOfTrack = 0x81;
+    public const ulong EndOfUnknownRange = 0x10C;
 
     private readonly ITransportStream _stream;
     private readonly bool _hasEnds;
