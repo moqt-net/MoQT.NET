@@ -75,6 +75,48 @@ public sealed class MoqtRelayTests : IDisposable
         Assert.Equal([5], (await subscribed.FirstAsync(Cancel)).Payload.ToArray());
     }
 
+    // Draft 22, section "Joining an Ongoing Track": with FILL_PARAMETERS (0x23), from the start of the current group.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(0)]
+    public async Task A_subscriber_can_join_in_the_middle_of_a_group(int? maxSize)
+    {
+        _relay = CreateRelay(maxSize is { } size ? new() { MaxNewestGroupSize = size } : new());
+        MoqtSession publisher = await ConnectAsync(Everything), early = await ConnectAsync(Everything);
+        var track = new PublishedTrack(s_name);
+        await publisher.PublishAsync(track, Cancel);
+        SubscribedTrack subscribed = await SubscribeAsync(early);
+        await using GroupWriter group = track.StartGroup();
+        await group.WriteAsync(new byte[] { 5 }, Cancel);
+        await subscribed.FirstAsync(Cancel); // From here on, the relay has it.
+        (InMemoryConnection late, InMemoryConnection server) = InMemoryConnection.CreatePair();
+        await (await late.OpenStreamAsync(bidirectional: false, priority: 0, Cancel)).WriteAsync(Convert.FromHexString("af000000"), endStream: false);
+        await ServeAsync(server, Everything);
+        await late.AcceptStreamAsync(Cancel); // The control stream.
+
+        string name = "02" + "04726f6f6d" + "04616e6e61" + "05766964656f"; // room-anna--video
+        await (await late.OpenStreamAsync(bidirectional: true, priority: 0, Cancel)).WriteAsync(
+            Convert.FromHexString("030018" + "00" + name + "01" + "23" + "03" + "210101"), endStream: false);
+
+        ITransportStream older = await late.AcceptStreamAsync(Cancel);
+        byte[] bytes = new byte[100];
+        if (maxSize == 0)
+        {
+            await server.LastOpened!.WritingEnded; // The relay has to refuse it.
+            await Assert.ThrowsAsync<QuicException>(async () => await older.ReadAsync(bytes));
+            return;
+        }
+
+        int length = 0;
+        while (await older.ReadAsync(bytes.AsMemory(length)) is > 0 and int count)
+        {
+            length += count;
+        }
+
+        Assert.Equal("05001c", Convert.ToHexStringLower(bytes.AsSpan(0, 3)));
+        Assert.EndsWith("00" + "80" + "01" + "05", Convert.ToHexStringLower(bytes.AsSpan(0, length)), StringComparison.Ordinal); // Object 0, as it was sent.
+    }
+
     // Section "Publisher Interactions": it "MUST verify that publishers are authorized", and section "Subscriber Interactions" says the same about subscribers.
     [Fact]
     public async Task Rules_say_who_can_publish_and_subscribe_to_what()
@@ -539,10 +581,15 @@ public sealed class MoqtRelayTests : IDisposable
     {
         (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair(draft);
         Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
+        await ServeAsync(server, pass, maxObjectSize);
+        return await connecting;
+    }
+
+    private async Task ServeAsync(InMemoryConnection server, RelayPass? pass, int maxObjectSize = 1 << 20)
+    {
         MoqtSession accepted = await MoqtSession.StartAsync(server, isServer: true, new(), Cancel, new() { IsForRelay = true, MaxObjectSize = maxObjectSize });
         _rules.Next = pass;
         _serving.Add(_relay.ServeAsync(accepted, _stopping.Token));
-        return await connecting;
     }
 
     private sealed class Rules : RelayRules

@@ -178,6 +178,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             MaxSubscriberBuffer = _options.MaxSubscriberBuffer,
             SubscriberTimeout = _options.SubscriberTimeout,
             MinSubscriberBytes = _options.MinSubscriberBytes,
+            MaxNewestGroupSize = _options.MaxNewestGroupSize,
             Time = _options.Time,
         };
         LogTrackStarted(publisher.Id, Show(track.Name));
@@ -268,7 +269,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             }
 
             await track.AddSubscriberAsync(
-                async (largest, properties, _) => publication = await request.AcceptAsync(new() { LargestObject = largest }, properties).ConfigureAwait(false)).ConfigureAwait(false);
+                async (largest, properties, _) => publication = await request.AcceptAsync(new() { LargestObject = largest }, properties, track).ConfigureAwait(false)).ConfigureAwait(false);
         }
         catch (ObjectDisposedException)
         {
