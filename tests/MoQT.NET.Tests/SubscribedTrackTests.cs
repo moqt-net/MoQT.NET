@@ -99,6 +99,27 @@ public class SubscribedTrackTests
         await ending;
     }
 
+    // A relay gets the older objects from the publisher while it already has subscribers.
+    [Fact]
+    public async Task Older_objects_can_come_to_a_relay_later()
+    {
+        var passed = new PublishedTrack(s_name, [], largest: new(5, 1)) { MaxNewestGroupSize = 1000 };
+        passed.ExpectMissed();
+        await passed.StartSubgroup(new(0, GroupId: 5, SubgroupId: 0, Priority: 128, HasProperties: false, EndsGroup: true, StartsSubgroup: true)).DisposeAsync();
+        SubscribedTrack track = await SubscribeAsync(passed, start: TrackStart.CurrentGroup);
+        Task<(ulong, ulong, int)[]> reading = track.Select(item => (item.Id, item.Subgroup, item.Payload.Length)).ToArrayAsync(Cancel).AsTask();
+
+        passed.Keep(new(0, GroupId: 5, SubgroupId: 0, Priority: 128, HasProperties: false, EndsGroup: false, StartsSubgroup: false), objectId: 0, new byte[1], []);
+        passed.Keep(new(0, GroupId: 5, SubgroupId: 3, Priority: 128, HasProperties: false, EndsGroup: false, StartsSubgroup: false), objectId: 1, new byte[2], []);
+        ValueTask ending = passed.DisposeAsync(); // Which doesn't take them away from those who wait.
+        passed.EndMissed();
+
+        Assert.Equal([(0, 0, 1), (1, 3, 2)], await reading);
+        Assert.True(passed.NewestGroup.HasEnd);
+        await ending;
+        Assert.Empty(passed.NewestGroup.Objects); // The memory isn't needed any more.
+    }
+
     [Fact]
     public async Task Reading_can_go_on_where_it_stopped()
     {

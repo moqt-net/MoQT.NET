@@ -10,7 +10,7 @@ internal sealed class KeptGroup(Action<QueuedObject> release)
     /// <summary>How large it can be. With 0, nothing is kept.</summary>
     public int MaxSize { get; set; }
 
-    public ulong Id { get; private set; }
+    public ulong Id { get; set; }
 
     /// <summary>Whether the last object here is known to be the last one of the group.</summary>
     public bool HasEnd { get; set; }

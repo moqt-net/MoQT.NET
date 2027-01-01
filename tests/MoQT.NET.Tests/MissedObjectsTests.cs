@@ -152,6 +152,21 @@ public sealed class MissedObjectsTests : IDisposable
         Assert.Equal((ulong)StreamError.Cancelled, (await Assert.ThrowsAsync<QuicException>(ReadAsync)).ErrorCode);
     }
 
+    [Fact]
+    public async Task Only_their_own_group_waits_for_older_objects()
+    {
+        var track = new PublishedTrack(new(["a"], "b"), [], largest: new(5, 1)) { MaxNewestGroupSize = 1000 };
+        track.ExpectMissed();
+
+        Task waiting = SendAsync(track, firstGroup: 5, new(5, 1)), other = SendAsync(track, firstGroup: 6, new(6, 0));
+
+        Assert.Equal("0506" + "810c" + "0600", await ReadAsync());
+        await other;
+        Assert.False(waiting.IsCompleted);
+        await _cancel.CancelAsync();
+        await waiting; // Nobody wants it any more.
+    }
+
     private static string Repeat(byte payload) => Convert.ToHexStringLower(Enumerable.Repeat(payload, 100_000).ToArray());
 
     private static string Number(ulong value)

@@ -24,6 +24,7 @@ internal sealed class Subscription(
     private ITimer? _skipping;
     private ulong? _joined; // The group whose older objects come before everything else, until all of them have been read.
     private SubgroupReader? _missed; // They, once they're there.
+    private TaskCompletionSource<SubgroupReader?>? _missedApart;
     private bool _readsMissed;
     private ulong? _skipped; // This group and those before it aren't wanted, because their beginning is missing.
     private TaskCompletionSource? _news;
@@ -80,6 +81,12 @@ internal sealed class Subscription(
             }
         }
     }
+
+    /// <summary>
+    /// For a relay, the older objects don't come from <see cref="ReadSubgroupsAsync"/>, and nothing has to wait for them. This completes when they're there,
+    /// or with null if the publisher doesn't have them. It's null if there aren't any.
+    /// </summary>
+    public Task<SubgroupReader?>? Missed => _missedApart?.Task;
 
     /// <summary>Waits for each part of the track that the other side sends, until there is no more.</summary>
     public async IAsyncEnumerable<SubgroupReader> ReadSubgroupsAsync([EnumeratorCancellation] CancellationToken cancellationToken)
@@ -189,15 +196,36 @@ internal sealed class Subscription(
         }
     }
 
-    /// <summary>Has everything wait for the objects of the current group that this side has missed. Returns false if the track has had no objects.</summary>
-    public bool ExpectMissed() => (_joined = Answer.Parameters.LargestObject?.Group) is not null;
+    /// <summary>Has everything wait for the objects of the current group that this side has missed, unless it's a relay. Returns false if the track has had no objects.</summary>
+    public bool ExpectMissed(bool isForRelay)
+    {
+        if (Answer.Parameters.LargestObject is not { } largest)
+        {
+            return false;
+        }
+
+        if (isForRelay)
+        {
+            _missedApart = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        else
+        {
+            _joined = largest.Group;
+        }
+
+        return true;
+    }
 
     /// <summary>Adds the stream of these objects, or goes on without their group if it's null.</summary>
     public void AddMissed(SubgroupReader? missed)
     {
         lock (_lock)
         {
-            if (_joined is null)
+            if (_missedApart is not null)
+            {
+                _missedApart.SetResult(missed);
+            }
+            else if (_joined is null)
             {
                 missed?.Cancel(); // A live track has gone on without them.
             }
