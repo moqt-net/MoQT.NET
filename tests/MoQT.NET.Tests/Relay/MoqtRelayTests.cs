@@ -173,6 +173,109 @@ public sealed class MoqtRelayTests : IDisposable
         await connecting;
     }
 
+    // Section "Publisher Interactions": the relay sends "a SUBSCRIBE request to each publisher that has published the subscription's namespace or prefix thereof".
+    // Section "Subscriber Interactions": "Subscription aggregation allows relays to make only a single upstream subscription for the Track."
+    [Theory]
+    [InlineData(18, 23)]
+    [InlineData(23, 22)]
+    [InlineData(22, 18)]
+    public async Task A_track_is_asked_for_once_for_everyone(int publisherDraft, int subscriberDraft)
+    {
+        MoqtSession publisher = await ConnectAsync(Everything, publisherDraft), ben = await ConnectAsync(Everything, subscriberDraft), cleo = await ConnectAsync(Everything, subscriberDraft);
+        await publisher.AnnounceAsync(["room"], Cancel);
+        var track = new PublishedTrack(s_name) { Priority = 7 };
+        track.TrySendDatagram(new byte[] { 0 }); // Too early for them, but they hear of it.
+
+        Task<SubscribedTrack> first = SubscribeAsync(ben), second = SubscribeAsync(cleo);
+        SubscribeRequest request = await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        Assert.Equal(s_name, request.Track);
+        Assert.False(first.IsCompleted || second.IsCompleted);
+        await request.AcceptAsync(track);
+        SubscribedTrack[] subscribed = await Task.WhenAll(first, second);
+        await using (GroupWriter group = track.StartGroup())
+        {
+            await group.WriteAsync(new byte[] { 1, 2 }, Cancel);
+        }
+
+        foreach (SubscribedTrack one in subscribed)
+        {
+            Assert.Equal([1, 2], (await one.FirstAsync(Cancel)).Payload.ToArray());
+            Assert.Equal(7, one.Subscription.Answer.Properties[1]); // DEFAULT_PUBLISHER_PRIORITY
+            Assert.NotNull(one.Subscription.Answer.Parameters.LargestObject); // Section "Subscriber Interactions": the relay has to pass it on.
+        }
+
+        Assert.Single(ReadLog().Split('\n'), line => line.Contains("is asked for", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_next_publisher_is_asked_if_one_says_no()
+    {
+        MoqtSession wide = await ConnectAsync(Everything), exact = await ConnectAsync(Everything), elsewhere = await ConnectAsync(Everything);
+        await exact.AnnounceAsync(["room", "anna"], Cancel);
+        await wide.AnnounceAsync(["room"], Cancel);
+        await elsewhere.AnnounceAsync(["room", "ben"], Cancel);
+        MoqtSession subscriber = await ConnectAsync(Everything);
+
+        Task<SubscribedTrack> subscribing = SubscribeAsync(subscriber);
+        await (await exact.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).RejectAsync(RequestError.DoesNotExist, "secret words");
+        await (await wide.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(s_name));
+
+        await subscribing;
+        string log = ReadLog();
+        Assert.Contains("Session 2 doesn't send room-anna--video: DoesNotExist.", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret words", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("Session 3 is asked", log, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_track_that_no_publisher_has_does_not_exist_until_someone_offers_it()
+    {
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        await publisher.AnnounceAsync(["room"], Cancel);
+
+        Task<RequestError> failing = GetErrorAsync(SubscribeAsync(subscriber));
+        await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).RejectAsync(RequestError.DoesNotExist);
+        Assert.Equal(RequestError.DoesNotExist, await failing);
+
+        await publisher.PublishAsync(new(s_name), Cancel);
+        await SubscribeAsync(subscriber);
+    }
+
+    [Fact]
+    public async Task An_offer_goes_before_a_question_without_an_answer()
+    {
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        await publisher.AnnounceAsync(["room"], Cancel);
+        Task<SubscribedTrack> subscribing = SubscribeAsync(subscriber);
+        await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        var track = new PublishedTrack(s_name);
+
+        await publisher.PublishAsync(track, Cancel);
+
+        SubscribedTrack subscribed = await subscribing;
+        await WaitForLogAsync("subscribed to");
+        track.TrySendDatagram(new byte[] { 5 });
+        Assert.Equal([5], (await subscribed.FirstAsync(Cancel)).Payload.ToArray());
+    }
+
+    // Section "Subscriptions": "An endpoint MAY SUBSCRIBE to a Track it is publishing, though only Relays are required to handle such a SUBSCRIBE."
+    [Fact]
+    public async Task A_session_can_get_its_own_track_and_hears_when_another_one_has_left()
+    {
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        await publisher.AnnounceAsync(["room"], Cancel);
+        Task<SubscribedTrack> own = SubscribeAsync(publisher);
+        await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(s_name));
+        await own;
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+
+        await publisher.DisposeAsync();
+
+        MoqtException error = await Assert.ThrowsAnyAsync<MoqtException>(async () => await subscribed.ToArrayAsync(Cancel));
+        Assert.Contains("The publisher has left.", error.Message, StringComparison.Ordinal);
+        Assert.Equal(RequestError.DoesNotExist, await GetErrorAsync(SubscribeAsync(subscriber)));
+    }
+
     // Section "Session Termination Error Codes": UNAUTHORIZED is 0x2.
     [Theory]
     [InlineData(false)]
