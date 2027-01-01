@@ -241,6 +241,39 @@ public sealed class MoqtRelayTests : IDisposable
         await again;
     }
 
+    [Theory]
+    [InlineData(1, false)]
+    [InlineData(100 << 20, true)]
+    public async Task A_subscriber_that_takes_too_little_loses_the_track(int minBytes, bool isReading)
+    {
+        var clock = new TestClock();
+        _relay = CreateRelay(new() { Time = clock, MaxSubscriberBuffer = 1_000_000, SubscriberTimeout = TimeSpan.FromSeconds(3), MinSubscriberBytes = minBytes });
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        var track = new PublishedTrack(s_name);
+        await publisher.PublishAsync(track, Cancel);
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+        GroupWriter group = track.StartGroup();
+        for (int i = 0; i < 30; i++)
+        {
+            await group.WriteAsync(new byte[100_000], Cancel); // More than the relay keeps.
+        }
+
+        await clock.WaitForTimerAsync(TimeSpan.FromSeconds(3)); // The subscriber holds up the track from here on.
+        await using IAsyncEnumerator<MoqtObject> objects = subscribed.GetAsyncEnumerator(Cancel);
+        await Assert.ThrowsAnyAsync<MoqtException>(async () =>
+        {
+            while (isReading ? await objects.MoveNextAsync() : !subscribed.Subscription.Done.IsCompleted)
+            {
+                clock.Advance(TimeSpan.FromSeconds(1)); // With the default, one object in each second is enough.
+                await Task.Yield();
+            }
+
+            await objects.MoveNextAsync();
+        });
+
+        Assert.Equal(PublishDoneStatus.TooFarBehind, (await subscribed.Subscription.Done.WaitAsync(Cancel))?.Status);
+    }
+
     [Fact]
     public async Task An_offered_track_stays_without_subscribers()
     {

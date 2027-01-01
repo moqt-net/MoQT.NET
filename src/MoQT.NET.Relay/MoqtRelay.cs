@@ -173,7 +173,13 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     /// <summary>Passes on a track until it ends or, if the relay has asked for it, until nobody wants it any more.</summary>
     private async Task ForwardAsync(Visit publisher, RelayScope scope, RelayedTrack relayed, Subscription taken, Location? largest, byte[] properties, bool isAskedFor = false)
     {
-        var track = new PublishedTrack(relayed.Name, properties, largest) { MaxSubscriberBuffer = _options.MaxSubscriberBuffer };
+        var track = new PublishedTrack(relayed.Name, properties, largest)
+        {
+            MaxSubscriberBuffer = _options.MaxSubscriberBuffer,
+            SubscriberTimeout = _options.SubscriberTimeout,
+            MinSubscriberBytes = _options.MinSubscriberBytes,
+            Time = _options.Time,
+        };
         LogTrackStarted(publisher.Id, Show(track.Name));
         relayed.Start(track, isAskedFor ? StopTaking : null);
         PublishDoneStatus status = await new TrackForwarder(taken, track).RunAsync().ConfigureAwait(false);

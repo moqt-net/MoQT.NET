@@ -27,6 +27,32 @@ public sealed class RelayOptions
     } = 8 << 20;
 
     /// <summary>
+    /// How long a subscriber that makes a complete track wait can take less than <see cref="MinSubscriberBytes"/> before the track ends for it.
+    /// The default is 10 seconds. It can be a millisecond to about 24 days, or <see cref="Timeout.InfiniteTimeSpan"/>, with which a subscriber can hold up
+    /// a track for ever if it has no others.
+    /// </summary>
+    public TimeSpan SubscriberTimeout
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value, canBeInfinite: true);
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(10);
+
+    /// <summary>How much such a subscriber has to take in each <see cref="SubscriberTimeout"/>, from 1 byte. The default is 64 KiB, which is about 50 kbit/s.</summary>
+    public int MinSubscriberBytes
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            field = value;
+        }
+    } = 64 << 10;
+
+    /// <summary>
     /// How long a publisher that has announced a namespace can take to answer when someone wants a track of it. After that, the relay asks the next one, or
     /// says that there is no such track. The default is 5 seconds. It can be a millisecond to about 24 days.
     /// </summary>
