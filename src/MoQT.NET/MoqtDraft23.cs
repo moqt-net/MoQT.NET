@@ -33,6 +33,9 @@ internal sealed class MoqtDraft23 : MoqtDraft22
     // Section "FILL PARAMETERS Parameter": its value is a count of parameters, not a length in bytes.
     internal override bool HasCountedFillParameters => true;
 
+    // Section "Fetch Header"
+    internal override bool HasEndsInFetch => true;
+
     // The same parameters as draft 22, but with PAUSED in place of FORWARD, and FILL_PARAMETERS and SUBSCRIBE_TRACKS_ID allowed in PUBLISH.
     internal override ReadOnlySpan<ParameterType> ParametersOf(ParameterScope scope) => scope switch
     {

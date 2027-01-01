@@ -16,7 +16,6 @@ internal sealed class Publication(
     ITransportConnection connection, RequestStream request, ulong trackAlias, MessageParameters wishes, Location? largest, byte[] properties, TimeProvider? time = null)
 {
     public const byte DefaultPriority = 128; // Sections "SUBSCRIBER PRIORITY Parameter" and "DEFAULT PUBLISHER PRIORITY"
-    private const ulong FetchHeaderType = 0x5; // Section "Fetch Header"
 
     private readonly CancellationTokenSource _over = new();
     private readonly Lock _lock = new();
@@ -168,10 +167,7 @@ internal sealed class Publication(
         try
         {
             ITransportStream stream = await OpenStreamAsync(DefaultPriority, Over).ConfigureAwait(false);
-            var header = new MessageWriter();
-            header.WriteNumber(FetchHeaderType);
-            header.WriteNumber(requestId);
-            await header.SendAsync(stream).ConfigureAwait(false);
+            await new FetchStream(stream, requestId, connection.Draft).FlushAsync().ConfigureAwait(false);
             stream.Reset((ulong)StreamError.InternalError);
         }
         catch (Exception e) when (e is QuicException or OperationCanceledException)
