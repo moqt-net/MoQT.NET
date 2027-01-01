@@ -48,7 +48,11 @@ internal sealed class MessageParameters
     }
 
     /// <summary>Drafts 22 and 23, section "FILL PARAMETERS Parameter": asks for older objects too, on a stream of their own. Null if it doesn't.</summary>
-    public MessageParameters? Fill => _values.Find(value => value.Type == ParameterType.FillParameters).Value as MessageParameters;
+    public MessageParameters? Fill
+    {
+        get => _values.Find(value => value.Type == ParameterType.FillParameters).Value as MessageParameters;
+        set => Set(ParameterType.FillParameters, value);
+    }
 
     public GroupOrder? GroupOrder
     {
@@ -125,6 +129,16 @@ internal sealed class MessageParameters
                     break;
                 case byte[] bytes:
                     writer.WriteBytes(bytes);
+                    break;
+                case MessageParameters fill:
+                    var inner = new MessageWriter(); // Its keys start from 0 again.
+                    fill.Write(inner, draft, ParameterScope.Fill); // With their count, also in draft 22. It isn't clear there, but other libraries do that.
+                    if (!draft.HasCountedFillParameters)
+                    {
+                        writer.WriteNumber((ulong)inner.Written.Length);
+                    }
+
+                    writer.WriteRaw(inner.Written);
                     break;
             }
         }

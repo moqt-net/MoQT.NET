@@ -8,6 +8,9 @@ internal sealed class TestStream(byte[] bytes, int atATime, Action<int>? onWrite
 {
     private int _position;
 
+    /// <summary>Whether the reader has said that it doesn't want the rest.</summary>
+    public bool HasStopped { get; private set; }
+
     public bool IsBidirectional => false;
 
     public Task WritingEnded => throw new NotSupportedException();
@@ -22,7 +25,7 @@ internal sealed class TestStream(byte[] bytes, int atATime, Action<int>? onWrite
 
     public void Reset(ulong errorCode) => throw new NotSupportedException();
 
-    public void StopReading(ulong errorCode) => throw new NotSupportedException();
+    public void StopReading(ulong errorCode) => HasStopped = true;
 
     public ValueTask<int> ReadAsync(Memory<byte> buffer)
     {

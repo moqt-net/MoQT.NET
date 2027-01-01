@@ -105,6 +105,21 @@ public class MessageParametersTests
         Assert.Equal(((byte?)5, new LocationFilter(LocationFilterType.RelativeStart, new(1, 0))), (read.Fill?.SubscriberPriority, read.Fill?.Filter));
     }
 
+    // Draft 22 doesn't say clearly whether there's a count after the length, but other libraries send it.
+    [Theory]
+    [InlineData("02" + "2105" + "02" + "04" + "01" + "210101", 22)]
+    [InlineData("02" + "2105" + "02" + "01" + "210101", 23)]
+    public void A_fill_is_written_with_its_count(string expected, int draft)
+    {
+        var parameters = new MessageParameters
+        {
+            Filter = new(LocationFilterType.NextObject),
+            Fill = new() { Filter = new(LocationFilterType.RelativeStart, new(1, 0)) },
+        };
+
+        Assert.Equal(expected, Write(parameters, Drafts.Get(draft)));
+    }
+
     [Theory]
     [InlineData("01" + "23" + "00", 22)]
     [InlineData("01" + "23" + "01" + "00", 22)]
