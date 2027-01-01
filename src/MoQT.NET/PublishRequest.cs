@@ -9,10 +9,11 @@ public sealed class PublishRequest
 {
     private readonly MoqtDraft _draft;
     private readonly Func<Action<MessageWriter>, bool, Task<Subscription>> _answer;
+    private readonly Func<MessageParameters, Task> _join;
     private bool _isAnswered;
 
-    internal PublishRequest(PublishMessage message, MoqtDraft draft, Func<Action<MessageWriter>, bool, Task<Subscription>> answer) =>
-        (Message, _draft, _answer) = (message, draft, answer);
+    internal PublishRequest(PublishMessage message, MoqtDraft draft, Func<Action<MessageWriter>, bool, Task<Subscription>> answer, Func<MessageParameters, Task> join) =>
+        (Message, _draft, _answer, _join) = (message, draft, answer, join);
 
     /// <summary>The track's name.</summary>
     public TrackName Track => Message.Track;
@@ -22,30 +23,30 @@ public sealed class PublishRequest
     /// <summary>Takes the track.</summary>
     /// <param name="delivery">What happens to the track's data when this side is slow. Without this, everything arrives.</param>
     /// <exception cref="InvalidOperationException">The offer has had an answer.</exception>
-    public async Task<SubscribedTrack> AcceptAsync(Delivery? delivery = null)
-    {
-        MessageParameters wishes = (delivery ?? Delivery.Complete).ToParameters();
-        if (_draft.HasWishesInPublishOk)
-        {
-            return new(await TakeAsync(wishes).ConfigureAwait(false));
-        }
+    public async Task<SubscribedTrack> AcceptAsync(Delivery? delivery = null) =>
+        new(await AcceptAsync(delivery ?? Delivery.Complete, wantsMissed: false).ConfigureAwait(false));
 
-        Subscription subscription = await TakeAsync(new()).ConfigureAwait(false);
-        bool isPaused = Message.Parameters.Forward == false;
-        if (isPaused || delivery?.IsLive == true)
+    /// <summary>Does the same for a relay, which can also get what came before in the current group, from <see cref="Subscription.Missed"/>.</summary>
+    internal async Task<Subscription> AcceptAsync(Delivery delivery, bool wantsMissed)
+    {
+        MessageParameters wishes = delivery.ToParameters();
+        bool isLater = !_draft.HasWishesInPublishOk, isPaused = Message.Parameters.Forward == false;
+        Subscription subscription = await TakeAsync(isLater ? new() : wishes).ConfigureAwait(false);
+        bool isJoining = wantsMissed && subscription.ExpectMissed(isForRelay: true);
+        if (isJoining || (isLater && (isPaused || delivery.IsLive)))
         {
             wishes.Forward = isPaused ? true : null;
             subscription.Timeouts.Change(wishes);
             _ = UpdateAsync(); // The application doesn't wait for the other side here.
         }
 
-        return new(subscription);
+        return subscription;
 
         async Task UpdateAsync()
         {
             try
             {
-                await subscription.UpdateAsync(wishes).ConfigureAwait(false);
+                await (isJoining ? _join(wishes) : subscription.UpdateAsync(wishes)).ConfigureAwait(false);
             }
             catch (MoqtException) when (!subscription.Done.IsCompleted)
             {

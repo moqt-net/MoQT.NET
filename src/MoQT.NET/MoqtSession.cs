@@ -258,7 +258,7 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             // Draft 23, section "Joining an Ongoing Track": the next object, and what came before it in the current group, which is the first one back.
             parameters.Filter = new(LocationFilterType.NextObject);
-            parameters.Fill = new() { Filter = new(LocationFilterType.RelativeStart, new(1, 0)) };
+            parameters.Fill = CurrentGroup;
         }
 
         return await RequestTrackAsync(track, parameters, cancellationToken, isForRelay).ConfigureAwait(false);
@@ -963,6 +963,9 @@ public sealed class MoqtSession : IAsyncDisposable
         _ = RunAsync(request.WaitForEndAsync(CheckRequestId, isPublisher: false));
     }
 
+    /// <summary>Draft 23, section "Joining an Ongoing Track": "has StartGroup=1, which fills the current Group from its start".</summary>
+    private static MessageParameters CurrentGroup => new() { Filter = new(LocationFilterType.RelativeStart, new(1, 0)) };
+
     /// <summary>Hands an offer to the application. The track's objects can already come in while that thinks about it.</summary>
     private void TakeOffer(PublishMessage message, RequestStream request)
     {
@@ -995,7 +998,7 @@ public sealed class MoqtSession : IAsyncDisposable
             throw new RequestException(new(error, e.Message));
         }
 
-        _offers.Writer.TryWrite(new(message, _connection.Draft, AnswerAsync));
+        _offers.Writer.TryWrite(new(message, _connection.Draft, AnswerAsync, wishes => JoinAsync(subscription, message.RequestId, wishes)));
 
         async Task<Subscription> AnswerAsync(Action<MessageWriter> write, bool isAccepted)
         {
@@ -1012,6 +1015,36 @@ public sealed class MoqtSession : IAsyncDisposable
 
             _ = RunAsync(RunSubscriptionAsync(subscription, CheckRequestId));
             return subscription;
+        }
+    }
+
+    /// <summary>Asks for the older objects of the current group of a track that was offered and accepted.</summary>
+    /// <param name="subscription">What gets them.</param>
+    /// <param name="offerId">The request ID of the offer.</param>
+    /// <param name="wishes">What else the publisher hasn't heard yet.</param>
+    private async Task JoinAsync(Subscription subscription, ulong offerId, MessageParameters wishes)
+    {
+        if (_connection.Draft.HasJoiningFetch)
+        {
+            _ = RunAsync(FetchMissedAsync(subscription, offerId));
+            return;
+        }
+
+        // Draft 23, section "Parameters on SUBSCRIBE_TRACKS": "in a REQUEST_UPDATE following PUBLISH_OK".
+        wishes.Fill = CurrentGroup;
+        var stream = new TaskCompletionSource<TransportReader?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await subscription.UpdateAsync(wishes, id =>
+            {
+                _missed[id] = stream;
+                _ = RunAsync(TakeMissedAsync(subscription, id, stream));
+            }).ConfigureAwait(false);
+        }
+        catch (MoqtException)
+        {
+            stream.TrySetResult(null);
+            throw;
         }
     }
 

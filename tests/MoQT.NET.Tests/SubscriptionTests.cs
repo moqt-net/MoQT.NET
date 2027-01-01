@@ -125,6 +125,30 @@ public class SubscriptionTests
         Assert.Equal(PublishDoneStatus.TrackEnded, (await subscription.Done)?.Status);
     }
 
+    // Draft 23, section "Parameters on SUBSCRIBE_TRACKS": "include FILL_PARAMETERS [...] in a REQUEST_UPDATE following PUBLISH_OK". If the publisher refuses that,
+    // it ends the subscription, and a relay doesn't wait for the older objects any more.
+    [Theory]
+    [InlineData("01090402", "01" + "2304" + "01210101")]
+    [InlineData("02090402" + "0700", "02" + "1001" + "1304" + "01210101")] // The track was offered paused, so the same message lets it go on.
+    public async Task A_relay_asks_for_the_beginning_after_it_has_accepted(string offered, string asked)
+    {
+        MoqtSession session = await StartAsync();
+        ITransportStream request = await OfferAsync("01" + Track + "07" + offered);
+
+        Subscription subscription = await (await session.ReadOffersAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(Delivery.Complete, wantsMissed: true);
+
+        string expected = "070001" + "00" + $"02{1 + (asked.Length / 2):x4}00{asked}";
+        string sent = "";
+        while (sent.Length < expected.Length)
+        {
+            sent += await ReadHexAsync(request);
+        }
+
+        Assert.Equal(expected, sent);
+        await SendAsync(request, "050005" + "3600" + "026e6f" + "0b0003" + "080000", endStream: true);
+        Assert.Null(await subscription.Missed!.WaitAsync(TimeSpan.FromSeconds(4), Cancel)); // The session's clock stands still.
+    }
+
     // Section "PUBLISH": the subscriber should "abandon reading any publisher initiated streams". UNINTERESTED is 0x20.
     [Fact]
     public async Task An_offered_track_can_be_turned_down()
