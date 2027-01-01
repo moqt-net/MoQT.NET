@@ -14,7 +14,6 @@ public sealed class MoqtSession : IAsyncDisposable
 {
     private const int DefaultPort = 443; // Section "MOQT URI Scheme"
     private const ulong PaddingType = 0x132B3E28;
-    private const ulong FetchHeaderType = 0x5; // Section "Fetch Header".
     private const int MaxEarlyDatagrams = 1000; // Which have overtaken the message that names their track. Each track only keeps some of them.
 
     private readonly ITransportConnection _connection;
@@ -634,7 +633,7 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             reader.Cancel(); // Section "Padding Streams": either side "MAY cancel a padding stream at any time".
         }
-        else if (type == FetchHeaderType && !stream.IsBidirectional && _connection.Draft.HasCountedFillParameters)
+        else if (type == FetchStream.HeaderType && !stream.IsBidirectional && _connection.Draft.HasCountedFillParameters)
         {
             reader.Cancel(); // Draft 23: a publisher that offered a track with FILL_PARAMETERS opens a fill fetch stream, which we don't serve, so we stop reading it.
         }
