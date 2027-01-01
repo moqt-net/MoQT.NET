@@ -884,9 +884,7 @@ public sealed class MoqtSession : IAsyncDisposable
         ulong alias = Interlocked.Increment(ref _lastAlias);
         var answer = new SubscribeOkMessage(alias, parameters, properties);
         await request.SendAsync(writer => answer.Write(writer, _connection.Draft)).ConfigureAwait(false);
-        Publication publication = StartPublication(message.RequestId, request, alias, message.Parameters, parameters.LargestObject, properties, track, () => StopPublishing(message.Track, message));
-        _ = publication.RefuseFillAsync(message.RequestId, message.Parameters);
-        return publication;
+        return StartPublication(message.RequestId, request, alias, message.Parameters, parameters.LargestObject, properties, track, () => StopPublishing(message.Track, message));
     }
 
     private Publication StartPublication(
@@ -899,15 +897,15 @@ public sealed class MoqtSession : IAsyncDisposable
             _joins.Remove(requestId);
             onOver();
         });
-        _ = RunAsync(RunPublicationAsync(publication));
+        _ = RunAsync(RunPublicationAsync(publication, requestId));
         return publication;
     }
 
-    private async Task RunPublicationAsync(Publication publication)
+    private async Task RunPublicationAsync(Publication publication, ulong requestId)
     {
         try
         {
-            await (_publications[publication] = publication.RunAsync(CheckRequestId)).ConfigureAwait(false);
+            await (_publications[publication] = publication.RunAsync(CheckRequestId, requestId)).ConfigureAwait(false);
         }
         finally
         {

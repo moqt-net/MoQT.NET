@@ -21,6 +21,8 @@ internal sealed class Publication(
     private readonly CancellationTokenSource _over = new();
     private readonly Lock _lock = new();
     private readonly MessageWriter _datagram = new();
+    private readonly CancellationTokenSource _cancelled = new();
+    private LocationFilter _filter = wishes.Filter ?? default;
     private LocationRange _range = (wishes.Filter ?? default).Resolve(largest);
     private Location? _largest = largest;
     private Location? _joined = largest; // Draft 18, section "Subscriptions": the "Joining Location", up to where the subscriber has missed the track.
@@ -60,6 +62,9 @@ internal sealed class Publication(
 
     /// <summary>Section "GROUP ORDER Parameter": whether the subscriber asked for descending order.</summary>
     public bool WantsNewestFirst { get; } = wishes.GroupOrder == GroupOrder.Descending;
+
+    /// <summary>The order that the subscriber asked for, or else the track's own.</summary>
+    private GroupOrder? Order => wishes.GroupOrder ?? (GroupOrder?)new MessageReader(properties).FindNumber(PropertyType.DefaultPublisherGroupOrder);
 
     /// <summary>Whether the first object of a subgroup can have timeouts of its own.</summary>
     public bool HasTimeoutsOnObjects => connection.Draft.HasTimeoutsOnObjects;
@@ -126,21 +131,22 @@ internal sealed class Publication(
     }
 
     /// <summary>Follows what the subscriber changes until it cancels. If it only stops talking, the subscription goes on.</summary>
-    public async Task RunAsync(Action<ulong> checkRequestId)
+    /// <param name="checkRequestId">Checks the ID of an update.</param>
+    /// <param name="requestId">The request that started the subscription.</param>
+    public async Task RunAsync(Action<ulong> checkRequestId, ulong requestId = 0)
     {
         Task ending = WaitForEndAsync();
-        Task refusing = Task.CompletedTask;
+        Task filling = FillAsync(requestId, wishes.Fill, FindFill(wishes.Fill, _joined)); // Which is what the subscriber has been told so far.
         try
         {
             while (await request.ReadAsync().ConfigureAwait(false) is ({ } type, var body))
             {
                 var update = RequestUpdateMessage.Read(type == RequestUpdateMessage.Type ? body.Span : throw RequestStream.Unexpected(type, isPublisher: true), connection.Draft);
                 checkRequestId(update.RequestId);
-                await UpdateAsync(update.Parameters).ConfigureAwait(false);
-                if (update.Parameters.Fill is not null)
+                if (await UpdateAsync(update.Parameters).ConfigureAwait(false) is { } range)
                 {
-                    await refusing.ConfigureAwait(false); // Only one at a time waits for room, and changes without a fill go on.
-                    refusing = RefuseFillAsync(update.RequestId, update.Parameters);
+                    await filling.ConfigureAwait(false); // Only one at a time, and changes without a fill go on.
+                    filling = FillAsync(update.RequestId, update.Parameters.Fill, range);
                 }
             }
         }
@@ -150,33 +156,51 @@ internal sealed class Publication(
         }
 
         await ending.ConfigureAwait(false);
+        await filling.ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Draft 22, section "Fill Semantics": a publisher that can't send older objects "MUST open a fill fetch stream and reset it immediately".
-    /// It doesn't open one while the subscription is paused, or if there are no such objects.
-    /// </summary>
-    public async Task RefuseFillAsync(ulong requestId, MessageParameters parameters)
+    /// <summary>Drafts 22 and 23, section "Fill Semantics": finds what a fill is about. Returns null if it gets no stream.</summary>
+    /// <param name="fill">What the subscriber asks for, if it does.</param>
+    /// <param name="last">The largest object that the subscriber is told about, which "the fill range never extends beyond".</param>
+    private LocationRange? FindFill(MessageParameters? fill, Location? last)
     {
-        lock (_lock)
+        if (fill is null || _isPaused || last is not { } end)
         {
-            if (parameters.Fill is null || _isPaused || _largest is null)
-            {
-                return;
-            }
+            return null;
+        }
+
+        LocationRange range = (fill.Filter ?? _filter).Resolve(last);
+        range = range with { End = range.EndsBefore(end) ? range.End : end };
+        return range.StartsAfter(range.End) ? null : range;
+    }
+
+    /// <summary>Sends older objects. If that isn't possible, "it MUST open a fill fetch stream and reset it immediately after the FETCH_HEADER".</summary>
+    private async Task FillAsync(ulong requestId, MessageParameters? fill, LocationRange? range)
+    {
+        if (range is not ({ } start, { } end))
+        {
+            return;
+        }
+
+        if (track is { MaxNewestGroupSize: > 0 } && (start.Group == end.Group || (fill!.GroupOrder ?? Order) != GroupOrder.Descending))
+        {
+            await new MissedObjects(track, start, end).SendAsync(OpenAsync, _cancelled.Token).ConfigureAwait(false);
+            return;
         }
 
         try
         {
-            ITransportStream stream = await OpenStreamAsync(DefaultPriority, Over).ConfigureAwait(false);
-            var fetch = new FetchStream(stream, requestId, connection.Draft);
-            await fetch.FlushAsync().ConfigureAwait(false);
-            fetch.Reset(StreamError.InternalError);
+            FetchStream stream = await OpenAsync(Over).ConfigureAwait(false);
+            await stream.FlushAsync().ConfigureAwait(false);
+            stream.Reset(StreamError.InternalError);
         }
         catch (Exception e) when (e is QuicException or OperationCanceledException)
         {
             // Nobody is waiting for it any more.
         }
+
+        async Task<FetchStream> OpenAsync(CancellationToken giveUp) => new(
+            await OpenStreamAsync(track?.Priority ?? DefaultPriority, giveUp, fill!.SubscriberPriority).ConfigureAwait(false), requestId, connection.Draft);
     }
 
     /// <summary>Draft 18, section "Joining Fetches": finds what the subscriber asks for. Fails with a <see cref="RequestException"/> if it can't have that.</summary>
@@ -195,7 +219,7 @@ internal sealed class Publication(
 
         ulong first = message.IsRelative ? end.Group - Math.Min(end.Group, message.Start) : message.Start;
         return track is { MaxNewestGroupSize: > 0 } && (first == end.Group || message.Parameters.GroupOrder != GroupOrder.Descending)
-            ? new(track, first, end)
+            ? new(track, new(first, 0), end)
             : throw new RequestException(new(RequestError.NotSupported, "Older objects aren't kept, or can't be sent in this order."));
     }
 
@@ -223,10 +247,16 @@ internal sealed class Publication(
     private async Task WaitForEndAsync()
     {
         await request.Ended.ConfigureAwait(false);
+        if (!HasEnded) // Otherwise, the subscriber only knows that there are no more objects, and can still wait for older ones.
+        {
+            _cancelled.Cancel();
+        }
+
         _over.Cancel();
     }
 
-    private async Task UpdateAsync(MessageParameters changes)
+    /// <summary>Returns which older objects the subscriber wants now, if any.</summary>
+    private async Task<LocationRange?> UpdateAsync(MessageParameters changes)
     {
         try
         {
@@ -236,31 +266,35 @@ internal sealed class Publication(
         {
             await request.SendAsync(e.Answer.Write).ConfigureAwait(false);
             await EndAsync(PublishDoneStatus.UpdateFailed, e.Answer.Reason).ConfigureAwait(false);
-            return;
+            return null;
         }
 
         var answer = new MessageParameters();
+        LocationRange? fill;
         lock (_lock)
         {
             _joined = _isPaused && changes.Forward == true ? _largest : _joined;
             _isPaused = !(changes.Forward ?? !_isPaused);
             _priority = changes.SubscriberPriority ?? _priority;
             Timeouts.Change(changes);
+            _filter = changes.Filter ?? _filter;
             _range = changes.Filter?.Resolve(_largest) ?? _range;
+            fill = FindFill(changes.Fill, _largest);
             answer.LargestObject = _largest;
         }
 
         await request.SendAsync(writer => new RequestOkMessage(answer).Write(writer, connection.Draft, ParameterScope.SubscriptionUpdateOk)).ConfigureAwait(false);
+        return fill;
     }
 
     /// <summary>Section "Scheduling Algorithm": the subscriber's priority counts before the publisher's.</summary>
     private static ushort GetStreamPriority(byte subscriber, byte publisher) =>
         (ushort)Math.Min(ushort.MaxValue - ((subscriber << 8) | publisher), RequestStream.Priority - 1);
 
-    /// <summary>Opens a stream for a subgroup.</summary>
-    public async Task<ITransportStream> OpenStreamAsync(byte priority, CancellationToken cancellationToken)
+    /// <summary>Opens a stream for a subgroup, or for older objects, which can have a priority of their own.</summary>
+    public async Task<ITransportStream> OpenStreamAsync(byte priority, CancellationToken cancellationToken, byte? subscriberPriority = null)
     {
-        ITransportStream stream = await connection.OpenStreamAsync(bidirectional: false, GetStreamPriority(_priority, priority), cancellationToken).ConfigureAwait(false);
+        ITransportStream stream = await connection.OpenStreamAsync(bidirectional: false, GetStreamPriority(subscriberPriority ?? _priority, priority), cancellationToken).ConfigureAwait(false);
         lock (_lock)
         {
             if (!_hasEnded)
