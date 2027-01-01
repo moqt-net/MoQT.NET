@@ -60,11 +60,6 @@ internal sealed class MoqtDraft23 : MoqtDraft22
             ParameterType.Expires, ParameterType.LargestObject, ParameterType.Paused, ParameterType.SubscriberPriority,
             ParameterType.LocationFilter, ParameterType.GroupOrder, ParameterType.FillParameters, ParameterType.SubscribeTracksId,
         ],
-        ParameterScope.Fill => // Section "FILL PARAMETERS Parameter": the only parameters that can be inside FILL_PARAMETERS.
-        [
-            ParameterType.FillTimeout, ParameterType.SubscriberPriority, ParameterType.LocationFilter, ParameterType.GroupOrder,
-            ParameterType.SubgroupFilter, ParameterType.ObjectIdFilter, ParameterType.PriorityFilter, ParameterType.ObjectPropertyFilter,
-        ],
         _ => base.ParametersOf(scope),
     };
 }

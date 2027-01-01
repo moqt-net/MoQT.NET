@@ -47,8 +47,8 @@ internal sealed class MessageParameters
         set => Set(ParameterType.LocationFilter, value);
     }
 
-    /// <summary>Draft 22, section "FILL PARAMETERS Parameter": asks for older objects too, on a stream of their own.</summary>
-    public bool HasFill => _values.Exists(value => value.Type == ParameterType.FillParameters);
+    /// <summary>Drafts 22 and 23, section "FILL PARAMETERS Parameter": asks for older objects too, on a stream of their own. Null if it doesn't.</summary>
+    public MessageParameters? Fill => _values.Find(value => value.Type == ParameterType.FillParameters).Value as MessageParameters;
 
     public GroupOrder? GroupOrder
     {
@@ -56,12 +56,15 @@ internal sealed class MessageParameters
         set => Set(ParameterType.GroupOrder, (byte?)value);
     }
 
-    public static MessageParameters Read(ref MessageReader reader, MoqtDraft draft, ParameterScope scope)
+    public static MessageParameters Read(ref MessageReader reader, MoqtDraft draft, ParameterScope scope) => Read(ref reader, draft, scope, reader.ReadNumber());
+
+    // Without a count, they take up the rest of the bytes.
+    private static MessageParameters Read(ref MessageReader reader, MoqtDraft draft, ParameterScope scope, ulong? count)
     {
         var parameters = new MessageParameters();
         ReadOnlySpan<ParameterType> allowed = draft.ParametersOf(scope);
         ulong last = 0;
-        for (ulong count = reader.ReadNumber(); count > 0; count--)
+        for (ulong i = 0; count is null ? !reader.IsAtEnd : i < count; i++)
         {
             ulong key = reader.ReadKey();
             var type = (ParameterType)key;
@@ -70,9 +73,7 @@ internal sealed class MessageParameters
                 throw new SessionException(SessionError.InvalidParameter, $"A message has the parameter 0x{key:x}, which can't be there.");
             }
 
-            object value = type == ParameterType.FillParameters && draft.HasCountedFillParameters
-                ? ReadFillParameters(ref reader, draft)
-                : ReadValue(ref reader, type, draft);
+            object value = ReadValue(ref reader, type, draft);
             if (type == draft.PauseParameter)
             {
                 value = PauseBit((byte)value, draft); // Keep it internally as FORWARD, so the rest of the library asks one question.
@@ -132,7 +133,7 @@ internal sealed class MessageParameters
     /// <summary>Draft 22, section "Range Filters": they're only for a side that says how many it takes, and we never do.</summary>
     public void ThrowIfUnsupported()
     {
-        if (_values.Exists(value => IsRangeFilter(value.Type)))
+        if (_values.Concat(Fill?._values ?? []).Any(value => IsRangeFilter(value.Type)))
         {
             throw new RequestException(new(RequestError.InvalidFilter, "Range filters aren't supported."));
         }
@@ -147,13 +148,18 @@ internal sealed class MessageParameters
     // Draft 23's PAUSED is the opposite of FORWARD, so the byte is flipped between the wire and the internal "forwarding" bit, both ways.
     private static byte PauseBit(byte value, MoqtDraft draft) => draft.PauseParameter == ParameterType.Paused ? (byte)(1 - value) : value;
 
-    // Draft 23, section "FILL PARAMETERS Parameter": a count and that many parameters in a scope of their own, read past but not acted on.
-    private static byte[] ReadFillParameters(ref MessageReader reader, MoqtDraft draft)
+    private static MessageParameters ReadFill(ref MessageReader reader, MoqtDraft draft)
     {
+        if (!draft.HasCountedFillParameters)
+        {
+            var fill = new MessageReader(reader.ReadBytes());
+            return Read(ref fill, draft, ParameterScope.Fill, count: null);
+        }
+
         ulong outer = reader.SwapLastKey(0); // Its parameters are a separate scope, so the key delta starts fresh and is then restored.
-        _ = Read(ref reader, draft, ParameterScope.Fill);
+        MessageParameters parameters = Read(ref reader, draft, ParameterScope.Fill);
         reader.SwapLastKey(outer);
-        return Array.Empty<byte>(); // We only need to know it was there, to refuse the fill it asks for.
+        return parameters;
     }
 
     private static object ReadValue(ref MessageReader reader, ParameterType type, MoqtDraft draft) => type switch
@@ -163,7 +169,7 @@ internal sealed class MessageParameters
         ParameterType.SubscriberPriority => reader.ReadByte(0, byte.MaxValue),
         ParameterType.GroupOrder => reader.ReadByte(1, 2),
         ParameterType.LocationFilter => draft.ReadFilter(ref reader),
-        ParameterType.FillParameters => reader.ReadBytes().ToArray(),
+        ParameterType.FillParameters => ReadFill(ref reader, draft),
         _ when CanRepeat(type) => reader.ReadBytes().ToArray(),
         _ => reader.ReadNumber(),
     };
