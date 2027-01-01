@@ -42,28 +42,33 @@ public sealed class RelayOverQuicTests : IAsyncDisposable
         await publisher.PublishAsync(track, Cancel);
         await using SubscribedTrack subscribed = await subscriber.SubscribeAsync(track.Name, cancellationToken: Cancel);
 
-        byte[] frame = new byte[50_000];
-        for (int i = 0; i < 10; i++)
-        {
-            await using GroupWriter group = track.StartGroup();
-            for (byte id = 0; id < 30; id++)
-            {
-                frame.AsSpan().Fill(id);
-                await group.WriteAsync(frame, Cancel);
-            }
-        }
-
-        Task ending = track.DisposeAsync().AsTask();
+        Task writing = WriteAsync(); // While the other one reads, because it would be cut off if it took nothing for a while.
         int count = 0;
         await foreach (MoqtObject item in subscribed)
         {
             Assert.Equal((ulong)(count++ % 30), item.Id);
-            Assert.Equal(frame.Length, item.Payload.Length);
+            Assert.Equal(50_000, item.Payload.Length);
             Assert.False(item.Payload.Span.ContainsAnyExcept((byte)item.Id));
         }
 
         Assert.Equal(300, count);
-        await ending;
+        await writing;
+
+        async Task WriteAsync()
+        {
+            byte[] frame = new byte[50_000];
+            for (int i = 0; i < 10; i++)
+            {
+                await using GroupWriter group = track.StartGroup();
+                for (byte id = 0; id < 30; id++)
+                {
+                    frame.AsSpan().Fill(id);
+                    await group.WriteAsync(frame, Cancel);
+                }
+            }
+
+            await track.DisposeAsync();
+        }
     }
 
     [Fact]
