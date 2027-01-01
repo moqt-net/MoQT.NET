@@ -25,4 +25,35 @@ public sealed class RelayOptions
             field = value;
         }
     } = 8 << 20;
+
+    /// <summary>
+    /// How long a publisher that has announced a namespace can take to answer when someone wants a track of it. After that, the relay asks the next one, or
+    /// says that there is no such track. The default is 5 seconds. It can be a millisecond to about 24 days.
+    /// </summary>
+    public TimeSpan PublisherTimeout
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value);
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// How long the relay still takes a track that it has asked for after its last subscriber has left, so that one who comes back doesn't have to wait.
+    /// The default is 5 seconds. It can be 0 to about 24 days.
+    /// </summary>
+    public TimeSpan UnusedTrackTime
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value, canBeZero: true);
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(5);
+
+    /// <summary>What its limits are measured with.</summary>
+    internal TimeProvider Time { get; init; } = TimeProvider.System;
 }
