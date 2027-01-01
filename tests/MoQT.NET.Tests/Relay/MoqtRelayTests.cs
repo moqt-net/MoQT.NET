@@ -228,6 +228,24 @@ public sealed class MoqtRelayTests : IDisposable
     }
 
     [Fact]
+    public async Task The_next_publisher_is_asked_if_one_says_nothing()
+    {
+        var clock = new TestClock();
+        _relay = CreateRelay(new() { Time = clock, PublisherTimeout = TimeSpan.FromSeconds(2) });
+        MoqtSession other = await ConnectAsync(Everything), silent = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        await other.AnnounceAsync(["room"], Cancel);
+        await silent.AnnounceAsync(["room", "anna"], Cancel);
+
+        Task<SubscribedTrack> subscribing = SubscribeAsync(subscriber);
+        await silent.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        await (await other.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(s_name));
+
+        await subscribing;
+        Assert.Contains("Session 2 didn't say in time whether it has room-anna--video.", ReadLog(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_track_that_no_publisher_has_does_not_exist_until_someone_offers_it()
     {
         MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
@@ -244,6 +262,7 @@ public sealed class MoqtRelayTests : IDisposable
     [Fact]
     public async Task An_offer_goes_before_a_question_without_an_answer()
     {
+        _relay = CreateRelay(new() { Time = new TestClock() }); // Its time for an answer never ends.
         MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
         await publisher.AnnounceAsync(["room"], Cancel);
         Task<SubscribedTrack> subscribing = SubscribeAsync(subscriber);
