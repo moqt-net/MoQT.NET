@@ -5,11 +5,11 @@ namespace MoQT.NET;
 
 /// <summary>Drafts 18 and 22, section "Session initialization": each request has a two-way stream of its own.</summary>
 /// <param name="stream">The stream.</param>
+/// <param name="draft">The draft whose framing to read and write.</param>
 /// <param name="isServer">Whether this side is the server, which can't be sent to another URI.</param>
 /// <param name="reader">What has read the start of the stream, if anything has.</param>
-/// <param name="draft">The draft whose framing to read and write.</param>
 [SuppressMessage("Design", "CA1001", Justification = "A semaphore without a wait handle has nothing to dispose of.")]
-internal sealed class RequestStream(ITransportStream stream, bool isServer = false, TransportReader? reader = null, MoqtDraft? draft = null)
+internal sealed class RequestStream(ITransportStream stream, MoqtDraft draft, bool isServer = false, TransportReader? reader = null)
 {
     public const ushort Priority = ushort.MaxValue - 1; // Section "Scheduling Algorithm": right after the control streams.
 
@@ -73,7 +73,7 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
                 return (type, body);
             }
 
-            if (_received && draft?.ForbidsGoawayToRequestReceiver == true) // Draft 23, section "GOAWAY".
+            if (_received && draft.ForbidsGoawayToRequestReceiver) // Draft 23, section "GOAWAY".
             {
                 throw new SessionException(SessionError.ProtocolViolation, "Only the receiver of a request can send a GOAWAY on its request stream.");
             }
@@ -101,7 +101,7 @@ internal sealed class RequestStream(ITransportStream stream, bool isServer = fal
                 // Section "REQUEST_UPDATE": after an update that fails, the stream has to be closed.
                 await SendAsync(new RequestErrorMessage(RequestError.NotSupported, "Make a new request.").Write, endStream: true).ConfigureAwait(false);
             }
-            else if (draft?.EndCancelsNamespaceRequest == true)
+            else if (draft.EndCancelsNamespaceRequest)
             {
                 Cancel();
             }

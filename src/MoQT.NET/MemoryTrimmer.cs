@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+
 namespace MoQT.NET;
 
 /// <summary>
@@ -5,8 +7,9 @@ namespace MoQT.NET;
 /// and once, rate-limited, after each one ends. It never calls back on the thread that ended a session,
 /// so the giveback stays off the threads that carry data.
 /// </summary>
+[SuppressMessage("Design", "CA1001", Justification = "It lasts as long as the process.")]
 internal sealed class MemoryTrimmer(
-    TimeProvider time, Func<bool> enabled, Func<TimeSpan> cooldown, Func<TimeSpan> interval, Action? trim) : IDisposable
+    TimeProvider time, Func<bool> enabled, Func<TimeSpan> cooldown, Func<TimeSpan> interval, Action? trim)
 {
     private readonly Lock _gate = new();
     private int _open;
@@ -38,11 +41,6 @@ internal sealed class MemoryTrimmer(
 
         lock (_gate)
         {
-            if (_open == 0)
-            {
-                return;
-            }
-
             if (--_open == 0)
             {
                 _periodic?.Dispose();
@@ -57,22 +55,11 @@ internal sealed class MemoryTrimmer(
         }
     }
 
-    public void Dispose()
-    {
-        lock (_gate)
-        {
-            _periodic?.Dispose();
-            _periodic = null;
-            _afterEnd?.Dispose();
-            _afterEnd = null;
-        }
-    }
-
     private void OnAfterEnd()
     {
         lock (_gate)
         {
-            _afterEnd?.Dispose();
+            _afterEnd!.Dispose();
             _afterEnd = null;
         }
 

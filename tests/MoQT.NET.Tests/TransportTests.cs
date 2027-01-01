@@ -264,7 +264,7 @@ public abstract class TransportTests
 
         await publication.OpenSubgroup(groupId: 0).WriteAsync(0, new byte[] { 1 });
         ITransportStream objects = await Client.AcceptStreamAsync(Cancel);
-        await new TransportReader(objects).ReadBytesAsync(7); // All of the first object.
+        await new TransportReader(objects, MoqtDraft.Draft22).ReadBytesAsync(7); // All of the first object.
         Assert.False(publication.Over.IsCancellationRequested);
         if (isConnectionOpen)
         {

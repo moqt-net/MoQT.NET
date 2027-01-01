@@ -19,8 +19,8 @@ internal sealed class SubgroupSender(Publication publication, SubgroupHeader hea
     private bool _isRefused;
     private Task? _ending;
 
-    /// <summary>After the end, this completes when everything has arrived or was given up.</summary>
-    public Task Arrived => _ending ?? Task.CompletedTask;
+    /// <summary>Only there after <see cref="EndAsync"/>. Completes when everything has arrived or was given up.</summary>
+    public Task Arrived => _ending!;
 
     /// <inheritdoc cref="SubgroupStream.HasUnsent"/>
     public bool HasUnsent => _writer?.HasUnsent == true;

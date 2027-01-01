@@ -34,12 +34,12 @@ public class NewestGroupTests
     {
         var track = new PublishedTrack(s_name, [], largest: null) { MaxNewestGroupSize = 1000, Priority = 50 };
         SubgroupWriter old = track.StartSubgroup(Header(group: 6, subgroup: 0)), first = track.StartSubgroup(Header(group: 7, subgroup: 3) with { Priority = 9 });
-        SubgroupWriter named = track.StartSubgroup(Header(group: 7, subgroup: null)); // After its first object.
+        SubgroupWriter second = track.StartSubgroup(Header(group: 7, subgroup: 4));
 
         track.Send(old, objectId: 0, [1], []);
         track.Send(first, objectId: 1, [2], [0x3C, 0x05]);
-        track.Send(named, objectId: 4, [3], []);
-        track.Send(named, objectId: 5, [4], []);
+        track.Send(second, objectId: 4, [3], []);
+        track.Send(second, objectId: 5, [4], []);
         track.Send(old, objectId: 3, [5], []); // Too late.
         track.Send(first, objectId: 2, [6], []);
         track.TrySend(new ObjectDatagram(TrackAlias: 0, GroupId: 7, ObjectId: 0, Priority: 8, new byte[] { 7 }, Properties: new byte[] { 0x3C, 0x06 }));
@@ -116,7 +116,7 @@ public class NewestGroupTests
         }
     }
 
-    private static SubgroupHeader Header(ulong group, ulong? subgroup) =>
+    private static SubgroupHeader Header(ulong group, ulong subgroup) =>
         new(TrackAlias: 0, group, subgroup, Priority: null, HasProperties: false, EndsGroup: false, StartsSubgroup: true);
 
     private static IEnumerable<string> Describe(PublishedTrack track) => track.NewestGroup.Objects.Select(kept =>

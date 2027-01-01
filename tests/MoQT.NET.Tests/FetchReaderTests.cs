@@ -26,7 +26,7 @@ public class FetchReaderTests
         stream.AddUnknown(new(8, 0));
         await stream.EndAsync();
 
-        string objects = await ReadAsync(draft, new(await server.AcceptStreamAsync(Cancel)), headerLength: 2);
+        string objects = await ReadAsync(draft, new(await server.AcceptStreamAsync(Cancel), Drafts.Get(draft)), headerLength: 2);
 
         Assert.Equal("5/0/0@128: 1, 5/3/1@9: 2 3C05, 5//4@0: 0, 5/3/9@9: 300, 7/0/2@128: 1, incomplete", objects);
     }
@@ -65,7 +65,7 @@ public class FetchReaderTests
     {
         var stream = new TestStream(Convert.FromHexString(bytes), atATime: 1);
 
-        Assert.Equal(hasStart, await new FetchReader(new TransportReader(stream), Drafts.Get(18)).HasStartAsync());
+        Assert.Equal(hasStart, await new FetchReader(new TransportReader(stream, MoqtDraft.Draft18), MoqtDraft.Draft18).HasStartAsync());
     }
 
     [Fact]
@@ -73,7 +73,7 @@ public class FetchReaderTests
     {
         var stream = new TestStream(Convert.FromHexString("810c0507" + "1c06000900"), atATime: 1);
 
-        await Assert.ThrowsAsync<QuicException>(async () => await new FetchReader(new TransportReader(stream), Drafts.Get(18)).ReadAsync());
+        await Assert.ThrowsAsync<QuicException>(async () => await new FetchReader(new TransportReader(stream, MoqtDraft.Draft18), MoqtDraft.Draft18).ReadAsync());
 
         Assert.True(stream.HasStopped);
     }
@@ -120,7 +120,7 @@ public class FetchReaderTests
         return new(item, subgroup, priority);
     }
 
-    private static Task<string> ReadAsync(int draft, string bytes) => ReadAsync(draft, new TransportReader(new TestStream(Convert.FromHexString(bytes), atATime: 1)));
+    private static Task<string> ReadAsync(int draft, string bytes) => ReadAsync(draft, new TransportReader(new TestStream(Convert.FromHexString(bytes), atATime: 1), Drafts.Get(draft)));
 
     /// <summary>Returns the group, subgroup, number and priority of each object, and then its length and properties.</summary>
     private static async Task<string> ReadAsync(int draft, TransportReader stream, int headerLength = 0)

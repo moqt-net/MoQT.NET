@@ -496,7 +496,7 @@ public sealed class MoqtSession : IAsyncDisposable
         }
 
         ITransportStream stream = await _connection.OpenStreamAsync(bidirectional: true, RequestStream.Priority, cancellationToken).ConfigureAwait(false);
-        var request = new RequestStream(stream, _isServer, draft: _connection.Draft);
+        var request = new RequestStream(stream, _connection.Draft, _isServer);
         using CancellationTokenRegistration giveUp = cancellationToken.UnsafeRegister(static request => ((RequestStream)request!).Cancel(), request);
         try
         {
@@ -678,7 +678,7 @@ public sealed class MoqtSession : IAsyncDisposable
         else if (type is { } request && RequestStream.IsType(request) && stream.IsBidirectional)
         {
             await _peerSetup.Task.ConfigureAwait(false);
-            await ReadRequestAsync(new RequestStream(stream, _isServer, reader, _connection.Draft), request, await reader.ReadBodyAsync().ConfigureAwait(false)).ConfigureAwait(false);
+            await ReadRequestAsync(new RequestStream(stream, _connection.Draft, _isServer, reader), request, await reader.ReadBodyAsync().ConfigureAwait(false)).ConfigureAwait(false);
         }
         else if (type == PaddingType && !stream.IsBidirectional)
         {

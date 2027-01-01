@@ -18,7 +18,7 @@ public sealed class MemoryTrimmerTests
     [Fact]
     public void Memory_goes_back_after_a_session_ends()
     {
-        using MemoryTrimmer trimmer = Make();
+        MemoryTrimmer trimmer = Make();
         trimmer.SessionStarted();
         trimmer.SessionEnded();
         _time.Advance(_cooldown);
@@ -29,7 +29,7 @@ public sealed class MemoryTrimmerTests
     [Fact]
     public void Memory_goes_back_again_and_again_while_a_session_is_open()
     {
-        using MemoryTrimmer trimmer = Make();
+        MemoryTrimmer trimmer = Make();
         trimmer.SessionStarted();
 
         _time.Advance(_interval);
@@ -42,7 +42,7 @@ public sealed class MemoryTrimmerTests
     [Fact]
     public void A_run_of_endings_gives_memory_back_once_per_cooldown_without_starting_the_wait_over()
     {
-        using MemoryTrimmer trimmer = Make();
+        MemoryTrimmer trimmer = Make();
         trimmer.SessionStarted();
         trimmer.SessionStarted();
         trimmer.SessionStarted();
@@ -64,7 +64,7 @@ public sealed class MemoryTrimmerTests
     [Fact]
     public void No_timer_is_left_running_once_every_session_has_ended()
     {
-        using MemoryTrimmer trimmer = Make();
+        MemoryTrimmer trimmer = Make();
         trimmer.SessionStarted();
 
         _time.Advance(_interval);
@@ -80,7 +80,7 @@ public sealed class MemoryTrimmerTests
     public void Nothing_happens_when_it_is_turned_off()
     {
         _on = false;
-        using MemoryTrimmer trimmer = Make();
+        MemoryTrimmer trimmer = Make();
         trimmer.SessionStarted();
         trimmer.SessionEnded();
 
@@ -91,7 +91,7 @@ public sealed class MemoryTrimmerTests
     [Fact]
     public void Nothing_happens_where_the_system_call_is_missing()
     {
-        using var trimmer = new MemoryTrimmer(_time, () => _on, () => _cooldown, () => _interval, trim: null);
+        var trimmer = new MemoryTrimmer(_time, () => _on, () => _cooldown, () => _interval, trim: null);
         trimmer.SessionStarted();
         trimmer.SessionEnded();
 

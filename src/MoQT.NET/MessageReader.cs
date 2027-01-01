@@ -11,6 +11,10 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body, SessionError malforme
     private const ulong FirstMandatoryProperty = 0x4000;
     private const ulong LastMandatoryProperty = 0x7FFF;
 
+    // Section "Grease": "0x7f * N + 0x9D", which carry no meaning.
+    private const ulong FirstGrease = 0x9D;
+    private const ulong GreaseStep = 0x7F;
+
     private ReadOnlySpan<byte> _rest = body;
     private ulong _lastKey;
 
@@ -161,7 +165,7 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body, SessionError malforme
 
                 known |= bit;
             }
-            else if (key is >= FirstMandatoryProperty and <= LastMandatoryProperty && !IsGrease(key)) // Section "Mandatory Track Properties": grease values in the range don't count.
+            else if (key is >= FirstMandatoryProperty and <= LastMandatoryProperty && (key - FirstGrease) % GreaseStep != 0) // Section "Mandatory Track Properties": grease values in the range don't count.
             {
                 hasMandatory = true;
                 trackOnly = true;
@@ -177,9 +181,6 @@ internal ref struct MessageReader(ReadOnlySpan<byte> body, SessionError malforme
 
         return hasMandatory;
     }
-
-    // Section "Grease": values follow 0x7f * N + 0x9d, and carry no meaning.
-    private static bool IsGrease(ulong key) => key >= 0x9D && (key - 0x9D) % 0x7F == 0;
 
     // The three properties this library knows, each as its own bit, so a repeat can be caught.
     private static byte? KnownProperty(ulong key) => (PropertyType)key switch

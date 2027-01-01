@@ -471,7 +471,7 @@ public sealed class PublishedTrack : IAsyncDisposable
         {
             if (NewestGroup.TryReserve(new(header.GroupId, objectId), payload.Length + properties.Length + TrackSubscriber.ObjectCost))
             {
-                NewestGroup.Add(new(Copy(objectId, payload, properties, ObjectStatus.Normal, uses: 1), header.SubgroupId, header.Priority ?? Priority));
+                NewestGroup.Add(new(Copy(objectId, payload, properties, ObjectStatus.Normal, uses: 1), header.SubgroupId, header.Priority!.Value)); // Each older object says its own.
             }
         }
     }
@@ -514,8 +514,8 @@ public sealed class PublishedTrack : IAsyncDisposable
     /// <summary>Queues an object for everyone who has subscribed by now. The lock protects this.</summary>
     private void Add(SubgroupWriter subgroup, ulong objectId, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> properties, ObjectStatus status)
     {
-        bool startsSubgroup = subgroup.FirstObject is null && subgroup.Original?.StartsSubgroup != false;
-        subgroup.FirstObject ??= objectId;
+        bool startsSubgroup = !subgroup.HasObjects && subgroup.Original?.StartsSubgroup != false;
+        subgroup.HasObjects = true;
         var location = new Location(subgroup.Group.Id, objectId);
         Count(location);
         bool isKept = NewestGroup.TryReserve(location, payload.Length + properties.Length + TrackSubscriber.ObjectCost);
@@ -528,7 +528,7 @@ public sealed class PublishedTrack : IAsyncDisposable
         QueuedObject item = Copy(objectId, payload, properties, status, uses, startsSubgroup);
         if (isKept)
         {
-            NewestGroup.Add(new(item, subgroup.Original is { SubgroupId: null } ? subgroup.FirstObject : subgroup.Id, subgroup.Priority));
+            NewestGroup.Add(new(item, subgroup.Id, subgroup.Priority));
             NewestGroup.Last = status == ObjectStatus.Normal ? NewestGroup.Last : subgroup;
         }
 

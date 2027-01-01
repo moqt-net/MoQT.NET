@@ -651,7 +651,7 @@ public class PublicationTests
     public async Task Sending_objects_of_a_live_track_allocates_nothing()
     {
         var connection = new FakeConnection(_ => Task.FromResult<ITransportStream>(new TestStream([], atATime: 0)));
-        var publication = new Publication(connection, new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: [0x02, 0x7f]);
+        var publication = new Publication(connection, new(new TestStream([], atATime: 0), MoqtDraft.Draft22), trackAlias: 1, new(), largest: null, properties: [0x02, 0x7f]);
         SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
         byte[] payload = new byte[100];
         await sender.WriteAsync(0, payload);
@@ -674,7 +674,7 @@ public class PublicationTests
     {
         var stream = new WaitingStream();
         var publication = new Publication(
-            new FakeConnection(_ => Task.FromResult<ITransportStream>(stream)), new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: []);
+            new FakeConnection(_ => Task.FromResult<ITransportStream>(stream)), new(new TestStream([], atATime: 0), MoqtDraft.Draft22), trackAlias: 1, new(), largest: null, properties: []);
         SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
         byte[] payload = new byte[100_000]; // Long enough for two writes.
         long before = 0;
@@ -696,7 +696,7 @@ public class PublicationTests
     public void Sending_objects_in_datagrams_allocates_nothing()
     {
         var publication = new Publication(
-            new FakeConnection(_ => throw new NotSupportedException()), new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: [0x02, 0x7f]);
+            new FakeConnection(_ => throw new NotSupportedException()), new(new TestStream([], atATime: 0), MoqtDraft.Draft22), trackAlias: 1, new(), largest: null, properties: [0x02, 0x7f]);
         byte[] payload = new byte[1000];
         Assert.True(publication.TrySend(new(0, GroupId: 1, ObjectId: 1000, Priority: null, payload))); // The longest one makes room for the others.
         long before = GC.GetAllocatedBytesForCurrentThread();
@@ -979,7 +979,7 @@ public class PublicationTests
     {
         var opening = new TaskCompletionSource<ITransportStream>();
         var publication = new Publication(
-            new FakeConnection(opening.Task.WaitAsync), new(new TestStream([], atATime: 0)), trackAlias: 1, new(), largest: null, properties: []);
+            new FakeConnection(opening.Task.WaitAsync), new(new TestStream([], atATime: 0), MoqtDraft.Draft22), trackAlias: 1, new(), largest: null, properties: []);
         var queue = new GroupQueue(_time);
         queue.End();
 
@@ -1148,7 +1148,7 @@ public class PublicationTests
     public async Task Giving_up_a_group_leaves_the_work_to_other_threads()
     {
         var connection = new FakeConnection(new TaskCompletionSource<ITransportStream>().Task.WaitAsync); // The other side has no room for another stream.
-        var publication = new Publication(connection, new(new WaitingStream()), trackAlias: 1, new(), largest: null, properties: []);
+        var publication = new Publication(connection, new(new WaitingStream(), MoqtDraft.Draft22), trackAlias: 1, new(), largest: null, properties: []);
         var queue = new GroupQueue(TimeProvider.System);
         for (ulong id = 0; id < 100; id++)
         {
@@ -1187,7 +1187,7 @@ public class PublicationTests
             givenUp = token;
             return await _server.OpenStreamAsync(bidirectional: false, priority: 0, token);
         });
-        var publication = new Publication(connection, new(new WaitingStream()), trackAlias: 1, new(), largest: null, properties: []);
+        var publication = new Publication(connection, new(new WaitingStream(), MoqtDraft.Draft22), trackAlias: 1, new(), largest: null, properties: []);
         SubgroupSender sender = publication.OpenSubgroup(groupId: 0);
         await sender.WriteAsync(0, default);
         ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
@@ -1266,7 +1266,7 @@ public class PublicationTests
             return await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
         });
         ITransportStream request = await OpenAsync("");
-        var publication = new Publication(connection, new(await _server.AcceptStreamAsync(Cancel)), trackAlias: 1, new(), largest: new(4, 2), properties: []);
+        var publication = new Publication(connection, new(await _server.AcceptStreamAsync(Cancel), MoqtDraft.Draft22), trackAlias: 1, new(), largest: new(4, 2), properties: []);
         _ = publication.RunAsync(checkRequestId: _ => { });
 
         for (int i = 0; i < 5; i++)
@@ -1326,7 +1326,7 @@ public class PublicationTests
             return await _server.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
         });
         ITransportStream request = await _client.OpenStreamAsync(bidirectional: true, priority: 0, Cancel);
-        var publication = new Publication(connection, new(await _server.AcceptStreamAsync(Cancel)), trackAlias: 1, new(), largest: null, properties: []);
+        var publication = new Publication(connection, new(await _server.AcceptStreamAsync(Cancel), MoqtDraft.Draft22), trackAlias: 1, new(), largest: null, properties: []);
         ValueTask writing = publication.OpenSubgroup(groupId: 0).WriteAsync(0, new byte[] { 1 });
 
         await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
@@ -1581,7 +1581,7 @@ public class PublicationTests
             Task[] subscribing = [.. Enumerable.Range(0, 3).Select(_ => track.AddSubscriberAsync(async (_, properties, _) =>
             {
                 await answer.Task;
-                return new Publication(connection, new(new WaitingStream()), trackAlias: 1, new(), largest: null, properties);
+                return new Publication(connection, new(new WaitingStream(), MoqtDraft.Draft22), trackAlias: 1, new(), largest: null, properties);
             }))];
             GroupWriter group = track.StartGroup();
             await WriteAsync(16); // All of these wait at once, so that there's more memory than one object needs.

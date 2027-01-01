@@ -38,11 +38,6 @@ internal sealed class SubgroupStream
     public async ValueTask WriteAsync(
         ulong objectId, ReadOnlyMemory<byte> payload, ObjectStatus status = ObjectStatus.Normal, ReadOnlyMemory<byte> properties = default, bool moreFollows = false)
     {
-        if ((status != ObjectStatus.Normal && !(payload.IsEmpty && properties.IsEmpty)) || (!_hasProperties && !properties.IsEmpty))
-        {
-            throw new ArgumentException("This object can't have a payload or properties.");
-        }
-
         _fields.WriteNumber(_lastId is { } last ? checked(objectId - last - 1) : objectId);
         _lastId = objectId;
         if (_hasProperties)
