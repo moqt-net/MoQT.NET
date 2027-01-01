@@ -25,6 +25,7 @@ internal sealed class Subscription(
     private ulong? _joined; // The group whose older objects come before everything else, until all of them have been read.
     private SubgroupReader? _missed; // They, once they're there.
     private bool _readsMissed;
+    private ulong? _skipped; // This group and those before it aren't wanted, because their beginning is missing.
     private TaskCompletionSource? _news;
     private Action? _onSubgroup;
     private TaskCompletionSource<MessageParameters>? _update;
@@ -105,7 +106,7 @@ internal sealed class Subscription(
                 {
                     if (TakeMissed() is { } missed)
                     {
-                        EndMissed(); // The application can read the others at the same time.
+                        EndMissed(isComplete: true); // The application can read the others at the same time.
                         return missed;
                     }
 
@@ -174,14 +175,16 @@ internal sealed class Subscription(
         }
     }
 
-    public void Finish(SubgroupReader subgroup)
+    /// <param name="subgroup">What has been read.</param>
+    /// <param name="isComplete">Whether nothing of it is missing. Without all of the older objects, the rest of their group isn't wanted either.</param>
+    public void Finish(SubgroupReader subgroup, bool isComplete = true)
     {
         lock (_lock)
         {
             _current.Remove(subgroup);
             if (subgroup == _missed)
             {
-                EndMissed();
+                EndMissed(isComplete);
             }
         }
     }
@@ -189,14 +192,18 @@ internal sealed class Subscription(
     /// <summary>Has everything wait for the objects of the current group that this side has missed. Returns false if the track has had no objects.</summary>
     public bool ExpectMissed() => (_joined = Answer.Parameters.LargestObject?.Group) is not null;
 
-    /// <summary>Adds the stream of these objects, or goes on without them if it's null.</summary>
+    /// <summary>Adds the stream of these objects, or goes on without their group if it's null.</summary>
     public void AddMissed(SubgroupReader? missed)
     {
         lock (_lock)
         {
-            if (missed is null)
+            if (_joined is null)
             {
-                EndMissed();
+                missed?.Cancel(); // A live track has gone on without them.
+            }
+            else if (missed is null)
+            {
+                EndMissed(isComplete: false);
             }
             else
             {
@@ -290,7 +297,7 @@ internal sealed class Subscription(
                 oldest.Cancel(); // An application that doesn't read would hold up the session's other tracks otherwise.
             }
 
-            if (_refusing)
+            if (_refusing || subgroup.Header.GroupId <= _skipped)
             {
                 subgroup.Cancel(); // The application isn't reading this live track, so its streams don't get to hold up the others.
                 Count(subgroup.Ended);
@@ -566,6 +573,17 @@ internal sealed class Subscription(
     private void SkipIfOld()
     {
         TimeSpan? soonest = null;
+        if (Timeouts.IsLive && _waiting.Find(waiting => waiting.Header.GroupId > _joined) is { } newer)
+        {
+            soonest = Timeouts.ForDatagram() - options.Time.GetElapsedTime(newer.Since);
+            if (soonest <= TimeSpan.Zero)
+            {
+                _missed?.Cancel();
+                EndMissed(isComplete: false);
+                soonest = null;
+            }
+        }
+
         for (int i = _current.Count - 1; i >= 0; i--)
         {
             SubgroupReader current = _current[i];
@@ -602,12 +620,28 @@ internal sealed class Subscription(
         }
 
         _readsMissed = true;
+        if (Timeouts.IsLive)
+        {
+            _current.Add(_missed);
+        }
+
         return _missed;
     }
 
-    /// <summary>Lets the others go on. The lock protects this.</summary>
-    private void EndMissed()
+    /// <summary>Lets the others go on, or only those of newer groups if something is missing. The lock protects this.</summary>
+    private void EndMissed(bool isComplete)
     {
+        if (!isComplete)
+        {
+            _skipped = _joined;
+            foreach (SubgroupReader rest in _waiting.Where(rest => rest.Header.GroupId <= _skipped))
+            {
+                rest.Cancel();
+            }
+
+            _waiting.RemoveAll(rest => rest.Header.GroupId <= _skipped);
+        }
+
         (_joined, _missed) = (null, null);
         Announce();
     }

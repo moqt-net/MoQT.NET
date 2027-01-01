@@ -6,6 +6,7 @@ public class JoiningTests
     private const string Fill = "0500"; // For request 0.
     private const string Older = "1f0503008001aa" + "118001ab"; // Objects 0 and 1 of group 5, in subgroup 3.
 
+    private static readonly TimeSpan s_reorderingTimeout = new MoqtOptions().ReorderingTimeout;
     private static readonly TimeSpan s_maxAge = TimeSpan.FromSeconds(1);
 
     private readonly TestClock _time = new();
@@ -33,6 +34,7 @@ public class JoiningTests
         }
 
         await OpenAsync(Live(group: 5, id: 2, "ac"), endStream: true);
+        await Wait.UntilAsync(() => track.Subscription.Unread.Subgroups == 1); // Otherwise the next one can overtake it.
         await OpenAsync(Live(group: 6, id: 0, "ba"), endStream: true);
         await Wait.UntilAsync(() => track.Subscription.Unread.Subgroups == 2);
         Task<List<string>> reading = ReadAllAsync(track);
@@ -44,6 +46,49 @@ public class JoiningTests
         await EndTrackAsync(draft, streams: 3);
 
         Assert.Equal(["5/0 AA", "5/1 AB", "5/2 AC", "6/0 BA"], await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+    }
+
+    // Nobody could use the rest of the group. "The publisher signals a fill failure by resetting the stream", and a reset can overtake its header.
+    [Theory]
+    [InlineData("", false)]
+    [InlineData(Fill, true)]
+    [InlineData(Fill + "820c0500" + "108001ab", false)] // The first object is unknown.
+    [InlineData(Fill, false)] // It ends without any.
+    [InlineData(null, false)] // It never comes.
+    public async Task Without_its_beginning_a_group_is_passed_over(string? fill, bool isReset)
+    {
+        foreach (bool isLive in (bool[])[false, true])
+        {
+            SubscribedTrack track = await JoinAsync(draft: 22, isLive);
+            ITransportStream rest = await OpenAsync(Live(group: 5, id: 2, "ac"));
+            Task<List<string>> reading = ReadAllAsync(track);
+            if (fill is not null)
+            {
+                ITransportStream stream = await OpenAsync(fill, endStream: fill == Fill && !isReset);
+                if (isReset || fill == "")
+                {
+                    await Wait.UntilAsync(() => ((InMemoryStream)stream).Unread == 0);
+                    stream.Reset(0);
+                }
+                else
+                {
+                    await AssertStoppedAsync(stream);
+                }
+            }
+
+            if (fill is null or "")
+            {
+                await _time.WaitForTimerAsync(s_reorderingTimeout);
+                _time.Advance(s_reorderingTimeout);
+            }
+
+            await AssertStoppedAsync(rest);
+            await AssertStoppedAsync(await OpenAsync(Live(group: 5, id: 3, "ad")));
+            await OpenAsync(Live(group: 6, id: 0, "ba"), endStream: true);
+            await EndTrackAsync(draft: 22, streams: fill is null or "" ? 3 : 4);
+
+            Assert.Equal(["6/0 BA"], await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+        }
     }
 
     [Fact]
@@ -129,6 +174,114 @@ public class JoiningTests
         await SendAsync(_request, 0x04, "07" + "01" + "090501", draft: 22);
 
         Assert.Equal("5/0 AA", await NextAsync(new(await subscribing)));
+    }
+
+    // The application has seen the beginning. Only a live track goes on without the rest, as after any group that was cut off.
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task The_older_part_can_be_cut_off(bool isLive, bool isReset)
+    {
+        SubscribedTrack track = await JoinAsync(draft: 22, isLive);
+        ITransportStream fill = await OpenAsync(Fill + "1c05008001aa" + (isReset ? "" : "810c0501"));
+        await OpenAsync(Live(group: 5, id: 2, "ac"), endStream: true);
+        await OpenAsync(Live(group: 6, id: 0, "ba"), endStream: true);
+        await using IAsyncEnumerator<MoqtObject> objects = track.GetAsyncEnumerator(Cancel);
+        Assert.True(await objects.MoveNextAsync());
+        Assert.Equal("5/0 AA", Describe(objects.Current));
+
+        Task<bool> next = objects.MoveNextAsync().AsTask();
+        if (isReset)
+        {
+            fill.Reset(0);
+        }
+        else
+        {
+            await AssertStoppedAsync(fill);
+        }
+
+        if (isLive)
+        {
+            Assert.True(await next.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+            Assert.Equal("6/0 BA", Describe(objects.Current));
+        }
+        else
+        {
+            Assert.Contains("missing", (await Assert.ThrowsAsync<MoqtException>(() => next.WaitAsync(TimeSpan.FromSeconds(5), Cancel))).Message, StringComparison.Ordinal);
+        }
+    }
+
+    // Section "Delivery Timeouts and Data Reliability". On a complete track, nothing is given up.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task A_live_track_goes_on_when_the_older_part_takes_too_long(bool isLive, bool hasCome)
+    {
+        SubscribedTrack track = await JoinAsync(draft: 22, isLive);
+        string older = isLive ? "1f0503008001aa" : "1c05008001aa"; // On the live one, the others have another subgroup, so they're only in its way because they're newer.
+        ITransportStream? fill = hasCome ? await OpenAsync(Fill + older) : null;
+        string? first = hasCome ? await NextAsync(track) : null;
+        Task<string> next = NextAsync(track);
+        await OpenAsync(Live(group: 6, id: 0, "ba"), endStream: true);
+        await Wait.UntilAsync(() => track.Subscription.Unread.Subgroups == 1);
+
+        _time.Advance(s_maxAge / 2);
+        Assert.False(next.IsCompleted);
+        _time.Advance(s_maxAge);
+
+        fill ??= await OpenAsync(Fill + older);
+        if (isLive)
+        {
+            await AssertStoppedAsync(fill);
+        }
+        else
+        {
+            await fill.WriteAsync(Convert.FromHexString("108001ab"), endStream: true);
+        }
+
+        Assert.Equal((isLive, hasCome) switch { (true, _) => "6/0 BA", (_, true) => "5/1 AB", _ => "5/0 AA" }, await next);
+        Assert.Equal(hasCome ? "5/0 AA" : null, first);
+    }
+
+    [Fact]
+    public async Task A_group_that_was_given_up_stays_away_when_its_older_part_fails_later()
+    {
+        SubscribedTrack track = await JoinAsync(draft: 22, isLive: true);
+        Task<string> next = NextAsync(track);
+        await OpenAsync(Live(group: 6, id: 0, "ba"), endStream: true);
+        await Wait.UntilAsync(() => track.Subscription.Unread.Subgroups == 1);
+        _time.Advance(s_maxAge * 1.5);
+        Assert.Equal("6/0 BA", await next);
+
+        track.Subscription.AddMissed(null); // As the session does when the publisher cuts it off.
+
+        await AssertStoppedAsync(await OpenAsync(Live(group: 5, id: 2, "ac")));
+    }
+
+    // An application that takes its time still reads the track, so the rest of it has to stay.
+    [Fact]
+    public async Task The_rest_stays_while_the_older_part_is_being_read()
+    {
+        SubscribedTrack track = await JoinAsync(draft: 22, isLive: true);
+        await OpenAsync(Live(group: 5, id: 2, "ac"), endStream: true);
+        await OpenAsync(Fill + Older, endStream: true);
+        List<string> objects = [];
+        await foreach (MoqtObject item in track.WithCancellation(Cancel))
+        {
+            objects.Add(Describe(item));
+            if (objects.Count == 3)
+            {
+                break;
+            }
+
+            _time.Advance(new MoqtOptions().UnreadTrackTimeout * 2);
+        }
+
+        Assert.Equal(["5/0 AA", "5/1 AB", "5/2 AC"], objects);
     }
 
     [Fact]

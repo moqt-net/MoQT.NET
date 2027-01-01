@@ -323,6 +323,7 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
         {
             if (_isDisposed || _subscription.Timeouts.IsLive)
             {
+                _subscription.Finish(subgroup, isComplete: false);
                 return ObjectProgress.Ended;
             }
 
