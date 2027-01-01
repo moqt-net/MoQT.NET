@@ -849,19 +849,32 @@ public class PublicationTests
 
     // Section "GROUP ORDER Parameter": with the newest group first, the older ones would have to come after it, which we don't do.
     [Theory]
-    [InlineData("01" + "23" + "05" + "210102" + "0102", "", 1000)] // The fill's own order
-    [InlineData("02" + "2202" + "01" + "03" + "210102", "", 1000)] // comes before the subscription's,
-    [InlineData("01" + "23" + "03" + "210102", "2202", 1000)] // and that before the track's.
-    [InlineData("01" + "23" + "03" + "210101", "", 0)] // The track keeps nothing.
-    public async Task A_fill_that_cant_be_sent_is_reset(string parameters, string properties, int size)
+    [InlineData("01" + "23" + "05" + "210102" + "0102", "")] // The fill's own order
+    [InlineData("02" + "2202" + "01" + "03" + "210102", "")] // comes before the subscription's,
+    [InlineData("01" + "23" + "03" + "210102", "2202")] // and that before the track's.
+    public async Task A_fill_that_cant_be_sent_is_reset(string parameters, string properties)
     {
-        var track = new PublishedTrack(s_track, Convert.FromHexString(properties), largest: null) { MaxNewestGroupSize = size };
+        var track = new PublishedTrack(s_track, Convert.FromHexString(properties), largest: null) { MaxNewestGroupSize = 1000 };
         track.Send(track.StartSubgroup(new(0, GroupId: 5, SubgroupId: 0, Priority: 128, HasProperties: false, EndsGroup: false, StartsSubgroup: true)), objectId: 0, [1], []);
 
         await SubscribeByHandAsync(track, $"03{6 + (parameters.Length / 2):x4}00" + Track + parameters, draft: 22);
 
         ITransportStream fill = await _client.AcceptStreamAsync(Cancel);
         await Assert.ThrowsAsync<QuicException>(() => ReadToEndAsync(fill));
+    }
+
+    // Section "FETCH": a publisher "indicates the range of Unknown Objects". A reset could overtake the header, and then the subscriber doesn't know what it was about.
+    [Theory]
+    [InlineData(22)]
+    [InlineData(23)]
+    public async Task A_track_that_keeps_nothing_says_so(int draft)
+    {
+        PublishedTrack track = CreateTrack(objects: 3, out _, size: 0);
+
+        await SubscribeByHandAsync(track, (draft == 23 ? "030c" : "03000d") + "00" + Track + "01" + "23" + (draft == 23 ? "01" : "04" + "01") + "210101", draft);
+
+        ITransportStream fill = await _client.AcceptStreamAsync(Cancel);
+        Assert.Equal("0500" + "810c0502", await ReadToEndAsync(fill)); // Up to object 2 of group 5, all are unknown.
     }
 
     // Section "Subgroup Header": the bit 0x08 says that a subgroup has the last object of its group, and then its end says that there are no others.

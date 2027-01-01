@@ -183,7 +183,7 @@ internal sealed class Publication(
         return range.StartsAfter(range.End) ? null : range;
     }
 
-    /// <summary>Sends older objects. If that isn't possible, "it MUST open a fill fetch stream and reset it immediately after the FETCH_HEADER".</summary>
+    /// <summary>Sends older objects, or says that the track doesn't have them. If that isn't possible, "it MUST open a fill fetch stream and reset it immediately after the FETCH_HEADER".</summary>
     private async Task FillAsync(ulong requestId, MessageParameters? fill, LocationRange? range)
     {
         if (range is not ({ } start, { } end))
@@ -191,7 +191,7 @@ internal sealed class Publication(
             return;
         }
 
-        if (track is { MaxNewestGroupSize: > 0 } && (start.Group == end.Group || (fill!.GroupOrder ?? Order) != GroupOrder.Descending))
+        if (track is not null && (start.Group == end.Group || (fill!.GroupOrder ?? Order) != GroupOrder.Descending))
         {
             await new MissedObjects(track, start, end).SendAsync(OpenAsync, _cancelled.Token).ConfigureAwait(false);
             return;
