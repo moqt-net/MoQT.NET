@@ -83,6 +83,18 @@ public class AnnouncementTests
     }
 
     [Fact]
+    public async Task Too_many_searches_that_wait_are_refused()
+    {
+        await ConnectAsync(23, new() { IsForRelay = true, MaxPendingRequests = 1 });
+
+        Task<NamespaceChange> refused = await Task.WhenAny(FindAsync("a"), FindAsync("b"));
+
+        Assert.Equal(RequestError.ExcessiveLoad, (await Assert.ThrowsAsync<RequestException>(() => refused)).Error);
+
+        async Task<NamespaceChange> FindAsync(string prefix) => await _session.FindNamespacesAsync([prefix], Cancel).FirstAsync(Cancel);
+    }
+
+    [Fact]
     public async Task A_relay_takes_offers_too()
     {
         await ConnectAsync(23);

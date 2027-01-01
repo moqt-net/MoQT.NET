@@ -9,4 +9,8 @@
     <ProjectReference Include="../MoQT.NET/MoQT.NET.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="MoQT.NET.Tests" />
+  </ItemGroup>
+
 </Project>

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using MoQT.NET.Quic;
 using MoQT.NET.Relay;
 using MoQT.NET.Tests.Quic;
 
@@ -67,6 +68,7 @@ public sealed class MoqtRelayTests : IDisposable
         var track = new PublishedTrack(s_name);
         await publisher.PublishAsync(track, Cancel);
         SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+        await WaitForLogAsync("subscribed to"); // Before that, a datagram can get lost.
 
         track.TrySendDatagram(new byte[] { 5 });
 
@@ -152,6 +154,7 @@ public sealed class MoqtRelayTests : IDisposable
         await publisher.AnnounceAsync(["old"], Cancel);
         await publisher.DisposeAsync();
         await Task.WhenAll(_serving);
+        Assert.Equal(0, _relay.ScopeCount);
 
         MoqtSession next = await ConnectAsync(Everything);
         await next.AnnounceAsync(["new"], Cancel);
@@ -200,6 +203,46 @@ public sealed class MoqtRelayTests : IDisposable
         await Assert.ThrowsAsync<MoqtException>(async () => await subscribed.FirstAsync(Cancel)); // The track isn't complete.
         Assert.Equal(PublishDoneStatus.InternalError, (await subscribed.Subscription.Done)?.Status);
         await (await ConnectAsync(Everything)).PublishAsync(new(s_name), Cancel);
+    }
+
+    // Section "Closing Subgroup Streams": a relay that doesn't forward all of a subgroup has to reset its stream.
+    [Fact]
+    public async Task An_object_that_is_too_large_ends_its_group_early()
+    {
+        MoqtSession publisher = await ConnectAsync(Everything, maxObjectSize: 1000), subscriber = await ConnectAsync(Everything);
+        var track = new PublishedTrack(s_name);
+        await publisher.PublishAsync(track, Cancel);
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+        await using GroupWriter group = track.StartGroup();
+        await group.WriteAsync(new byte[1000], Cancel);
+        SubgroupReader part = await subscribed.Subscription.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+        Assert.True(await part.ReadAsync()); // Now, because a reset can overtake what nobody has read.
+
+        await group.WriteAsync(new byte[1001], Cancel);
+
+        await Assert.ThrowsAsync<QuicException>(async () => await part.ReadAsync());
+    }
+
+    [Fact]
+    public async Task A_publisher_that_has_left_is_served_until_everything_has_arrived()
+    {
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        var track = new PublishedTrack(s_name);
+        await publisher.PublishAsync(track, Cancel);
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+        await using (GroupWriter group = track.StartGroup())
+        {
+            await group.WriteAsync(new byte[500_000], Cancel);
+        }
+
+        await track.DisposeAsync();
+        await WaitForLogAsync("doesn't publish"); // The relay has read all of it, which a closed connection would lose.
+        await publisher.DisposeAsync();
+        await WaitForLogAsync("Session 1 ended");
+
+        Assert.False(_serving[0].IsCompleted);
+        Assert.Equal(500_000, (await subscribed.SingleAsync(Cancel)).Payload.Length);
+        await _serving[0];
     }
 
     // Section "Malformed Tracks": it "MUST immediately terminate downstream subscriptions with PUBLISH_DONE" and the code MALFORMED_TRACK, 0x12.
@@ -271,6 +314,9 @@ public sealed class MoqtRelayTests : IDisposable
     private static IAsyncEnumerator<string> Find(MoqtSession session, params string[] prefix) => session.FindNamespacesAsync(prefix, Cancel)
         .Select(change => $"{(change.IsPublished ? "+" : "-")}{string.Join('/', change.Namespace)}").GetAsyncEnumerator(Cancel);
 
+    private async Task WaitForLogAsync(string text) =>
+        await _log.Lines.ReadAllAsync(Cancel).FirstAsync(line => line.Text.Contains(text, StringComparison.Ordinal), Cancel);
+
     private string ReadLog()
     {
         string all = "";
@@ -285,11 +331,11 @@ public sealed class MoqtRelayTests : IDisposable
     private MoqtRelay CreateRelay(RelayOptions options) => new(_rules, new LoggerFactory([_log]).CreateLogger<MoqtRelay>(), options);
 
     /// <summary>Connects a client, which gets this pass.</summary>
-    private async Task<MoqtSession> ConnectAsync(RelayPass? pass, int draft = 22)
+    private async Task<MoqtSession> ConnectAsync(RelayPass? pass, int draft = 22, int maxObjectSize = 1 << 20)
     {
         (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair(draft);
         Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
-        MoqtSession accepted = await MoqtSession.StartAsync(server, isServer: true, new(), Cancel, new() { IsForRelay = true });
+        MoqtSession accepted = await MoqtSession.StartAsync(server, isServer: true, new(), Cancel, new() { IsForRelay = true, MaxObjectSize = maxObjectSize });
         _rules.Next = pass;
         _serving.Add(_relay.ServeAsync(accepted, _stopping.Token));
         return await connecting;
