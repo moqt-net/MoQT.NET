@@ -770,6 +770,79 @@ public class PublicationTests
         Assert.Equal("0b0003" + "02" + streams + "00", await ReadAsync(request, count: 100));
     }
 
+    // Draft 18, section "Joining Fetches": one that comes before the subscription has started waits for that. Here, it even overtakes the SUBSCRIBE.
+    // REQUEST_ERROR is 0x5, NOT_SUPPORTED 0x3 and INVALID_JOINING_REQUEST_ID 0x32.
+    [Theory]
+    [InlineData(true, "03")] // We have found it, but can't answer yet.
+    [InlineData(false, "32")]
+    public async Task A_fetch_waits_for_its_subscription(bool isAccepted, string error)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft: 18);
+        MoqtSession session = await StartAsync();
+        ITransportStream fetch = await OpenAsync("160005" + "02" + "02" + "00" + "00" + "00");
+        Task<string> answer = ReadAsync(fetch, count: 5);
+
+        await OpenAsync("030007" + "00" + Track + "00");
+        SubscribeRequest request = await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        _time.Advance(TimeSpan.FromMinutes(1)); // The application can take its time.
+        Assert.False(answer.IsCompleted);
+        await (isAccepted ? request.AcceptAsync(new(s_track)) : request.RejectAsync(RequestError.DoesNotExist));
+
+        Assert.StartsWith("0500", await answer, StringComparison.Ordinal);
+        Assert.EndsWith(error + "00", await answer, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_fetch_can_join_a_track_that_was_offered()
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft: 18);
+        MoqtSession session = await StartAsync();
+        await _client.AcceptStreamAsync(Cancel); // The control stream.
+        Task publishing = session.PublishAsync(new PublishedTrack(s_track), Cancel);
+        ITransportStream offer = await _client.AcceptStreamAsync(Cancel);
+        await SendAsync(offer, "07000100");
+        await publishing;
+
+        string answer = await ReadAsync(await OpenAsync("160005" + "00" + "03" + "01" + "00" + "00"), count: 5);
+
+        Assert.EndsWith("0300", answer, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("160005" + "02" + "02" + "04" + "00" + "00", false, "32")] // There never was such a request.
+    [InlineData("160005" + "02" + "02" + "00" + "00" + "00", true, "32")] // The subscription is over.
+    [InlineData("16000b" + "02" + "01" + Track + "00000000" + "00", false, "03")] // Without a subscription, which isn't supported.
+    public async Task Other_fetches_are_refused(string fetch, bool isOver, string error)
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft: 18);
+        (Publication publication, _) = await AcceptByHandAsync("030007" + "00" + Track + "00");
+        if (isOver)
+        {
+            await publication.EndAsync(PublishDoneStatus.TrackEnded, "");
+        }
+
+        Task<string> answer = ReadAsync(await OpenAsync(fetch), count: 5);
+        await Wait.UntilAsync(() =>
+        {
+            _time.Advance(TimeSpan.FromSeconds(1)); // It may only be late.
+            return answer.IsCompleted;
+        });
+
+        Assert.EndsWith(error + "00", await answer, StringComparison.Ordinal);
+    }
+
+    // Section "FETCH": "An endpoint that receives a Fetch Type other than 0x1, 0x2 or 0x3 MUST close the session with a PROTOCOL_VIOLATION."
+    [Fact]
+    public async Task A_fetch_of_an_unknown_type_ends_the_session()
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft: 18);
+        await StartAsync();
+
+        await OpenAsync("160005" + "00" + "04" + "00" + "00" + "00");
+
+        Assert.Equal(0x3ul, (await _client.Closed).ErrorCode);
+    }
+
     // Writing to a live track never waits, so it doesn't do the work of dropping a group either.
     [Fact]
     public async Task Giving_up_a_group_leaves_the_work_to_other_threads()

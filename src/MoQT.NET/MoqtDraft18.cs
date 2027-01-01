@@ -15,6 +15,9 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
     // Section "Message Parameters": the delivery timeouts can be in PUBLISH_OK.
     internal override bool HasWishesInPublishOk => true;
 
+    // Section "Joining Fetches"
+    internal override bool HasJoiningFetch => true;
+
     // Section "FETCH": its own type says whether it names a track, or goes with a subscription.
     internal override bool SkipToName(ulong requestType, ref MessageReader reader) => requestType != (ulong)RequestType.Fetch || reader.ReadNumber() == 1;
 
@@ -72,6 +75,7 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
             ParameterType.ObjectDeliveryTimeout, ParameterType.SubgroupDeliveryTimeout, ParameterType.Expires, ParameterType.Forward,
             ParameterType.SubscriberPriority, ParameterType.LocationFilter, ParameterType.GroupOrder, ParameterType.NewGroupRequest,
         ],
+        ParameterScope.Fetch => [ParameterType.AuthorizationToken, ParameterType.FillTimeout, ParameterType.SubscriberPriority, ParameterType.GroupOrder],
         ParameterScope.NamespaceRequest => [ParameterType.AuthorizationToken],
         _ => throw new ArgumentOutOfRangeException(nameof(scope)),
     };

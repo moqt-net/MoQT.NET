@@ -36,6 +36,9 @@ public enum RequestError : ulong
     /// <summary>The session has asked for these namespaces already, or for some of them. Only drafts 18 and 22 have this code.</summary>
     PrefixOverlap = 0x30,
 
+    /// <summary>The request belongs to a subscription that there isn't. Only draft 18 has this code.</summary>
+    InvalidJoiningRequest = 0x32,
+
     /// <summary>The track has a property that the other side would have to know, but doesn't.</summary>
     UnsupportedExtension = 0x33,
 
