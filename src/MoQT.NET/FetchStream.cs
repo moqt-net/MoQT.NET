@@ -42,10 +42,9 @@ internal sealed class FetchStream
         QueuedObject item = next.Item;
         if (item.Status != ObjectStatus.Normal)
         {
-            if (_hasEnds && _isAfterObject && _last?.Group == group)
+            if (_last?.Group == group)
             {
-                _fields.WriteNumber(item.Status == ObjectStatus.EndOfTrack ? EndOfTrack : EndOfGroup);
-                (_last, _isAfterObject) = (new(group, ulong.MaxValue), false);
+                AddEnd(item.Status);
             }
 
             return;
@@ -81,6 +80,16 @@ internal sealed class FetchStream
         _fields.WriteNumber((ulong)item.Payload.Length);
         (_last, _isAfterObject) = (new(group, item.Id), true);
         await _fields.SendAsync(_stream, more: item.Payload).ConfigureAwait(false);
+    }
+
+    /// <summary>Says that the last object ends its group, or even the track. This does nothing if the draft can't say so, or if it's said already.</summary>
+    public void AddEnd(ObjectStatus status = ObjectStatus.EndOfGroup)
+    {
+        if (_hasEnds && _isAfterObject)
+        {
+            _fields.WriteNumber(status == ObjectStatus.EndOfTrack ? EndOfTrack : EndOfGroup);
+            (_last, _isAfterObject) = (_last!.Value with { Object = ulong.MaxValue }, false);
+        }
     }
 
     /// <summary>Says that this side doesn't know what there is between the last object and a place, which is included. It's sent with what follows.</summary>

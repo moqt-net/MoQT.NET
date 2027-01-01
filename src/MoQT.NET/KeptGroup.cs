@@ -12,6 +12,9 @@ internal sealed class KeptGroup(Action<QueuedObject> release)
 
     public ulong Id { get; private set; }
 
+    /// <summary>Whether the last object here is known to be the last one of the group.</summary>
+    public bool HasEnd { get; set; }
+
     /// <summary>In the order of their numbers.</summary>
     public IList<KeptObject> Objects => _objects.Values;
 
@@ -28,7 +31,7 @@ internal sealed class KeptGroup(Action<QueuedObject> release)
         if (location.Group > Id)
         {
             Clear();
-            (Id, _size) = (location.Group, 0);
+            (Id, _size, HasEnd) = (location.Group, 0, false);
         }
 
         if (_objects.ContainsKey(location.Object))

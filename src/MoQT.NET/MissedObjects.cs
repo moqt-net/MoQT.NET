@@ -19,7 +19,7 @@ internal sealed class MissedObjects(PublishedTrack track, Location start, Locati
     public async Task SendAsync(Func<CancellationToken, Task<FetchStream>> open, CancellationToken cancellationToken)
     {
         ulong first = start.Group < end.Group ? 0 : start.Object;
-        IReadOnlyList<KeptObject> objects = track.Take(end, first);
+        (IReadOnlyList<KeptObject> objects, bool hasEnd) = track.Take(end, first);
         try
         {
             using var limit = new CancellationTokenSource(track.SubscriberTimeout, track.Time);
@@ -49,6 +49,10 @@ internal sealed class MissedObjects(PublishedTrack track, Location start, Locati
             if (last != end.Object)
             {
                 stream.AddUnknown(end);
+            }
+            else if (hasEnd)
+            {
+                stream.AddEnd();
             }
 
             await stream.EndAsync().ConfigureAwait(false);

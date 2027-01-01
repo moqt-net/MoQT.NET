@@ -7,8 +7,8 @@ public sealed class MissedObjectsTests : IDisposable
 {
     private readonly TestClock _clock = new();
     private readonly CancellationTokenSource _cancel = new();
-    private readonly InMemoryConnection _here;
-    private readonly InMemoryConnection _there;
+    private InMemoryConnection _here;
+    private InMemoryConnection _there;
 
     public MissedObjectsTests() => (_here, _there) = InMemoryConnection.CreatePair(draft: 18);
 
@@ -52,6 +52,47 @@ public sealed class MissedObjectsTests : IDisposable
 
         _ = SendAsync(track, firstGroup: 4, new(4, 7)); // It had that once.
         Assert.Equal("0506 810c0407".Replace(" ", ""), await ReadAsync());
+    }
+
+    // Draft 23, section "Gaps in a Fetch Stream": a publisher "MUST follow the last Object in the response with End of Group if it is known to end its Group".
+    // End of Group is 0x80. That the group has ended can come from the header of a stream, once all of it is there, or from a datagram.
+    [Theory]
+    [InlineData(23, true, true, 1, "8080")]
+    [InlineData(18, true, true, 1, "")] // It doesn't have this.
+    [InlineData(23, false, true, 1, "")]
+    [InlineData(23, true, false, 1, "")]
+    [InlineData(23, true, true, 0, "")] // There is another object, which the subscriber didn't ask for.
+    public async Task The_last_object_of_a_group_is_marked(int draft, bool endsGroup, bool isComplete, ulong last, string mark)
+    {
+        (_here, _there) = InMemoryConnection.CreatePair(draft);
+        PublishedTrack track = CreateTrack();
+        SubgroupWriter older = Start(4);
+        for (ulong id = 5; id <= 6; id++)
+        {
+            SubgroupWriter subgroup = Start(id);
+            track.Send(subgroup, objectId: 0, [0], []);
+            track.Send(subgroup, objectId: 1, [1], []);
+            track.End(older);
+            _ = SendAsync(track, firstGroup: id, new(id, last));
+            Assert.Equal($"05061c0{id}00800100" + (last == 1 ? "10800101" : ""), await ReadAsync()); // It hasn't ended yet.
+
+            track.End(subgroup, isComplete);
+            _ = SendAsync(track, firstGroup: id, new(id, last));
+            Assert.Equal($"05061c0{id}00800100" + (last == 1 ? "10800101" : "") + mark, await ReadAsync());
+        }
+
+        track.TrySend(new ObjectDatagram(TrackAlias: 0, GroupId: 7, ObjectId: 0, Priority: 128, new byte[] { 2 }, EndsGroup: endsGroup));
+        _ = SendAsync(track, firstGroup: 7, new(7, 0));
+        Assert.Equal("05065c0700800102" + (endsGroup && draft == 23 ? "8080" : ""), await ReadAsync());
+
+        SubgroupWriter large = Start(8);
+        track.Send(large, objectId: 0, new byte[1 << 20], []); // Too large to keep.
+        track.End(large);
+        _ = SendAsync(track, firstGroup: 8, new(8, 0));
+        Assert.Equal("0506810c0800", await ReadAsync());
+
+        SubgroupWriter Start(ulong id) =>
+            track.StartSubgroup(new SubgroupHeader(0, id, SubgroupId: 0, Priority: 128, HasProperties: false, endsGroup, StartsSubgroup: true));
     }
 
     [Fact]

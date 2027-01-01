@@ -53,11 +53,12 @@ public class FetchStreamTests
     public async Task Only_draft_23_says_where_a_group_ends(int draft, bool endsTrack, string end)
     {
         KeptObject ending = Object(1, subgroup: 0, priority: 128, [], status: endsTrack ? ObjectStatus.EndOfTrack : ObjectStatus.EndOfGroup);
+        KeptObject other = Object(1, subgroup: 0, priority: 128, [], status: endsTrack ? ObjectStatus.EndOfGroup : ObjectStatus.EndOfTrack);
 
         string bytes = await WriteAsync(draft, async stream =>
         {
             await stream.WriteAsync(group: 5, Object(0, subgroup: 0, priority: 128, [1]));
-            await stream.WriteAsync(group: 6, ending); // It has no objects yet.
+            await stream.WriteAsync(group: 6, other); // It has no objects yet.
             await stream.WriteAsync(group: 5, ending);
             await stream.WriteAsync(group: 6, Object(0, subgroup: 0, priority: 128, [1]));
             stream.AddUnknown(new(6, 1)); // The last object may be one of these.
