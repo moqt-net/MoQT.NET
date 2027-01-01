@@ -26,6 +26,9 @@ internal sealed class ObjectReader
 
     public SubgroupReader Subgroup { get; set; }
 
+    /// <summary>The subgroup number that it has in use, though a stream of older objects can have others too.</summary>
+    public ulong Number { get; set; }
+
     public byte[] Buffer = [];
 
     /// <summary>How many bytes of <see cref="SubscribedTrack"/>'s memory the object has been given.</summary>

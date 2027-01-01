@@ -206,8 +206,8 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
         while (_subscription.TryRead(_inUse, out SubgroupReader? subgroup))
         {
             ObjectReader reader = _spare ?? new(subgroup, _onNews);
-            (reader.Subgroup, _spare) = (subgroup, null);
-            _inUse.Add(subgroup.Subgroup);
+            (reader.Subgroup, reader.Number, _spare) = (subgroup, subgroup.Subgroup, null);
+            _inUse.Add(reader.Number);
             _readers.Add(reader);
         }
     }
@@ -259,7 +259,7 @@ public sealed class SubscribedTrack : IAsyncEnumerable<MoqtObject>, IAsyncDispos
     private void Remove(ObjectReader reader)
     {
         _readers.Remove(reader);
-        _inUse.Remove(reader.Subgroup.Subgroup);
+        _inUse.Remove(reader.Number);
         _subscription.Finish(reader.Subgroup);
         Reset(reader);
         _spare = reader;
