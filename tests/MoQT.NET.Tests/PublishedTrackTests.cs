@@ -840,6 +840,7 @@ public class PublishedTrackTests
         var track = new PublishedTrack(s_name);
         Assert.Equal((TimeSpan.FromSeconds(10), 64 << 10, 8 << 20), (track.SubscriberTimeout, track.MinSubscriberBytes, track.MaxSubscriberBuffer));
         Assert.Equal((16, 1 << 20), (track.MaxRetainedBuffers, track.MaxRetainedBufferSize));
+        Assert.Equal(0, track.MaxNewestGroupSize);
         Assert.Equal(GroupScheduling.OldestFirst, track.GroupScheduling);
 
         Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { SubscriberTimeout = TimeSpan.Zero });
@@ -849,6 +850,7 @@ public class PublishedTrackTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { GroupScheduling = (GroupScheduling)2 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { MaxRetainedBuffers = -1 });
         Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { MaxRetainedBufferSize = -1 });
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PublishedTrack(s_name) { MaxNewestGroupSize = -1 });
     }
 
     // Section "Request Error Codes": TIMEOUT is 0x2.
