@@ -331,7 +331,7 @@ public sealed class MoqtSession : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(track);
         ThrowIfEmptyName(track.Name);
         await track.AddSubscriberAsync(
-            (largest, properties, withdrawn) => PublishAsync(track.Name, new() { LargestObject = largest }, properties, withdrawn), cancellationToken).ConfigureAwait(false);
+            (largest, properties, withdrawn) => PublishAsync(track.Name, new() { LargestObject = largest }, properties, withdrawn, track), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Draft 23, section "Track Naming": a track's name can't be empty. This stops before anything is sent, so the session goes on.</summary>
@@ -348,7 +348,9 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="parameters">How the subscription starts out, unless the draft leaves that to the answer, and the largest object that the track has had.</param>
     /// <param name="properties">The track's own properties, as keys and values.</param>
     /// <param name="cancellationToken">Gives up on an answer.</param>
-    internal async Task<Publication> PublishAsync(TrackName track, MessageParameters parameters, byte[] properties, CancellationToken cancellationToken)
+    /// <param name="source">What may have older objects of the track.</param>
+    internal async Task<Publication> PublishAsync(
+        TrackName track, MessageParameters parameters, byte[] properties, CancellationToken cancellationToken, PublishedTrack? source = null)
     {
         ulong alias = Interlocked.Increment(ref _lastAlias), requestId = 0;
         object claim = new();
@@ -368,7 +370,7 @@ public sealed class MoqtSession : IAsyncDisposable
         {
             MessageParameters answer = RequestOkMessage.Read(body.Span, _connection.Draft, ParameterScope.PublishOk).Parameters;
             return StartPublication(
-                requestId, request, alias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject, properties, () => StopPublishing(track, claim));
+                requestId, request, alias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject, properties, source, () => StopPublishing(track, claim));
         }
     }
 
@@ -731,8 +733,10 @@ public sealed class MoqtSession : IAsyncDisposable
 
             if (type == (ulong)RequestType.Fetch && _connection.Draft.HasJoiningFetch && JoiningFetchMessage.Read(body.Span, _connection.Draft) is { } join)
             {
-                _ = await _joins.FindAsync(join.SubscriptionId, _options.ReorderingTimeout).ConfigureAwait(false)
+                Publication joined = await _joins.FindAsync(join.SubscriptionId, _options.ReorderingTimeout).ConfigureAwait(false)
                     ?? throw new RequestException(new(RequestError.InvalidJoiningRequest, "There is no such subscription."));
+                _ = RunAsync(joined.SendMissedAsync(joined.FindMissed(join), join, request));
+                return;
             }
 
             if (type != SubscribeMessage.Type)
@@ -745,7 +749,7 @@ public sealed class MoqtSession : IAsyncDisposable
             StartPublishing(message.Track, message);
             _joins.Expect(message.RequestId);
             _ = StopWhenCancelledAsync();
-            if (!_requests.Writer.TryWrite(new(message, request, (parameters, properties) => AcceptAsync(message, request, parameters, properties), Stop)))
+            if (!_requests.Writer.TryWrite(new(message, request, (parameters, properties, track) => AcceptAsync(message, request, parameters, properties, track), Stop)))
             {
                 Stop();
                 throw TooMany();
@@ -875,20 +879,20 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
-    private async Task<Publication> AcceptAsync(SubscribeMessage message, RequestStream request, MessageParameters parameters, byte[] properties)
+    private async Task<Publication> AcceptAsync(SubscribeMessage message, RequestStream request, MessageParameters parameters, byte[] properties, PublishedTrack? track)
     {
         ulong alias = Interlocked.Increment(ref _lastAlias);
         var answer = new SubscribeOkMessage(alias, parameters, properties);
         await request.SendAsync(writer => answer.Write(writer, _connection.Draft)).ConfigureAwait(false);
-        Publication publication = StartPublication(message.RequestId, request, alias, message.Parameters, parameters.LargestObject, properties, () => StopPublishing(message.Track, message));
+        Publication publication = StartPublication(message.RequestId, request, alias, message.Parameters, parameters.LargestObject, properties, track, () => StopPublishing(message.Track, message));
         _ = publication.RefuseFillAsync(message.RequestId, message.Parameters);
         return publication;
     }
 
     private Publication StartPublication(
-        ulong requestId, RequestStream request, ulong alias, MessageParameters wishes, Location? largest, byte[] properties, Action onOver)
+        ulong requestId, RequestStream request, ulong alias, MessageParameters wishes, Location? largest, byte[] properties, PublishedTrack? track, Action onOver)
     {
-        var publication = new Publication(_connection, request, alias, wishes, largest, properties, _options.Time);
+        var publication = new Publication(_connection, request, alias, wishes, largest, properties, _options.Time, track);
         _joins.Add(requestId, publication);
         publication.Over.Register(() =>
         {

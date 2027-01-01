@@ -771,9 +771,9 @@ public class PublicationTests
     }
 
     // Draft 18, section "Joining Fetches": one that comes before the subscription has started waits for that. Here, it even overtakes the SUBSCRIBE.
-    // REQUEST_ERROR is 0x5, NOT_SUPPORTED 0x3 and INVALID_JOINING_REQUEST_ID 0x32.
+    // REQUEST_ERROR is 0x5, INVALID_RANGE 0x11 and INVALID_JOINING_REQUEST_ID 0x32.
     [Theory]
-    [InlineData(true, "03")] // We have found it, but can't answer yet.
+    [InlineData(true, "11")] // The track has no objects.
     [InlineData(false, "32")]
     public async Task A_fetch_waits_for_its_subscription(bool isAccepted, string error)
     {
@@ -798,14 +798,85 @@ public class PublicationTests
         (_client, _server) = InMemoryConnection.CreatePair(draft: 18);
         MoqtSession session = await StartAsync();
         await _client.AcceptStreamAsync(Cancel); // The control stream.
-        Task publishing = session.PublishAsync(new PublishedTrack(s_track), Cancel);
+        Task publishing = session.PublishAsync(CreateTrack(objects: 1, out _), Cancel);
         ITransportStream offer = await _client.AcceptStreamAsync(Cancel);
         await SendAsync(offer, "07000100");
         await publishing;
 
-        string answer = await ReadAsync(await OpenAsync("160005" + "00" + "03" + "01" + "00" + "00"), count: 5);
+        await OpenAsync("160005" + "00" + "02" + "01" + "00" + "00");
 
-        Assert.EndsWith("0300", answer, StringComparison.Ordinal);
+        Assert.Equal("0500" + "1c0500800101", await ReadToEndAsync(await _client.AcceptStreamAsync(Cancel)));
+    }
+
+    // FETCH_OK is 0x18, and names the last object plus 1. Section "PUBLISH_DONE": its number of streams is that of the subscription.
+    [Fact]
+    public async Task A_fetch_brings_what_the_subscription_has_missed()
+    {
+        PublishedTrack track = CreateTrack(objects: 1, out SubgroupWriter subgroup);
+        ITransportStream request = await SubscribeByHandAsync(track);
+        track.Send(subgroup, objectId: 1, [2], []);
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+        await ReadExactlyAsync(stream, count: 7);
+        await SendAsync(request, "020004" + "02" + "01" + "1000" + "020004" + "04" + "01" + "1001"); // Paused and resumed, so it starts again after object 1.
+        await ReadExactlyAsync(request, count: 14);
+        track.Send(subgroup, objectId: 2, [3], []);
+        await ReadExactlyAsync(stream, count: 3);
+        await SendAsync(request, "020004" + "06" + "01" + "1001"); // That changes nothing.
+        await ReadExactlyAsync(request, count: 7);
+
+        ITransportStream fetch = await OpenAsync("160007" + "08" + "02" + "00" + "00" + "01" + "2005"); // With priority 5.
+
+        Assert.Equal("0508" + "1c0500800101" + "10800102", await ReadToEndAsync(await _client.AcceptStreamAsync(Cancel)));
+        Assert.Equal("180004" + "00" + "0502" + "00", await ReadToEndAsync(fetch));
+        Assert.Equal(ushort.MaxValue - ((5 << 8) | 128), _server.LastPriority);
+        Task ending = track.DisposeAsync().AsTask();
+        await ReadToEndAsync(stream);
+        Assert.Equal("0b0003" + "02" + "01" + "00", await ReadToEndAsync(request));
+        await ending;
+    }
+
+    // Section "Joining Fetch Range Calculation": type 2 counts back from the group where the subscription started, and type 3 has the first group itself.
+    [Theory]
+    [InlineData("02" + "00", false)]
+    [InlineData("02" + "01", true)]
+    [InlineData("02" + "09", true)] // That would be before group 0.
+    [InlineData("03" + "05", false)]
+    [InlineData("03" + "04", true)]
+    public async Task A_fetch_says_where_it_starts(string start, bool isOlder)
+    {
+        await SubscribeByHandAsync(CreateTrack(objects: 1, out _));
+
+        await OpenAsync("160005" + "02" + start[..2] + "00" + start[2..] + "00");
+
+        string unknown = isOlder ? "810c04ffffffffffffffffff" : ""; // Up to the end of group 4.
+        Assert.Equal("0502" + unknown + $"1c{(isOlder ? "00" : "05")}00800101", await ReadToEndAsync(await _client.AcceptStreamAsync(Cancel)));
+    }
+
+    // Section "Joining Fetches": INVALID_RANGE (0x11) if the subscription is paused, or if the track had no objects.
+    [Theory]
+    [InlineData("160005" + "02" + "02" + "00" + "00" + "00", 1, 1000, true, "11")]
+    [InlineData("160005" + "02" + "02" + "00" + "00" + "00", 0, 1000, false, "11")]
+    [InlineData("160005" + "02" + "03" + "00" + "06" + "00", 1, 1000, false, "11")] // Group 6 hasn't started.
+    [InlineData("160007" + "02" + "02" + "00" + "01" + "01" + "2202", 1, 1000, false, "03")] // The newest group first, and then an older one.
+    [InlineData("160005" + "02" + "02" + "00" + "00" + "00", 1, 0, false, "03")]
+    public async Task A_fetch_that_cant_be_answered_is_refused(string fetch, int objects, int size, bool isPaused, string error)
+    {
+        await SubscribeByHandAsync(CreateTrack(objects, out _, size), isPaused ? "030009" + "00" + Track + "01" + "1000" : "030007" + "00" + Track + "00");
+
+        Assert.EndsWith(error + "00", await ReadAsync(await OpenAsync(fetch), count: 5), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_fetch_can_be_cancelled()
+    {
+        await SubscribeByHandAsync(CreateTrack(objects: 1, out _, size: 1 << 20, length: 100_000)); // More than the stream takes before it's read.
+        ITransportStream fetch = await OpenAsync("160005" + "02" + "02" + "00" + "00" + "00");
+        ITransportStream stream = await _client.AcceptStreamAsync(Cancel);
+
+        fetch.StopReading(errorCode: 1);
+
+        await _server.LastOpened!.WritingEnded;
+        Assert.Equal((ulong)StreamError.Cancelled, (await Assert.ThrowsAsync<QuicException>(() => ReadToEndAsync(stream))).ErrorCode);
     }
 
     [Theory]
@@ -1183,12 +1254,15 @@ public class PublicationTests
         }
     }
 
-    private static async Task ReadToEndAsync(ITransportStream stream)
+    private static async Task<string> ReadToEndAsync(ITransportStream stream)
     {
-        while (await stream.ReadAsync(new byte[10]) > 0)
+        string bytes = "";
+        while (await ReadAsync(stream, count: 1000) is { Length: > 0 } more)
         {
-            // What was written before a reset can still arrive.
+            bytes += more; // What was written before a reset can still arrive.
         }
+
+        return bytes;
     }
 
     private async Task<(Publication Publication, Subscription Subscription)> SubscribeAsync(MessageParameters parameters)
@@ -1208,6 +1282,30 @@ public class PublicationTests
         Publication publication = await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(), Convert.FromHexString(properties));
         Assert.EndsWith("0100" + properties, await ReadAsync(request, count: 100));
         return (publication, request);
+    }
+
+    private async Task<ITransportStream> SubscribeByHandAsync(PublishedTrack track, string subscribe = "030007" + "00" + Track + "00")
+    {
+        (_client, _server) = InMemoryConnection.CreatePair(draft: 18);
+        MoqtSession session = await StartAsync();
+        await _client.AcceptStreamAsync(Cancel); // The control stream.
+        ITransportStream request = await OpenAsync(subscribe);
+        await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(track);
+        await ReadAsync(request, count: 100);
+        return request;
+    }
+
+    /// <summary>Starts group 5 of a track that keeps its newest group.</summary>
+    private PublishedTrack CreateTrack(int objects, out SubgroupWriter subgroup, int size = 1000, int length = 1)
+    {
+        var track = new PublishedTrack(s_track) { MaxNewestGroupSize = size, Time = _time };
+        subgroup = track.StartSubgroup(new(0, GroupId: 5, SubgroupId: 0, Priority: 128, HasProperties: false, EndsGroup: false, StartsSubgroup: true));
+        for (int id = 0; id < objects; id++)
+        {
+            track.Send(subgroup, (ulong)id, Enumerable.Repeat((byte)1, length).ToArray(), []);
+        }
+
+        return track;
     }
 
     private async Task<MoqtSession> StartAsync()

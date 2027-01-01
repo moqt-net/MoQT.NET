@@ -152,10 +152,10 @@ public sealed class PublishedTrack : IAsyncDisposable
     } = 1 << 20;
 
     /// <summary>
-    /// How large a group can be to be kept until the next one starts, in bytes, so that a new subscriber can start with it. A larger one isn't kept at all.
+    /// How large a group can be to be kept until the next one starts, in bytes, so that a new subscriber can ask for its beginning. A larger one isn't kept at all.
     /// The default is 0, which keeps nothing. Each object counts for a little more than its bytes.
     /// </summary>
-    internal int MaxNewestGroupSize
+    public int MaxNewestGroupSize
     {
         get => NewestGroup.MaxSize;
         init

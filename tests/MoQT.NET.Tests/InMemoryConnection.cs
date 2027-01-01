@@ -29,6 +29,8 @@ internal sealed class InMemoryConnection : ITransportConnection
 
     public InMemoryStream? LastOpened { get; private set; }
 
+    public ushort LastPriority { get; private set; }
+
     /// <summary>How many bytes the stream before each one had by the time that this one opened.</summary>
     public ConcurrentQueue<long> WrittenBefore { get; } = [];
 
@@ -49,7 +51,7 @@ internal sealed class InMemoryConnection : ITransportConnection
         StrongBox<long> thereUnread = new(), backUnread = new();
         var stream = new InMemoryStream(back?.Reader, there.Writer, backEnded, thereEnded, backUnread, thereUnread, _ended.Token);
         WrittenBefore.Enqueue(LastOpened?.Written ?? 0);
-        LastOpened = stream;
+        (LastOpened, LastPriority) = (stream, priority);
         return _peer._accepted.Writer.TryWrite(new InMemoryStream(there.Reader, back?.Writer, thereEnded, backEnded, thereUnread, backUnread, _ended.Token))
             ? Task.FromResult<ITransportStream>(stream)
             : Task.FromException<ITransportStream>(Closed.Result);
