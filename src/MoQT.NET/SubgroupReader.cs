@@ -11,6 +11,7 @@ namespace MoQT.NET;
 public sealed class SubgroupReader
 {
     private readonly TransportReader _reader;
+    private readonly FetchReader? _fetch;
     private readonly int _maxPropertiesSize;
     private readonly Func<Exception, Task>? _onViolation;
     private readonly CancellationTokenRegistration _cutOff;
@@ -27,10 +28,13 @@ public sealed class SubgroupReader
     /// <param name="header">What the stream said about all its objects.</param>
     /// <param name="onViolation">Closes the session if the stream breaks a rule, or cancels the subscription if the track is malformed.</param>
     /// <param name="options">What the application chose.</param>
+    /// <param name="fetch">Reads what the stream says about each object, if it's one of older objects. The header changes with each of them then.</param>
     /// <param name="dropped">Stops the stream when it's cancelled.</param>
-    internal SubgroupReader(TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null, MoqtOptions? options = null, CancellationToken dropped = default)
+    internal SubgroupReader(
+        TransportReader reader, SubgroupHeader header, Func<Exception, Task>? onViolation = null, MoqtOptions? options = null, FetchReader? fetch = null, CancellationToken dropped = default)
     {
         options ??= new();
+        _fetch = fetch;
         (_reader, Header, _onViolation, _maxPropertiesSize, Since) = (reader, header, onViolation, options.MaxObjectPropertiesSize, options.Time.GetTimestamp());
         _cutOff = dropped.UnsafeRegister(static reader => ((TransportReader)reader!).Cancel(), reader);
         _readObject = _ => CheckAsync(ReadNextAsync());
@@ -50,7 +54,7 @@ public sealed class SubgroupReader
     /// <summary>How long the current object is. It's what the publisher claims, so check it before you make room for that much.</summary>
     public ulong PayloadLength { get; private set; }
 
-    internal SubgroupHeader Header { get; }
+    internal SubgroupHeader Header { get; private set; }
 
     /// <summary>When its header arrived.</summary>
     internal long Since { get; }
@@ -124,26 +128,32 @@ public sealed class SubgroupReader
     {
         await _reader.SkipAsync(_payloadLeft).ConfigureAwait(false);
         _payloadLeft = 0;
-        if (await _reader.ReadNumberAsync().ConfigureAwait(false) is not { } delta)
+        ulong? id;
+        if (_fetch is null)
+        {
+            id = await _reader.ReadNumberAsync().ConfigureAwait(false) is { } delta ? AddToLast(delta) : null;
+        }
+        else
+        {
+            (Header, id) = await _fetch.ReadAsync().ConfigureAwait(false);
+        }
+
+        if (id is not { } next)
         {
             _cutOff.Unregister(); // The subscription can go on for long after this.
             return 0;
         }
 
-        if (!_isFirst && (ObjectId == ulong.MaxValue || delta > ulong.MaxValue - ObjectId - 1))
-        {
-            throw new SessionException(SessionError.DeltaEncodingOverflow, "An object ID is over 2^64 - 1.");
-        }
-
-        ObjectId = _isFirst ? delta : ObjectId + 1 + delta;
+        ObjectId = next;
         _isFirst = false;
+        _propertiesLength = 0;
         if (Header.HasProperties)
         {
             await ReadPropertiesAsync().ConfigureAwait(false);
         }
 
         PayloadLength = _payloadLeft = await _reader.ReadFieldAsync().ConfigureAwait(false);
-        Status = PayloadLength > 0 ? ObjectStatus.Normal : (ObjectStatus)await _reader.ReadFieldAsync().ConfigureAwait(false);
+        Status = PayloadLength > 0 || _fetch is not null ? ObjectStatus.Normal : (ObjectStatus)await _reader.ReadFieldAsync().ConfigureAwait(false);
         if (Status is not (ObjectStatus.Normal or ObjectStatus.EndOfGroup or ObjectStatus.EndOfTrack)
             || (Status != ObjectStatus.Normal && _propertiesLength > 0))
         {
@@ -152,6 +162,11 @@ public sealed class SubgroupReader
 
         return 1;
     }
+
+    private ulong AddToLast(ulong delta) =>
+        _isFirst ? delta
+        : ObjectId == ulong.MaxValue || delta > ulong.MaxValue - ObjectId - 1 ? throw new SessionException(SessionError.DeltaEncodingOverflow, "An object ID is over 2^64 - 1.")
+        : ObjectId + 1 + delta;
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<int> ReadPartAsync(Memory<byte> buffer)

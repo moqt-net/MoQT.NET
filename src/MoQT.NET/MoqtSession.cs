@@ -663,7 +663,7 @@ public sealed class MoqtSession : IAsyncDisposable
             await earlier.ConfigureAwait(false);
         }
 
-        if (subscription?.TryAdd(new SubgroupReader(reader, header, error => StopAsync(subscription, error), _options, subscription.Dropped)) != true)
+        if (subscription?.TryAdd(new SubgroupReader(reader, header, error => StopAsync(subscription, error), _options, dropped: subscription.Dropped)) != true)
         {
             reader.Cancel();
         }
