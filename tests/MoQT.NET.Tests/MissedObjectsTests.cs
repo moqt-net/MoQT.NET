@@ -27,10 +27,12 @@ public sealed class MissedObjectsTests : IDisposable
             await group.WriteAsync(new[] { i }, Cancel);
         }
 
-        await SendAsync(track, firstGroup: group.Id, new(group.Id, 1));
-        await _cancel.CancelAsync(); // Too late to stop what is on its way.
+        Task sending = SendAsync(track, firstGroup: group.Id, new(group.Id, 1));
+        await Wait.UntilAsync(() => _here.LastOpened?.Writes == 3);
+        Assert.False(sending.IsCompleted); // It hasn't arrived.
 
         Assert.Equal($"0506 1c{Number(group.Id)}00800100 10800101".Replace(" ", ""), await ReadAsync());
+        await sending;
     }
 
     // "Any gaps [...] indicate objects that do not exist", so what may exist has to be marked as unknown.
@@ -42,13 +44,13 @@ public sealed class MissedObjectsTests : IDisposable
         track.Send(subgroup, objectId: 1, [1], []);
         track.Send(subgroup, objectId: 3, [3], []);
 
-        await SendAsync(track, firstGroup: 5, new(5, 3));
+        _ = SendAsync(track, firstGroup: 5, new(5, 3));
         Assert.Equal("0506 810c0500 10800101 810c0502 10800103".Replace(" ", ""), await ReadAsync());
 
-        await SendAsync(track, firstGroup: 3, new(5, 4));
+        _ = SendAsync(track, firstGroup: 3, new(5, 4));
         Assert.Equal("0506 810c04ffffffffffffffffff 810c0500 10800101 810c0502 10800103 810c0504".Replace(" ", ""), await ReadAsync());
 
-        await SendAsync(track, firstGroup: 4, new(4, 7)); // It had that once.
+        _ = SendAsync(track, firstGroup: 4, new(4, 7)); // It had that once.
         Assert.Equal("0506 810c0407".Replace(" ", ""), await ReadAsync());
     }
 
@@ -132,7 +134,7 @@ public sealed class MissedObjectsTests : IDisposable
 
     private PublishedTrack CreateTrack() => new(new(["a"], "b"), [], largest: null) { MaxNewestGroupSize = 1 << 20, Time = _clock };
 
-    private async Task SendAsync(PublishedTrack track, ulong firstGroup, Location end) => await new MissedObjects(track, firstGroup, end).SendAsync(
+    private async Task SendAsync(PublishedTrack track, ulong firstGroup, Location end) => await new MissedObjects(track, new(firstGroup, 0), end).SendAsync(
         async giveUp => new(await _here.OpenStreamAsync(bidirectional: false, priority: 0, giveUp), requestId: 6, _here.Draft), _cancel.Token);
 
     /// <summary>Returns everything that comes on the next stream.</summary>

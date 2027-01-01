@@ -31,6 +31,9 @@ internal sealed class FetchStream
         _fields.WriteNumber(requestId);
     }
 
+    /// <summary>Completes when the other side has everything, or when the stream was cut off.</summary>
+    public Task Ended => _stream.WritingEnded;
+
     /// <summary>Sends the next object. Its memory has to stay as it is until this completes. What only says that the group ends becomes a mark, if the draft has one.</summary>
     /// <param name="group">The object's group. The oldest goes first.</param>
     /// <param name="next">The object, with a higher number than the last one of its group.</param>

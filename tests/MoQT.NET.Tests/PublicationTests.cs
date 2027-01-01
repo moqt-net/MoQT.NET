@@ -15,6 +15,7 @@ public class PublicationTests
     private readonly FakeTimeProvider _time = new();
     private InMemoryConnection _client;
     private InMemoryConnection _server;
+    private MoqtSession? _session;
 
     public PublicationTests() => (_client, _server) = InMemoryConnection.CreatePair();
 
@@ -770,6 +771,99 @@ public class PublicationTests
         Assert.Equal("0b0003" + "02" + streams + "00", await ReadAsync(request, count: 100));
     }
 
+    // Section "Fill Semantics". The track has objects 0 to 2 of group 5. On a fetch stream, 0x10c is the end of an unknown range, here up to the end of group 4.
+    [Theory]
+    [InlineData("01" + "23" + "03" + "210101", 22, "1c0500800101" + "10800101" + "10800101")] // From the start of the current group.
+    [InlineData("01" + "23" + "01" + "210101", 23, "1c0500800101" + "10800101" + "10800101")]
+    [InlineData("01" + "23" + "04" + "21020501", 22, "1c0501800101" + "10800101")] // From object 1.
+    [InlineData("01" + "23" + "05" + "2103050100", 22, "1c0501800101" + "10800101")] // From there to the end of the group, or as far as that goes.
+    [InlineData("01" + "23" + "06" + "210404010101", 22, "810c04ffffffffffffffffff" + "1c0000800101" + "10800101")] // From object 1 of group 4 to object 1 of group 5.
+    [InlineData("01" + "23" + "05" + "210101" + "0102", 22, "1c0500800101" + "10800101" + "10800101")] // With the newest group first, which makes no difference here.
+    [InlineData("02" + "210101" + "0200", 22, "1c0500800101" + "10800101" + "10800101")] // Without a filter, that of the subscription counts.
+    [InlineData("01" + "23" + "03" + "210100", 22, null)] // From the next group, so there is nothing.
+    [InlineData("02" + "2105" + "0200", 22, null)] // From the next object.
+    public async Task A_fill_brings_older_objects(string parameters, int draft, string? objects)
+    {
+        PublishedTrack track = CreateTrack(objects: 3, out _);
+        int length = 6 + (parameters.Length / 2);
+        ITransportStream request = await SubscribeByHandAsync(track, "03" + (draft == 22 ? $"{length:x4}" : $"{length:x2}") + "00" + Track + parameters, draft);
+
+        if (objects is not null)
+        {
+            Assert.Equal("0500" + objects, await ReadToEndAsync(await _client.AcceptStreamAsync(Cancel)));
+        }
+
+        Task ending = track.DisposeAsync().AsTask();
+        Assert.EndsWith("02" + (objects is null ? "00" : "01") + "00", await ReadToEndAsync(request), StringComparison.Ordinal); // The number of streams.
+        await ending;
+    }
+
+    // "The fill range never extends beyond Largest Object", which is the one in the answer.
+    [Fact]
+    public async Task An_update_can_ask_for_older_objects()
+    {
+        PublishedTrack track = CreateTrack(objects: 1, out SubgroupWriter subgroup);
+        ITransportStream request = await SubscribeByHandAsync(track, draft: 22);
+        track.Send(subgroup, objectId: 1, [2], []);
+        await ReadExactlyAsync(await _client.AcceptStreamAsync(Cancel), count: 7);
+
+        await SendAsync(request, "020009" + "02" + "01" + "23" + "05" + "2005" + "010101"); // With priority 5, from the start of the group.
+
+        Assert.Equal("070004" + "01" + "09" + "0501", await ReadAsync(request, count: 7));
+        Assert.Equal("0502" + "1c0500800101" + "10800102", await ReadToEndAsync(await _client.AcceptStreamAsync(Cancel)));
+        Assert.Equal(ushort.MaxValue - ((5 << 8) | 128), _server.LastPriority);
+
+        await SendAsync(request, "020006" + "04" + "01" + "2102" + "0501"); // From here on, this filter also counts for a fill without one.
+        await ReadAsync(request, count: 7);
+        await SendAsync(request, "020004" + "06" + "01" + "2300");
+        Assert.Equal("0506" + "1c0501800102", await ReadToEndAsync(await _client.AcceptStreamAsync(Cancel)));
+    }
+
+    // Section "Opening and Closing Fill Fetch Streams": if the subscriber cancels, "the publisher MUST reset any open fill fetch streams".
+    // If the track ends, nothing says so, and the subscriber may still wait for the rest.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_fill_ends_when_the_subscriber_leaves(bool leaves)
+    {
+        PublishedTrack track = CreateTrack(objects: 2, out _, size: 1 << 20, length: 100_000);
+        ITransportStream request = await SubscribeByHandAsync(track, "03000c" + "00" + Track + "01" + "2303" + "210101", draft: 22);
+        ITransportStream fill = await _client.AcceptStreamAsync(Cancel);
+
+        if (leaves)
+        {
+            request.StopReading(errorCode: 1);
+            await _server.LastOpened!.WritingEnded;
+            Assert.Equal((ulong)StreamError.Cancelled, (await Assert.ThrowsAsync<QuicException>(() => ReadToEndAsync(fill))).ErrorCode);
+            return;
+        }
+
+        Task ending = track.DisposeAsync().AsTask();
+        await ReadToEndAsync(request);
+        await ending;
+        await request.WriteAsync(default, endStream: true);
+        Task closing = _session!.DisposeAsync().AsTask(); // Which waits for the rest too.
+        Assert.Equal(200_000, (await ReadToEndAsync(fill)).Split("01").Length - 1, tolerance: 20);
+        await closing;
+    }
+
+    // Section "GROUP ORDER Parameter": with the newest group first, the older ones would have to come after it, which we don't do.
+    [Theory]
+    [InlineData("01" + "23" + "05" + "210102" + "0102", "", 1000)] // The fill's own order
+    [InlineData("02" + "2202" + "01" + "03" + "210102", "", 1000)] // comes before the subscription's,
+    [InlineData("01" + "23" + "03" + "210102", "2202", 1000)] // and that before the track's.
+    [InlineData("01" + "23" + "03" + "210101", "", 0)] // The track keeps nothing.
+    public async Task A_fill_that_cant_be_sent_is_reset(string parameters, string properties, int size)
+    {
+        var track = new PublishedTrack(s_track, Convert.FromHexString(properties), largest: null) { MaxNewestGroupSize = size };
+        track.Send(track.StartSubgroup(new(0, GroupId: 5, SubgroupId: 0, Priority: 128, HasProperties: false, EndsGroup: false, StartsSubgroup: true)), objectId: 0, [1], []);
+
+        await SubscribeByHandAsync(track, $"03{6 + (parameters.Length / 2):x4}00" + Track + parameters, draft: 22);
+
+        ITransportStream fill = await _client.AcceptStreamAsync(Cancel);
+        await Assert.ThrowsAsync<QuicException>(() => ReadToEndAsync(fill));
+    }
+
     // Draft 18, section "Joining Fetches": one that comes before the subscription has started waits for that. Here, it even overtakes the SUBSCRIBE.
     // REQUEST_ERROR is 0x5, INVALID_RANGE 0x11 and INVALID_JOINING_REQUEST_ID 0x32.
     [Theory]
@@ -1284,10 +1378,10 @@ public class PublicationTests
         return (publication, request);
     }
 
-    private async Task<ITransportStream> SubscribeByHandAsync(PublishedTrack track, string subscribe = "030007" + "00" + Track + "00")
+    private async Task<ITransportStream> SubscribeByHandAsync(PublishedTrack track, string subscribe = "030007" + "00" + Track + "00", int draft = 18)
     {
-        (_client, _server) = InMemoryConnection.CreatePair(draft: 18);
-        MoqtSession session = await StartAsync();
+        (_client, _server) = InMemoryConnection.CreatePair(draft);
+        MoqtSession session = _session = await StartAsync();
         await _client.AcceptStreamAsync(Cancel); // The control stream.
         ITransportStream request = await OpenAsync(subscribe);
         await (await session.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(track);
@@ -1310,7 +1404,7 @@ public class PublicationTests
 
     private async Task<MoqtSession> StartAsync()
     {
-        await OpenAsync(Setup, bidirectional: false);
+        await OpenAsync(_client.Draft.HasVariableControlMessageLength ? "af0000" : Setup, bidirectional: false);
         return await MoqtSession.StartAsync(_server, isServer: true, new(), Cancel, new() { Time = _time });
     }
 

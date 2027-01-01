@@ -75,7 +75,7 @@ await foreach (SubscribeRequest request in session.ReadRequestsAsync())
 }
 ```
 
-A track can have any number of subscribers, in any number of sessions. A new subscriber starts with the next object, so start groups often enough. If you set `MaxNewestGroupSize`, the track keeps its newest group, and a subscriber over draft 18 can ask for what it has missed of that. `TrySendDatagram` sends a small object that may get lost, and nothing sends it again.
+A track can have any number of subscribers, in any number of sessions. A new subscriber starts with the next object, so start groups often enough. If you set `MaxNewestGroupSize`, the track keeps its newest group, and a subscriber can ask for what it has missed of that. `TrySendDatagram` sends a small object that may get lost, and nothing sends it again.
 
 ## Live or complete
 
