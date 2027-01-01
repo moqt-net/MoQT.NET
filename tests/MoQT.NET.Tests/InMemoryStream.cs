@@ -22,6 +22,7 @@ internal sealed class InMemoryStream(
     CancellationToken ended) : ITransportStream
 {
     private volatile bool _hasStopped;
+    private bool _hasReadAll;
 
     /// <summary>What was written last, which the other side can't read after a reset.</summary>
     public byte[] LastWrite { get; private set; } = [];
@@ -43,6 +44,11 @@ internal sealed class InMemoryStream(
 
     public async ValueTask<int> ReadAsync(Memory<byte> buffer)
     {
+        if (_hasReadAll)
+        {
+            return 0; // Even if the connection has ended since, as on a real stream.
+        }
+
         try
         {
             ReadResult result = _hasStopped ? throw Stopped : await reader!.ReadAsync(ended);
@@ -64,6 +70,7 @@ internal sealed class InMemoryStream(
             reader.AdvanceTo(bytes.End); // From here on, the pipe can use them again.
             if (isLast)
             {
+                _hasReadAll = true;
                 readingEnded.TrySetResult(null);
             }
 

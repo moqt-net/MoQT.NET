@@ -75,7 +75,7 @@ await foreach (SubscribeRequest request in session.ReadRequestsAsync())
 }
 ```
 
-A track can have any number of subscribers, in any number of sessions. A new subscriber starts with the next object, so start groups often enough. `TrySendDatagram` sends a small object that may get lost, and nothing sends it again.
+A track can have any number of subscribers, in any number of sessions. A new subscriber starts with the next object, so start groups often enough. If you set `MaxNewestGroupSize`, the track keeps its newest group, and a subscriber over draft 18 can ask for what it has missed of that. `TrySendDatagram` sends a small object that may get lost, and nothing sends it again.
 
 ## Live or complete
 
@@ -238,6 +238,7 @@ These are in `PublishedTrack`. Whether it's live or complete is in its construct
 | `MaxSubscriberBuffer` | How much can wait for one subscriber. After that, a complete track makes you wait, and a live one skips the oldest group, or first what [matters less](#split-a-group). | 8 MiB |
 | `SubscriberTimeout` | How long a subscriber can hold you up while it takes less than `MinSubscriberBytes`. Then its subscription ends. | 10 seconds |
 | `MinSubscriberBytes` | How much such a subscriber has to take in that time. | 64 KiB |
+| `MaxNewestGroupSize` | How large the newest group can be, in bytes, to be kept for subscribers that join in the middle of it. With 0, none is kept. | 0 |
 | `MaxRetainedBuffers` | For how many objects the track keeps the memory, to use it again. | 16 |
 | `MaxRetainedBufferSize` | The largest object whose memory is kept. | 1 MiB |
 

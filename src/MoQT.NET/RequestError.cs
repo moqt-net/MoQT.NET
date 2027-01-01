@@ -27,6 +27,9 @@ public enum RequestError : ulong
     /// <summary>There is no such track.</summary>
     DoesNotExist = 0x10,
 
+    /// <summary>The track has had no objects in the part that the request asks for.</summary>
+    InvalidRange = 0x11,
+
     /// <summary>The track has a subscription already. Only draft 18 has this code.</summary>
     DuplicateSubscription = 0x19,
 

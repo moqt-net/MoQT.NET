@@ -11,9 +11,10 @@ namespace MoQT.NET;
 /// <param name="largest">The largest object that the track has had, which some filters start from.</param>
 /// <param name="properties">The track's own properties, as keys and values.</param>
 /// <param name="time">What its limits are measured with, if it isn't the system's clock.</param>
+/// <param name="track">What may have older objects of the track.</param>
 [SuppressMessage("Design", "CA1001", Justification = "A source without a timer has nothing to dispose of.")]
 internal sealed class Publication(
-    ITransportConnection connection, RequestStream request, ulong trackAlias, MessageParameters wishes, Location? largest, byte[] properties, TimeProvider? time = null)
+    ITransportConnection connection, RequestStream request, ulong trackAlias, MessageParameters wishes, Location? largest, byte[] properties, TimeProvider? time = null, PublishedTrack? track = null)
 {
     public const byte DefaultPriority = 128; // Sections "SUBSCRIBER PRIORITY Parameter" and "DEFAULT PUBLISHER PRIORITY"
 
@@ -22,6 +23,7 @@ internal sealed class Publication(
     private readonly MessageWriter _datagram = new();
     private LocationRange _range = (wishes.Filter ?? default).Resolve(largest);
     private Location? _largest = largest;
+    private Location? _joined = largest; // Draft 18, section "Subscriptions": the "Joining Location", up to where the subscriber has missed the track.
     private byte _priority = wishes.SubscriberPriority ?? DefaultPriority;
     private bool _isPaused = wishes.Forward == false;
     private ulong _streamCount;
@@ -177,6 +179,47 @@ internal sealed class Publication(
         }
     }
 
+    /// <summary>Draft 18, section "Joining Fetches": finds what the subscriber asks for. Fails with a <see cref="RequestException"/> if it can't have that.</summary>
+    public MissedObjects FindMissed(JoiningFetchMessage message)
+    {
+        Location? joined;
+        lock (_lock)
+        {
+            joined = _isPaused ? null : _joined;
+        }
+
+        if (joined is not { } end || (!message.IsRelative && message.Start > end.Group))
+        {
+            throw new RequestException(new(RequestError.InvalidRange, "The subscription is paused, or the track had no such objects when it started."));
+        }
+
+        ulong first = message.IsRelative ? end.Group - Math.Min(end.Group, message.Start) : message.Start;
+        return track is { MaxNewestGroupSize: > 0 } && (first == end.Group || message.Parameters.GroupOrder != GroupOrder.Descending)
+            ? new(track, first, end)
+            : throw new RequestException(new(RequestError.NotSupported, "Older objects aren't kept, or can't be sent in this order."));
+    }
+
+    /// <summary>Answers a fetch, and sends its objects until the subscriber cancels it. They don't count as a stream of the subscription.</summary>
+    public async Task SendMissedAsync(MissedObjects missed, JoiningFetchMessage message, RequestStream fetch)
+    {
+        await fetch.SendAsync(new FetchOkMessage(missed.End, properties).Write).ConfigureAwait(false);
+        var cancelling = new CancellationTokenSource();
+        _ = CancelAsync();
+        await missed.SendAsync(
+            async giveUp => new(
+                await connection.OpenStreamAsync(bidirectional: false, GetStreamPriority(message.Parameters.SubscriberPriority ?? DefaultPriority, track!.Priority), giveUp).ConfigureAwait(false),
+                message.RequestId,
+                connection.Draft),
+            cancelling.Token).ConfigureAwait(false);
+        await fetch.SendAsync(endStream: true).ConfigureAwait(false);
+
+        async Task CancelAsync()
+        {
+            await fetch.Ended.ConfigureAwait(false);
+            cancelling.Cancel();
+        }
+    }
+
     private async Task WaitForEndAsync()
     {
         await request.Ended.ConfigureAwait(false);
@@ -199,6 +242,7 @@ internal sealed class Publication(
         var answer = new MessageParameters();
         lock (_lock)
         {
+            _joined = _isPaused && changes.Forward == true ? _largest : _joined;
             _isPaused = !(changes.Forward ?? !_isPaused);
             _priority = changes.SubscriberPriority ?? _priority;
             Timeouts.Change(changes);
@@ -209,12 +253,14 @@ internal sealed class Publication(
         await request.SendAsync(writer => new RequestOkMessage(answer).Write(writer, connection.Draft, ParameterScope.SubscriptionUpdateOk)).ConfigureAwait(false);
     }
 
-    /// <summary>Opens a stream for a subgroup. Section "Scheduling Algorithm": the subscriber's priority counts before the publisher's.</summary>
+    /// <summary>Section "Scheduling Algorithm": the subscriber's priority counts before the publisher's.</summary>
+    private static ushort GetStreamPriority(byte subscriber, byte publisher) =>
+        (ushort)Math.Min(ushort.MaxValue - ((subscriber << 8) | publisher), RequestStream.Priority - 1);
+
+    /// <summary>Opens a stream for a subgroup.</summary>
     public async Task<ITransportStream> OpenStreamAsync(byte priority, CancellationToken cancellationToken)
     {
-        int rank = (_priority << 8) | priority;
-        ITransportStream stream = await connection.OpenStreamAsync(
-            bidirectional: false, (ushort)Math.Min(ushort.MaxValue - rank, RequestStream.Priority - 1), cancellationToken).ConfigureAwait(false);
+        ITransportStream stream = await connection.OpenStreamAsync(bidirectional: false, GetStreamPriority(_priority, priority), cancellationToken).ConfigureAwait(false);
         lock (_lock)
         {
             if (!_hasEnded)

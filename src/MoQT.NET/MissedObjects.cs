@@ -8,6 +8,8 @@ namespace MoQT.NET;
 /// <param name="end">The last object that the subscriber has missed.</param>
 internal sealed class MissedObjects(PublishedTrack track, ulong firstGroup, Location end)
 {
+    public Location End => end;
+
     /// <summary>
     /// Sends the objects that the track has, and says that it doesn't know the others. Completes when all is on its way, or can't be sent any more.
     /// A subscriber that doesn't take an object within <see cref="PublishedTrack.SubscriberTimeout"/> is cut off, because it keeps the group in memory.

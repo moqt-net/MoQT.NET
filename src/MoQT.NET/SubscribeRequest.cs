@@ -5,11 +5,11 @@ namespace MoQT.NET;
 public sealed class SubscribeRequest
 {
     private readonly RequestStream _request;
-    private readonly Func<MessageParameters, byte[], Task<Publication>> _accept;
+    private readonly Func<MessageParameters, byte[], PublishedTrack?, Task<Publication>> _accept;
     private readonly Action _onReject;
     private bool _isAnswered;
 
-    internal SubscribeRequest(SubscribeMessage message, RequestStream request, Func<MessageParameters, byte[], Task<Publication>> accept, Action onReject) =>
+    internal SubscribeRequest(SubscribeMessage message, RequestStream request, Func<MessageParameters, byte[], PublishedTrack?, Task<Publication>> accept, Action onReject) =>
         (Message, _request, _accept, _onReject) = (message, request, accept, onReject);
 
     /// <summary>The track's name.</summary>
@@ -24,7 +24,7 @@ public sealed class SubscribeRequest
     public async Task AcceptAsync(PublishedTrack track)
     {
         ArgumentNullException.ThrowIfNull(track);
-        await track.AddSubscriberAsync((largest, properties, _) => AcceptAsync(new() { LargestObject = largest }, properties)).ConfigureAwait(false);
+        await track.AddSubscriberAsync((largest, properties, _) => AcceptAsync(new() { LargestObject = largest }, properties, track)).ConfigureAwait(false);
     }
 
     /// <summary>Refuses to send the track.</summary>
@@ -43,10 +43,11 @@ public sealed class SubscribeRequest
     /// <summary>Agrees to send the track.</summary>
     /// <param name="parameters">When the subscription expires, and the largest object that the track has had.</param>
     /// <param name="properties">The track's own properties, as keys and values.</param>
-    internal async Task<Publication> AcceptAsync(MessageParameters parameters, byte[] properties)
+    /// <param name="track">What may have older objects of the track.</param>
+    internal async Task<Publication> AcceptAsync(MessageParameters parameters, byte[] properties, PublishedTrack? track = null)
     {
         StartAnswering();
-        return await _accept(parameters, properties).ConfigureAwait(false);
+        return await _accept(parameters, properties, track).ConfigureAwait(false);
     }
 
     private void StartAnswering()
