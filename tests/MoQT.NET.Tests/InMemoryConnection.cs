@@ -31,6 +31,9 @@ internal sealed class InMemoryConnection : ITransportConnection
 
     public ushort LastPriority { get; private set; }
 
+    /// <summary>Completes when the other side allows more streams.</summary>
+    public Task Room { get; set; } = Task.CompletedTask;
+
     /// <summary>How many bytes the stream before each one had by the time that this one opened.</summary>
     public ConcurrentQueue<long> WrittenBefore { get; } = [];
 
@@ -43,8 +46,9 @@ internal sealed class InMemoryConnection : ITransportConnection
         return (client, server);
     }
 
-    public Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken)
+    public async Task<ITransportStream> OpenStreamAsync(bool bidirectional, ushort priority, CancellationToken cancellationToken)
     {
+        await Room.WaitAsync(cancellationToken);
         var there = new Pipe();
         Pipe? back = bidirectional ? new Pipe() : null;
         TaskCompletionSource<QuicException?> thereEnded = new(TaskCreationOptions.RunContinuationsAsynchronously), backEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -53,8 +57,8 @@ internal sealed class InMemoryConnection : ITransportConnection
         WrittenBefore.Enqueue(LastOpened?.Written ?? 0);
         (LastOpened, LastPriority) = (stream, priority);
         return _peer._accepted.Writer.TryWrite(new InMemoryStream(there.Reader, back?.Writer, thereEnded, backEnded, thereUnread, backUnread, _ended.Token))
-            ? Task.FromResult<ITransportStream>(stream)
-            : Task.FromException<ITransportStream>(Closed.Result);
+            ? stream
+            : throw await Closed;
     }
 
     public MoqtStatistics GetStatistics() => new(TimeSpan.Zero, BytesSent: 0, BytesReceived: 0, PacketsSent: 0, PacketsLost: 0);
