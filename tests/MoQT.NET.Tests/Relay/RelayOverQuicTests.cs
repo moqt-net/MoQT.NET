@@ -7,6 +7,10 @@ namespace MoQT.NET.Tests.Relay;
 
 public sealed class RelayOverQuicTests : IAsyncDisposable
 {
+    private const int GroupCount = 10;
+    private const int GroupLength = 30;
+    private const int FrameSize = 50_000;
+
     private readonly X509Certificate2 _certificate = TestCertificate.Create();
     private readonly string _trustedFile = Path.GetTempFileName();
     private readonly MoqtListener _listener;
@@ -42,33 +46,58 @@ public sealed class RelayOverQuicTests : IAsyncDisposable
         await publisher.PublishAsync(track, Cancel);
         await using SubscribedTrack subscribed = await subscriber.SubscribeAsync(track.Name, cancellationToken: Cancel);
 
-        Task writing = WriteAsync(); // While the other one reads, because it would be cut off if it took nothing for a while.
-        int count = 0;
-        await foreach (MoqtObject item in subscribed)
-        {
-            Assert.Equal((ulong)(count++ % 30), item.Id);
-            Assert.Equal(50_000, item.Payload.Length);
-            Assert.False(item.Payload.Span.ContainsAnyExcept((byte)item.Id));
-        }
+        Task writing = WriteAsync(track, _ => Task.CompletedTask); // While the other one reads, because it would be cut off if it took nothing for a while.
 
-        Assert.Equal(300, count);
+        Assert.Equal(GroupCount, await CountGroupsAsync(subscribed));
         await writing;
+    }
 
-        async Task WriteAsync()
+    // The relay has to ask the publisher for the beginning of the first group, and has kept the beginning of a later one itself.
+    [Theory]
+    [InlineData("moqt", 18, true, "https", 23)]
+    [InlineData("https", 18, false, "moqt", 22)]
+    [InlineData("https", 22, true, "moqt", 18)]
+    [InlineData("moqt", 23, false, "https", 22)]
+    [InlineData("moqt", 23, true, "moqt", 23)]
+    public async Task Clients_can_join_in_the_middle_of_a_group(string publisherScheme, int publisherDraft, bool isOffered, string subscriberScheme, int subscriberDraft)
+    {
+        const int LaterGroup = 6;
+        await using MoqtSession publisher = await ConnectAsync(publisherScheme, publisherDraft, token: "in"),
+            first = await ConnectAsync(subscriberScheme, subscriberDraft, token: "in"), second = await ConnectAsync(subscriberScheme, subscriberDraft, token: "in");
+        var track = new PublishedTrack(new(["room"], "video")) { MaxNewestGroupSize = GroupLength * FrameSize };
+        int firstCount = 0, secondCount = 0;
+        Task<int> firstReading = null!, secondReading = null!;
+
+        await WriteAsync(track, async group =>
         {
-            byte[] frame = new byte[50_000];
-            for (int i = 0; i < 10; i++)
+            if (group == 0)
             {
-                await using GroupWriter group = track.StartGroup();
-                for (byte id = 0; id < 30; id++)
-                {
-                    frame.AsSpan().Fill(id);
-                    await group.WriteAsync(frame, Cancel);
-                }
+                await StartAsync();
+                await Wait.UntilAsync(() => firstCount > 0); // Otherwise, the next group can start before the older objects of this one have come.
+            }
+            else if (group == LaterGroup)
+            {
+                await Wait.UntilAsync(() => firstCount == (LaterGroup * GroupLength) + (GroupLength / 2)); // Now the relay has this half.
+                secondReading = CountGroupsAsync(await JoinAsync(second), count => secondCount = count);
+                await Wait.UntilAsync(() => secondCount > 0);
+            }
+        });
+
+        Assert.Equal((GroupCount, GroupCount - LaterGroup), (await firstReading, await secondReading));
+
+        async Task StartAsync()
+        {
+            await (isOffered ? publisher.PublishAsync(track, Cancel) : publisher.AnnounceAsync(["room"], Cancel));
+            Task<SubscribedTrack> joining = JoinAsync(first);
+            if (!isOffered)
+            {
+                await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(track);
             }
 
-            await track.DisposeAsync();
+            firstReading = CountGroupsAsync(await joining, count => firstCount = count);
         }
+
+        Task<SubscribedTrack> JoinAsync(MoqtSession subscriber) => subscriber.SubscribeAsync(track.Name, TrackStart.CurrentGroup, cancellationToken: Cancel);
     }
 
     [Fact]
@@ -91,6 +120,44 @@ public sealed class RelayOverQuicTests : IAsyncDisposable
         await using MoqtSession session = await ConnectAsync(scheme, 23, token: "in");
 
         Assert.Matches(@"^Session 1 comes from (127\.0\.0\.1|::1)\.", (await _log.Lines.ReadAsync(Cancel)).Text);
+    }
+
+    /// <summary>Writes the whole track, and calls something in the middle of each group.</summary>
+    private static async Task WriteAsync(PublishedTrack track, Func<int, Task> onMiddle)
+    {
+        byte[] frame = new byte[FrameSize];
+        for (int i = 0; i < GroupCount; i++)
+        {
+            await using GroupWriter group = track.StartGroup();
+            for (byte id = 0; id < GroupLength; id++)
+            {
+                if (id == GroupLength / 2)
+                {
+                    await onMiddle(i);
+                }
+
+                frame.AsSpan().Fill(id);
+                await group.WriteAsync(frame, Cancel);
+            }
+        }
+
+        await track.DisposeAsync();
+    }
+
+    /// <summary>Reads a track to its end, and checks that every group is whole.</summary>
+    private static async Task<int> CountGroupsAsync(SubscribedTrack track, Action<int>? onObject = null)
+    {
+        int count = 0;
+        await foreach (MoqtObject item in track)
+        {
+            Assert.Equal((ulong)(count++ % GroupLength), item.Id);
+            Assert.Equal(FrameSize, item.Payload.Length);
+            Assert.False(item.Payload.Span.ContainsAnyExcept((byte)item.Id));
+            onObject?.Invoke(count);
+        }
+
+        Assert.Equal(0, count % GroupLength);
+        return count / GroupLength;
     }
 
     private async Task ServeAsync(MoqtRelay relay)
