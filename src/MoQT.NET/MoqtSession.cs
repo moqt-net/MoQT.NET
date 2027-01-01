@@ -691,21 +691,41 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
-    /// <summary>Waits for the older objects of a track, and gives them to its subscription.</summary>
+    /// <summary>
+    /// Waits for the older objects of a track, and gives them to its subscription, which has to do without them if their start is missing or they
+    /// don't come in time.
+    /// </summary>
     private async Task TakeMissedAsync(Subscription subscription, ulong requestId)
     {
         TaskCompletionSource<TransportReader?> stream = _missed[requestId];
-        await Task.WhenAny(stream.Task, _streamsTaken.Task).ConfigureAwait(false);
         SubgroupReader? missed = null;
-        if (!stream.TrySetResult(null) && await stream.Task.ConfigureAwait(false) is { } reader)
+        try
         {
-            var header = new SubgroupHeader { GroupId = subscription.Answer.Parameters.LargestObject!.Value.Group };
-            missed = new(reader, header, error => StopAsync(subscription, error), _options, new FetchReader(reader, _connection.Draft), subscription.Dropped);
-            subscription.Count(missed.Ended);
+            await Task.WhenAny(stream.Task, _streamsTaken.Task, Task.Delay(_options.ReorderingTimeout, _options.Time)).ConfigureAwait(false);
+            if (!stream.TrySetResult(null) && await stream.Task.ConfigureAwait(false) is { } reader)
+            {
+                subscription.Count(reader.Ended);
+                var fetch = new FetchReader(reader, _connection.Draft);
+                if (await fetch.HasStartAsync().ConfigureAwait(false))
+                {
+                    var header = new SubgroupHeader { GroupId = subscription.Answer.Parameters.LargestObject!.Value.Group };
+                    missed = new(reader, header, error => StopAsync(subscription, error), _options, fetch, subscription.Dropped);
+                }
+                else
+                {
+                    reader.Cancel();
+                }
+            }
         }
-
-        _missed.TryRemove(requestId, out _);
-        subscription.AddMissed(missed);
+        catch (QuicException)
+        {
+            // The publisher has cut it off.
+        }
+        finally
+        {
+            _missed.TryRemove(requestId, out _);
+            subscription.AddMissed(missed);
+        }
     }
 
     private async Task ReadDatagramsAsync()
