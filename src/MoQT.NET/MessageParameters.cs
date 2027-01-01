@@ -153,7 +153,16 @@ internal sealed class MessageParameters
         if (!draft.HasCountedFillParameters)
         {
             var fill = new MessageReader(reader.ReadBytes());
-            return Read(ref fill, draft, ParameterScope.Fill, count: null);
+            MessageReader counted = fill;
+            if (fill.IsAtEnd || counted.ReadNumber() is not (< (ulong)ParameterType.FillTimeout and ulong count))
+            {
+                return Read(ref fill, draft, ParameterScope.Fill, count: null);
+            }
+
+            // It isn't clear whether their count comes first, so both are read. No type that's allowed here is lower than this one, so a lower number is a count.
+            MessageParameters all = Read(ref counted, draft, ParameterScope.Fill, count);
+            counted.End();
+            return all;
         }
 
         ulong outer = reader.SwapLastKey(0); // Its parameters are a separate scope, so the key delta starts fresh and is then restored.
