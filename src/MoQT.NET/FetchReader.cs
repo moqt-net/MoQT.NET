@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using MoQT.NET.Quic;
 
 namespace MoQT.NET;
 
@@ -20,10 +21,13 @@ internal sealed class FetchReader(TransportReader reader, MoqtDraft draft)
     private Location? _last; // Of an object or a range.
     private SubgroupHeader _object; // What the last object had.
 
-    /// <summary>Whether the other side can't tell about some objects, or doesn't have them any more.</summary>
-    public bool IsIncomplete { get; private set; }
+    /// <summary>Waits for the start of the stream. Returns false if it doesn't have the first object of its range.</summary>
+    public async Task<bool> HasStartAsync() => await reader.PeekNumberAsync().ConfigureAwait(false) is < FirstMarker or EndOfNonExistentRange;
 
-    /// <summary>Goes on to the next object. Returns its fields and its number, which is null at the end.</summary>
+    /// <summary>
+    /// Goes on to the next object. Returns its fields and its number, which is null at the end. If the other side can't tell about some objects, or doesn't
+    /// have them any more, this fails as if it had cut off the stream, which it can do as well.
+    /// </summary>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     public async ValueTask<(SubgroupHeader Header, ulong? Id)> ReadAsync()
     {
@@ -81,7 +85,12 @@ internal sealed class FetchReader(TransportReader reader, MoqtDraft draft)
             throw new SessionException(SessionError.MalformedObject, $"An object starts with the unknown type 0x{type:x}.");
         }
 
-        IsIncomplete |= type != EndOfNonExistentRange;
+        if (type != EndOfNonExistentRange)
+        {
+            reader.Cancel();
+            throw new QuicException("The other side doesn't have all of the older objects.", (ulong)StreamError.UnknownObjectStatus);
+        }
+
         var end = new Location(await reader.ReadFieldAsync().ConfigureAwait(false), await reader.ReadFieldAsync().ConfigureAwait(false));
         if (_last is not { } last)
         {
