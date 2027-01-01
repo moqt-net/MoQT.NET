@@ -27,4 +27,15 @@ internal sealed record JoiningFetchMessage(ulong RequestId, ulong SubscriptionId
         reader.End();
         return message;
     }
+
+    public void Write(MessageWriter writer, MoqtDraft draft)
+    {
+        writer.Begin((ulong)RequestType.Fetch);
+        writer.WriteNumber(RequestId);
+        writer.WriteNumber(IsRelative ? RelativeJoining : AbsoluteJoining);
+        writer.WriteNumber(SubscriptionId);
+        writer.WriteNumber(Start);
+        Parameters.Write(writer, draft, ParameterScope.Fetch);
+        writer.End();
+    }
 }
