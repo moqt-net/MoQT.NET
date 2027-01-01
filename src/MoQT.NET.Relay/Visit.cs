@@ -23,7 +23,7 @@ internal sealed class Visit(MoqtSession session, long id)
         task.ContinueWith(Forget, CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
     }
 
-    /// <summary>Waits for all of that. Nothing can be started after this.</summary>
+    /// <summary>Waits for all of that. If more starts after this, it ends by itself, because the session has ended.</summary>
     public Task EndAsync()
     {
         lock (_running)
