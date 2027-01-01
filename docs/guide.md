@@ -39,6 +39,19 @@ await foreach (MoqtObject item in track)
 - Some publishers split a group into subgroups, so that a lost packet or a slow line only holds up a part of it. Their objects come as they arrive, which can be in another order than they were written in. Sort by `item.Group` and `item.Id` if that matters. Within an `item.Subgroup`, they're always in order.
 - For objects that are too large to have in memory, use `ReadSubgroupsAsync` in place of the loop. Read its groups in order or side by side, because one that you leave unread can keep newer ones from arriving.
 
+### Find out what there is
+
+If you don't know the names, ask for the namespaces:
+
+```csharp
+await foreach (NamespaceChange change in session.FindNamespacesAsync(["cameras"]))
+{
+    Console.WriteLine($"{string.Join('/', change.Namespace)} {(change.IsPublished ? "is there" : "is gone")}"); // Like cameras/garden.
+}
+```
+
+First come those that are there, and then every change. Which tracks there are in a namespace is for you and the publisher to agree on. Not every server answers this.
+
 ## Publish
 
 ```csharp
@@ -196,6 +209,7 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 | `DrainTimeout` | How long to wait for the last groups of a track that has ended. | 1 minute |
 | `UnreadTrackTimeout` | How long a live track's streams keep arriving unread before they're refused, so they can't hold up the other tracks. | 2 seconds |
 | `MaxPendingRequests` | How many requests for tracks can wait for you, and how many offers can be open. | 1000 |
+| `MaxFoundNamespaces` | How many namespaces the other side can have when you look for them. | 10000 |
 | `RetryAfter` | When the other side can try again if too many requests were waiting. | 1 second |
 | `MaxObjectSize` | The largest object that you can read as a whole. | 64 MiB |
 | `MaxObjectPropertiesSize` | How large the properties of an object can be. | 64 KiB |

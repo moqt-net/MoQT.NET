@@ -318,6 +318,20 @@ public sealed class MoqtOptions
     } = 1000;
 
     /// <summary>
+    /// How many namespaces the other side can have at once when you look for them with <see cref="MoqtSession.FindNamespacesAsync"/>, because this side
+    /// remembers them. With more, the search fails. The default is 10,000.
+    /// </summary>
+    public int MaxFoundNamespaces
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            field = value;
+        }
+    } = 10_000;
+
+    /// <summary>
     /// When the other side can try again after <see cref="MaxPendingRequests"/> was reached. The default is a second.
     /// It can be 0 to about 24 days, or <see cref="Timeout.InfiniteTimeSpan"/> to tell it not to.
     /// </summary>
