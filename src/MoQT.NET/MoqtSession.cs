@@ -26,6 +26,7 @@ public sealed class MoqtSession : IAsyncDisposable
     private readonly ConcurrentDictionary<TrackName, object> _published = new(); // With whatever claimed the track.
     private readonly ConcurrentDictionary<Publication, Task> _publications = new(); // Each until both sides have ended it.
     private readonly List<TrackName> _askedPrefixes = []; // Of the namespaces that the other side has asked for.
+    private readonly JoinTable _joins;
     private readonly bool _isServer;
     private readonly MoqtOptions _options;
     private readonly TaskCompletionSource<SetupMessage> _peerSetup = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -51,6 +52,7 @@ public sealed class MoqtSession : IAsyncDisposable
         _announcements = Channel.CreateBounded<AnnounceRequest>(options.MaxPendingRequests);
         _searches = Channel.CreateBounded<SearchRequest>(options.MaxPendingRequests);
         _subscriptions = new(options.Time, connection.Draft.HasOneSubscriptionPerTrack);
+        _joins = new(options.Time);
         (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
         _afterPeerRequests = _nextPeerRequestId;
         GoingAway = WaitForGoawayAsync();
@@ -348,13 +350,13 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <param name="cancellationToken">Gives up on an answer.</param>
     internal async Task<Publication> PublishAsync(TrackName track, MessageParameters parameters, byte[] properties, CancellationToken cancellationToken)
     {
-        ulong alias = Interlocked.Increment(ref _lastAlias);
+        ulong alias = Interlocked.Increment(ref _lastAlias), requestId = 0;
         object claim = new();
         StartPublishing(track, claim);
         try
         {
             return await RequestAsync(
-                id => new PublishMessage(id, track, alias, parameters, properties).Write, RequestOkMessage.Type, Start, cancellationToken).ConfigureAwait(false);
+                id => new PublishMessage(requestId = id, track, alias, parameters, properties).Write, RequestOkMessage.Type, Start, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -365,7 +367,8 @@ public sealed class MoqtSession : IAsyncDisposable
         Publication Start(RequestStream request, ReadOnlyMemory<byte> body)
         {
             MessageParameters answer = RequestOkMessage.Read(body.Span, _connection.Draft, ParameterScope.PublishOk).Parameters;
-            return StartPublication(request, alias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject, properties, () => StopPublishing(track, claim));
+            return StartPublication(
+                requestId, request, alias, _connection.Draft.ChooseWishes(parameters, answer), parameters.LargestObject, properties, () => StopPublishing(track, claim));
         }
     }
 
@@ -726,6 +729,12 @@ public sealed class MoqtSession : IAsyncDisposable
                 return;
             }
 
+            if (type == (ulong)RequestType.Fetch && _connection.Draft.HasJoiningFetch && JoiningFetchMessage.Read(body.Span, _connection.Draft) is { } join)
+            {
+                _ = await _joins.FindAsync(join.SubscriptionId, _options.ReorderingTimeout).ConfigureAwait(false)
+                    ?? throw new RequestException(new(RequestError.InvalidJoiningRequest, "There is no such subscription."));
+            }
+
             if (type != SubscribeMessage.Type)
             {
                 throw new RequestException(new(RequestError.NotSupported, "Only subscriptions and offers of a track are supported."));
@@ -734,6 +743,7 @@ public sealed class MoqtSession : IAsyncDisposable
             var message = SubscribeMessage.Read(body.Span, _connection.Draft);
             message.Parameters.ThrowIfUnsupported();
             StartPublishing(message.Track, message);
+            _joins.Expect(message.RequestId);
             _ = StopWhenCancelledAsync();
             if (!_requests.Writer.TryWrite(new(message, request, (parameters, properties) => AcceptAsync(message, request, parameters, properties), Stop)))
             {
@@ -741,7 +751,11 @@ public sealed class MoqtSession : IAsyncDisposable
                 throw TooMany();
             }
 
-            void Stop() => StopPublishing(message.Track, message);
+            void Stop()
+            {
+                StopPublishing(message.Track, message);
+                _joins.Remove(message.RequestId);
+            }
 
             async Task StopWhenCancelledAsync()
             {
@@ -866,16 +880,21 @@ public sealed class MoqtSession : IAsyncDisposable
         ulong alias = Interlocked.Increment(ref _lastAlias);
         var answer = new SubscribeOkMessage(alias, parameters, properties);
         await request.SendAsync(writer => answer.Write(writer, _connection.Draft)).ConfigureAwait(false);
-        Publication publication = StartPublication(request, alias, message.Parameters, parameters.LargestObject, properties, () => StopPublishing(message.Track, message));
+        Publication publication = StartPublication(message.RequestId, request, alias, message.Parameters, parameters.LargestObject, properties, () => StopPublishing(message.Track, message));
         _ = publication.RefuseFillAsync(message.RequestId, message.Parameters);
         return publication;
     }
 
     private Publication StartPublication(
-        RequestStream request, ulong alias, MessageParameters wishes, Location? largest, byte[] properties, Action onOver)
+        ulong requestId, RequestStream request, ulong alias, MessageParameters wishes, Location? largest, byte[] properties, Action onOver)
     {
         var publication = new Publication(_connection, request, alias, wishes, largest, properties, _options.Time);
-        publication.Over.UnsafeRegister(static onOver => ((Action)onOver!)(), onOver);
+        _joins.Add(requestId, publication);
+        publication.Over.Register(() =>
+        {
+            _joins.Remove(requestId);
+            onOver();
+        });
         _ = RunAsync(RunPublicationAsync(publication));
         return publication;
     }

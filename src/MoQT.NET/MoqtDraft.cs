@@ -58,6 +58,9 @@ public abstract class MoqtDraft
     /// <summary>Whether FILL_PARAMETERS carries a count of parameters (draft 23) rather than a length in bytes (drafts 18 and 22).</summary>
     internal virtual bool HasCountedFillParameters => false;
 
+    /// <summary>Whether a FETCH can ask for what a subscription has missed.</summary>
+    internal virtual bool HasJoiningFetch => false;
+
     /// <summary>Whether a fetch stream can say where a group or the track ends. In such a draft, its numbers also count from the next possible one.</summary>
     internal virtual bool HasEndsInFetch => false;
 

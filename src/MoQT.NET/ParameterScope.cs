@@ -10,6 +10,7 @@ internal enum ParameterScope
     SubscriptionUpdate,
     SubscriptionUpdateOk,
     Fill,
+    Fetch,
     NamespaceRequest,
     Namespace,
 }
