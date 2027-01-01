@@ -100,6 +100,76 @@ public sealed class MoqtRelayTests : IDisposable
         Assert.Equal(RequestError.Uninterested, await GetErrorAsync((await ConnectAsync(Everything)).PublishAsync(new(s_name), Cancel)));
     }
 
+    // Section "Publishing Namespaces": "The namespace remains published until all of them are withdrawn."
+    [Theory]
+    [InlineData(18, 23)]
+    [InlineData(23, 22)]
+    public async Task A_namespace_can_be_found_while_any_session_announces_it(int publisherDraft, int subscriberDraft)
+    {
+        MoqtSession anna = await ConnectAsync(Everything, publisherDraft), twin = await ConnectAsync(Everything, publisherDraft);
+        await using IAsyncEnumerator<string> found = Find(await ConnectAsync(Everything, subscriberDraft), "room");
+        Announcement first = await anna.AnnounceAsync(["room", "anna"], Cancel);
+        Assert.Equal("+room/anna", await NextAsync(found));
+        await twin.AnnounceAsync(["room", "anna"], Cancel);
+
+        first.Dispose();
+        Announcement other = await anna.AnnounceAsync(["room", "other"], Cancel);
+        Assert.Equal("+room/other", await NextAsync(found)); // And not the end of the one before.
+
+        await twin.DisposeAsync(); // Which withdraws it too.
+        Assert.Equal("-room/anna", await NextAsync(found));
+        other.Dispose();
+        Assert.Equal("-room/other", await NextAsync(found));
+    }
+
+    // Section "Namespace Subscription Authorization": "The publisher MUST ensure the subscriber is authorized to perform a namespace subscription."
+    [Fact]
+    public async Task Nobody_finds_a_namespace_that_its_rules_or_scope_keep_away()
+    {
+        MoqtSession publisher = await ConnectAsync(Everything), elsewhere = await ConnectAsync(new("two") { Publish = [[]], Subscribe = [[]] });
+        foreach (string[] name in (string[][])[["secret"], ["room"], ["room", "anna"], ["room", "ben"]])
+        {
+            await publisher.AnnounceAsync(name, Cancel);
+        }
+
+        await elsewhere.AnnounceAsync(["room", "anna", "elsewhere"], Cancel);
+        MoqtSession guest = await ConnectAsync(new("one") { Subscribe = [["room", "anna"]] }, draft: 23); // Which can search twice at once.
+        await using IAsyncEnumerator<string> found = Find(guest);
+
+        string?[] names = [await NextAsync(found), await NextAsync(found)];
+        Assert.Equal(["+room", "+room/anna"], names.Order()); // There can be tracks for it in the whole room too.
+        await publisher.AnnounceAsync(["room", "anna", "last"], Cancel);
+        Assert.Equal("+room/anna/last", await NextAsync(found));
+
+        Assert.Equal(RequestError.Unauthorized, await GetErrorAsync(NextAsync(Find(guest, "room", "ben"))));
+        Assert.Equal(RequestError.Unauthorized, await GetErrorAsync(guest.AnnounceAsync(["room", "anna"], Cancel)));
+    }
+
+    [Fact]
+    public async Task A_scope_starts_empty_after_everyone_has_left()
+    {
+        MoqtSession publisher = await ConnectAsync(Everything);
+        await publisher.AnnounceAsync(["old"], Cancel);
+        await publisher.DisposeAsync();
+        await Task.WhenAll(_serving);
+
+        MoqtSession next = await ConnectAsync(Everything);
+        await next.AnnounceAsync(["new"], Cancel);
+
+        Assert.Equal("+new", await NextAsync(Find(next)));
+    }
+
+    [Fact]
+    public async Task A_session_has_to_be_accepted_for_a_relay()
+    {
+        (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair();
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
+        MoqtSession accepted = await MoqtSession.StartAsync(server, isServer: true, new(), Cancel, new() { AcceptsOffers = true });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _relay.ServeAsync(accepted, Cancel));
+        await connecting;
+    }
+
     // Section "Session Termination Error Codes": UNAUTHORIZED is 0x2.
     [Theory]
     [InlineData(false)]
@@ -194,6 +264,13 @@ public sealed class MoqtRelayTests : IDisposable
 
     private static Task<SubscribedTrack> SubscribeAsync(MoqtSession session) => session.SubscribeAsync(s_name, cancellationToken: Cancel);
 
+    /// <summary>Returns the next change, like +a/b or -a/b, or null at the end.</summary>
+    private static async Task<string?> NextAsync(IAsyncEnumerator<string> changes) =>
+        await changes.MoveNextAsync().AsTask().WaitAsync(Cancel) ? changes.Current : null;
+
+    private static IAsyncEnumerator<string> Find(MoqtSession session, params string[] prefix) => session.FindNamespacesAsync(prefix, Cancel)
+        .Select(change => $"{(change.IsPublished ? "+" : "-")}{string.Join('/', change.Namespace)}").GetAsyncEnumerator(Cancel);
+
     private string ReadLog()
     {
         string all = "";
@@ -212,7 +289,7 @@ public sealed class MoqtRelayTests : IDisposable
     {
         (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair(draft);
         Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
-        MoqtSession accepted = await MoqtSession.StartAsync(server, isServer: true, new(), Cancel, new() { AcceptsOffers = true });
+        MoqtSession accepted = await MoqtSession.StartAsync(server, isServer: true, new(), Cancel, new() { IsForRelay = true });
         _rules.Next = pass;
         _serving.Add(_relay.ServeAsync(accepted, _stopping.Token));
         return await connecting;

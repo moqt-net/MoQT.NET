@@ -16,16 +16,19 @@ public sealed class PublishedNamespaces
     {
         var name = new TrackName(namespaceFields, "");
         name.ThrowIfSessionLevel(nameof(namespaceFields));
-        return Change(names => names.Add(name));
+        return Add(name);
     }
 
     /// <summary>Removes a namespace, because no new subscriptions to its tracks are wanted. The ones that run go on. Returns false if it isn't there.</summary>
     /// <param name="namespaceFields">Its fields, as in <see cref="TrackName"/>.</param>
     public bool Remove(params string[] namespaceFields)
     {
-        var name = new TrackName(namespaceFields, "");
-        return Change(names => names.Remove(name));
+        return Remove(new TrackName(namespaceFields, ""));
     }
+
+    internal bool Add(TrackName name) => Change(names => names.Add(name));
+
+    internal bool Remove(TrackName name) => Change(names => names.Remove(name));
 
     /// <summary>Returns the namespaces with this prefix, and what completes at the next change of any.</summary>
     internal (HashSet<TrackName> Names, Task Changed) Find(TrackName prefix)

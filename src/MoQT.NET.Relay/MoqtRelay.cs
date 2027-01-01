@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using Microsoft.Extensions.Logging;
@@ -9,9 +8,11 @@ namespace MoQT.NET.Relay;
 /// Passes on tracks between sessions: what one publishes, any number of others can subscribe to. It doesn't change or read what is in them.
 /// </summary>
 /// <remarks>
-/// Sessions come from a <see cref="MoqtListener"/> with <see cref="MoqtOptions.AcceptsOffers"/>, and publishers have to offer their tracks
+/// Sessions come from a <see cref="MoqtListener"/> with <see cref="MoqtOptions.IsForRelay"/>, and publishers have to offer their tracks
 /// with <see cref="MoqtSession.PublishAsync(PublishedTrack, CancellationToken)"/>. A subscriber starts with the next object.
-/// So far, a relay doesn't have all the messages that the drafts want from one: it knows nothing of FETCH, TRACK_STATUS, or announced namespaces.
+/// Whoever looks for namespaces finds those that were announced with <see cref="MoqtSession.AnnounceAsync"/>, as far as it can subscribe to tracks in them.
+/// So far, a relay doesn't have all the messages that the drafts want from one: it knows nothing of FETCH, TRACK_STATUS or SUBSCRIBE_TRACKS, and it doesn't
+/// ask the publisher of a namespace for its tracks.
 /// </remarks>
 /// <param name="rules">Decides who gets in.</param>
 /// <param name="logger">Hears what happens at the relay.</param>
@@ -21,18 +22,24 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     private readonly RelayRules _rules = rules ?? throw new ArgumentNullException(nameof(rules));
     private readonly ILogger _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly RelayOptions _options = options ?? new();
-    private readonly ConcurrentDictionary<(string Scope, TrackName Name), RelayedTrack> _tracks = new();
+    private readonly Dictionary<string, RelayScope> _scopes = []; // Those with sessions.
     private long _lastSession;
 
     /// <summary>Serves a client until it leaves, and closes its session.</summary>
     /// <param name="session">The client's session. Nothing else can read its requests and offers.</param>
     /// <param name="cancellationToken">Closes the session at once.</param>
-    /// <exception cref="InvalidOperationException">The session was accepted without <see cref="MoqtOptions.AcceptsOffers"/>.</exception>
+    /// <exception cref="InvalidOperationException">The session was accepted without <see cref="MoqtOptions.IsForRelay"/>.</exception>
     public async Task ServeAsync(MoqtSession session, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(session);
+        if (!session.IsForRelay)
+        {
+            throw new InvalidOperationException($"A relay needs sessions that were accepted with {nameof(MoqtOptions)}.{nameof(MoqtOptions.IsForRelay)}.");
+        }
+
         long start = Stopwatch.GetTimestamp();
         var visit = new Visit(session, Interlocked.Increment(ref _lastSession));
+        RelayScope? scope = null;
         if (_options.LogAddresses)
         {
             LogAddress(visit.Id, session.RemoteAddress);
@@ -42,14 +49,18 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         {
             await using (session.ConfigureAwait(false))
             {
-                IAsyncEnumerable<PublishRequest> offers = session.ReadOffersAsync(cancellationToken);
                 if (await AdmitAsync(visit, cancellationToken).ConfigureAwait(false) is not { } pass)
                 {
                     await session.EndAsync(new SessionException(SessionError.Unauthorized, "The relay's rules don't allow this session.")).ConfigureAwait(false);
                     return;
                 }
 
-                await Task.WhenAll(TakeOffersAsync(visit, pass, offers), AnswerRequestsAsync(visit, pass, cancellationToken)).ConfigureAwait(false);
+                scope = Enter(pass.Scope);
+                await Task.WhenAll(
+                    HandleAsync(session.ReadOffersAsync(cancellationToken), offer => TakeOfferAsync(visit, pass, scope, offer)),
+                    HandleAsync(session.ReadRequestsAsync(cancellationToken), request => AnswerAsync(visit, pass, scope, request)),
+                    HandleAsync(session.ReadAnnouncementsAsync(cancellationToken), request => TakeAnnouncementAsync(visit, pass, scope, request)),
+                    HandleAsync(session.ReadSearchesAsync(cancellationToken), request => AnswerAsync(visit, pass, scope, request))).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -60,7 +71,42 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         {
             MoqtStatistics statistics = session.GetStatistics();
             LogEnded(visit.Id, Stopwatch.GetElapsedTime(start), statistics.BytesReceived, statistics.BytesSent, statistics.PacketsLost, statistics.PacketsSent);
-            await Task.WhenAll([.. visit.Forwarding, .. visit.Answering]).ConfigureAwait(false); // What its tracks still have goes to their subscribers.
+            await visit.EndAsync().ConfigureAwait(false); // What its tracks still have goes to their subscribers.
+            Leave(scope);
+        }
+
+        // None of them waits for another one.
+        async Task HandleAsync<T>(IAsyncEnumerable<T> requests, Func<T, Task> handle)
+        {
+            await foreach (T request in requests.ConfigureAwait(false))
+            {
+                visit.Start(() => handle(request));
+            }
+        }
+    }
+
+    private RelayScope Enter(string name)
+    {
+        lock (_scopes)
+        {
+            if (!_scopes.TryGetValue(name, out RelayScope? scope))
+            {
+                _scopes[name] = scope = new(name);
+            }
+
+            scope.Sessions++;
+            return scope;
+        }
+    }
+
+    private void Leave(RelayScope? scope)
+    {
+        lock (_scopes)
+        {
+            if (scope is not null && --scope.Sessions == 0)
+            {
+                _scopes.Remove(scope.Name);
+            }
         }
     }
 
@@ -87,29 +133,19 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         }
     }
 
-    private async Task TakeOffersAsync(Visit visit, RelayPass pass, IAsyncEnumerable<PublishRequest> offers)
+    private async Task TakeOfferAsync(Visit visit, RelayPass pass, RelayScope scope, PublishRequest offer)
     {
-        await foreach (PublishRequest offer in offers.ConfigureAwait(false))
+        if (!pass.CanPublish(offer.Track))
         {
-            if (!pass.CanPublish(offer.Track))
-            {
-                LogForbidden(visit.Id, "publish", Show(offer.Track));
-                await offer.RejectAsync(RequestError.Unauthorized).ConfigureAwait(false);
-            }
-            else
-            {
-                visit.Forwarding.RemoveAll(task => task.IsCompletedSuccessfully);
-                visit.Forwarding.Add(ForwardAsync(visit, (pass.Scope, offer.Track), offer));
-            }
+            LogForbidden(visit.Id, "publish", Show(offer.Track));
+            await offer.RejectAsync(RequestError.Unauthorized).ConfigureAwait(false);
+            return;
         }
-    }
 
-    private async Task ForwardAsync(Visit visit, (string Scope, TrackName Name) key, PublishRequest offer)
-    {
         var track = new PublishedTrack(offer.Track, offer.Message.Properties, offer.Message.Parameters.LargestObject) { MaxSubscriberBuffer = _options.MaxSubscriberBuffer };
         var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var relayed = new RelayedTrack(track, accepted.Task);
-        if (!_tracks.TryAdd(key, relayed))
+        if (!scope.Tracks.TryAdd(offer.Track, relayed))
         {
             LogTaken(visit.Id, Show(offer.Track));
             await offer.RejectAsync(RequestError.Uninterested, "Another session publishes this track.").ConfigureAwait(false);
@@ -118,10 +154,10 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
         SubscribedTrack taken = await offer.AcceptAsync().ConfigureAwait(false);
         accepted.SetResult();
-        LogTrackStarted(visit.Id, Show(key.Name));
+        LogTrackStarted(visit.Id, Show(offer.Track));
         PublishDoneStatus status = await new TrackForwarder(taken.Subscription, track).RunAsync().ConfigureAwait(false);
-        _tracks.TryRemove(new(key, relayed)); // From here on, someone else can publish it.
-        LogTrackEnded(visit.Id, Show(key.Name), status);
+        scope.Tracks.TryRemove(new(offer.Track, relayed)); // From here on, someone else can publish it.
+        LogTrackEnded(visit.Id, Show(offer.Track), status);
         await track.EndAsync(status, status switch
         {
             PublishDoneStatus.TrackEnded => "",
@@ -130,23 +166,45 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         }).ConfigureAwait(false);
     }
 
-    private async Task AnswerRequestsAsync(Visit visit, RelayPass pass, CancellationToken cancellationToken)
+    private async Task TakeAnnouncementAsync(Visit visit, RelayPass pass, RelayScope scope, AnnounceRequest request)
     {
-        await foreach (SubscribeRequest request in visit.Session.ReadRequestsAsync(cancellationToken).ConfigureAwait(false))
+        if (!pass.CanPublish(request.Namespace))
         {
-            visit.Answering.RemoveAll(task => task.IsCompletedSuccessfully);
-            visit.Answering.Add(AnswerAsync(visit, pass, request)); // They don't wait for each other.
+            LogForbidden(visit.Id, "announce", Show(request.Namespace));
+            await request.RejectAsync(RequestError.Unauthorized).ConfigureAwait(false);
+            return;
+        }
+
+        scope.Announce(request.Namespace); // First, so that it can be found as soon as its publisher has the answer.
+        LogAnnounced(visit.Id, Show(request.Namespace));
+        await request.AcceptAsync().ConfigureAwait(false);
+        await request.Ended.ConfigureAwait(false);
+        scope.Withdraw(request.Namespace);
+        LogWithdrawn(visit.Id, Show(request.Namespace));
+    }
+
+    private async Task AnswerAsync(Visit visit, RelayPass pass, RelayScope scope, SearchRequest request)
+    {
+        if (pass.CanSee(request.Prefix))
+        {
+            LogSearching(visit.Id, Show(request.Prefix));
+            request.Accept(scope.Namespaces, pass.CanSee);
+        }
+        else
+        {
+            LogForbidden(visit.Id, "look for namespaces in", Show(request.Prefix));
+            await request.RejectAsync(RequestError.Unauthorized).ConfigureAwait(false);
         }
     }
 
-    private async Task AnswerAsync(Visit visit, RelayPass pass, SubscribeRequest request)
+    private async Task AnswerAsync(Visit visit, RelayPass pass, RelayScope scope, SubscribeRequest request)
     {
         if (!pass.CanSubscribe(request.Track))
         {
             LogForbidden(visit.Id, "subscribe to", Show(request.Track));
             await request.RejectAsync(RequestError.Unauthorized).ConfigureAwait(false);
         }
-        else if (!_tracks.TryGetValue((pass.Scope, request.Track), out RelayedTrack? track) || !await TrySubscribeAsync(visit, request, track).ConfigureAwait(false))
+        else if (!scope.Tracks.TryGetValue(request.Track, out RelayedTrack? track) || !await TrySubscribeAsync(visit, request, track).ConfigureAwait(false))
         {
             LogMissing(visit.Id, Show(request.Track));
             await request.RejectAsync(RequestError.DoesNotExist).ConfigureAwait(false);
@@ -216,6 +274,15 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     [LoggerMessage(LogLevel.Debug, "Session {Session} doesn't get {Track} any more.")]
     private partial void LogUnsubscribed(long session, object track);
 
+    [LoggerMessage(LogLevel.Debug, "Session {Session} announced {Namespace}.")]
+    private partial void LogAnnounced(long session, object @namespace);
+
+    [LoggerMessage(LogLevel.Debug, "Session {Session} doesn't announce {Namespace} any more.")]
+    private partial void LogWithdrawn(long session, object @namespace);
+
+    [LoggerMessage(LogLevel.Debug, "Session {Session} looks for namespaces in {Namespace}.")]
+    private partial void LogSearching(long session, object @namespace);
+
     [LoggerMessage(LogLevel.Debug, "Session {Session} isn't allowed to {Action} {Track}.")]
     private partial void LogForbidden(long session, string action, object track);
 
@@ -224,19 +291,4 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
     [LoggerMessage(LogLevel.Debug, "Session {Session} offered {Track}, which another session publishes.")]
     private partial void LogTaken(long session, object track);
-
-    /// <param name="Track">Has the subscribers.</param>
-    /// <param name="Accepted">Completes when its publisher has been told that the relay takes it.</param>
-    private sealed record RelayedTrack(PublishedTrack Track, Task Accepted);
-
-    /// <param name="Session">The client's session.</param>
-    /// <param name="Id">Its number in the logs.</param>
-    private sealed record Visit(MoqtSession Session, long Id)
-    {
-        /// <summary>The tracks that it publishes. Only the loop over its offers changes this.</summary>
-        public List<Task> Forwarding { get; } = [];
-
-        /// <summary>Its requests that don't have an answer yet. Only the loop over them changes this.</summary>
-        public List<Task> Answering { get; } = [];
-    }
 }

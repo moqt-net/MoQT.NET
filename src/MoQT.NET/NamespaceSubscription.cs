@@ -1,10 +1,14 @@
 namespace MoQT.NET;
 
 /// <summary>Drafts 18, 22 and 23, section "Subscribing to Namespaces": tells the other side which namespaces there are, until it cancels.</summary>
-internal sealed class NamespaceSubscription(RequestStream request, TrackName prefix, PublishedNamespaces namespaces, MoqtDraft draft)
+/// <param name="request">The request.</param>
+/// <param name="prefix">What the namespaces start with.</param>
+/// <param name="namespaces">The list.</param>
+/// <param name="isVisible">Whether the other side can know about one. Null if it can see the whole list.</param>
+/// <param name="draft">The session's draft.</param>
+internal sealed class NamespaceSubscription(
+    RequestStream request, TrackName prefix, PublishedNamespaces namespaces, Func<TrackName, bool>? isVisible, MoqtDraft draft)
 {
-    public TrackName Prefix => prefix;
-
     public async Task RunAsync(Action<ulong> checkRequestId)
     {
         Task telling = TellAsync();
@@ -20,6 +24,7 @@ internal sealed class NamespaceSubscription(RequestStream request, TrackName pre
         while (!request.Ended.IsCompleted)
         {
             (HashSet<TrackName> names, Task changed) = namespaces.Find(prefix);
+            names.RemoveWhere(name => isVisible?.Invoke(name) == false);
             if (!names.SetEquals(told))
             {
                 HashSet<TrackName> before = told;

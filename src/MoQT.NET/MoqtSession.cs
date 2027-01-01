@@ -22,6 +22,7 @@ public sealed class MoqtSession : IAsyncDisposable
     private readonly Channel<SubscribeRequest> _requests;
     private readonly Channel<PublishRequest> _offers = Channel.CreateUnbounded<PublishRequest>(); // Offers are counted until they're over.
     private readonly Channel<AnnounceRequest> _announcements;
+    private readonly Channel<SearchRequest> _searches;
     private readonly HashSet<ulong> _earlyRequestIds = [];
     private readonly ConcurrentDictionary<TrackName, object> _published = new(); // With whatever claimed the track.
     private readonly ConcurrentDictionary<Publication, Task> _publications = new(); // Each until both sides have ended it.
@@ -49,6 +50,7 @@ public sealed class MoqtSession : IAsyncDisposable
         _options = options;
         _requests = Channel.CreateBounded<SubscribeRequest>(options.MaxPendingRequests);
         _announcements = Channel.CreateBounded<AnnounceRequest>(options.MaxPendingRequests);
+        _searches = Channel.CreateBounded<SearchRequest>(options.MaxPendingRequests);
         _subscriptions = new(options.Time, connection.Draft.HasOneSubscriptionPerTrack);
         (_nextRequestId, _nextPeerRequestId) = isServer ? (1ul, 0ul) : (0ul, 1ul); // Section "Request ID"
         _afterPeerRequests = _nextPeerRequestId;
@@ -78,6 +80,8 @@ public sealed class MoqtSession : IAsyncDisposable
     public string? Origin => _connection.Origin;
 
     internal IPAddress? RemoteAddress => _connection.RemoteAddress;
+
+    internal bool IsForRelay => _options.IsForRelay;
 
     /// <summary>What the connection has done so far, for a log for example. After the session's end, these are its last figures.</summary>
     /// <remarks>It asks the thread that handles the connection, and waits for the answer. That's fine once a second, but not for each object.</remarks>
@@ -222,6 +226,9 @@ public sealed class MoqtSession : IAsyncDisposable
 
     /// <summary>Waits for each namespace that the other side announces, until the session ends. Each one needs an answer.</summary>
     internal IAsyncEnumerable<AnnounceRequest> ReadAnnouncementsAsync(CancellationToken cancellationToken) => _announcements.Reader.ReadAllAsync(cancellationToken);
+
+    /// <summary>Waits for each question for namespaces, until the session ends. Each one needs an answer.</summary>
+    internal IAsyncEnumerable<SearchRequest> ReadSearchesAsync(CancellationToken cancellationToken) => _searches.Reader.ReadAllAsync(cancellationToken);
 
     /// <summary>Asks the other side for a track.</summary>
     /// <param name="track">The track's name.</param>
@@ -508,6 +515,7 @@ public sealed class MoqtSession : IAsyncDisposable
         _requests.Writer.TryComplete();
         _offers.Writer.TryComplete();
         _announcements.Writer.TryComplete();
+        _searches.Writer.TryComplete();
     }
 
     private async Task OpenControlStreamAsync(MessageWriter setup)
@@ -713,11 +721,9 @@ public sealed class MoqtSession : IAsyncDisposable
                 return;
             }
 
-            if (type == (ulong)RequestType.SubscribeNamespace && _options.Namespaces is { } namespaces)
+            if (type == (ulong)RequestType.SubscribeNamespace && (_options.IsForRelay || _options.Namespaces is not null))
             {
-                TrackName prefix = NamespaceRequestMessage.Read(RequestType.SubscribeNamespace, body.Span, _connection.Draft).Namespace;
-                AddPrefix(prefix);
-                _ = RunAsync(TellNamespacesAsync(new(request, prefix, namespaces, _connection.Draft)));
+                TakeSearch(NamespaceRequestMessage.Read(RequestType.SubscribeNamespace, body.Span, _connection.Draft).Namespace, request);
                 return;
             }
 
@@ -768,12 +774,29 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
-    private async Task TellNamespacesAsync(NamespaceSubscription subscription)
+    private void TakeSearch(TrackName prefix, RequestStream request)
     {
-        await subscription.RunAsync(CheckRequestId).ConfigureAwait(false);
-        lock (_askedPrefixes)
+        AddPrefix(prefix);
+        _ = RemovePrefixAsync();
+        if (!_options.IsForRelay)
         {
-            _askedPrefixes.Remove(subscription.Prefix);
+            Accept(_options.Namespaces!, isVisible: null);
+        }
+        else if (!_searches.Writer.TryWrite(new(prefix, request, Accept)))
+        {
+            throw TooMany();
+        }
+
+        void Accept(PublishedNamespaces namespaces, Func<TrackName, bool>? isVisible) =>
+            _ = RunAsync(new NamespaceSubscription(request, prefix, namespaces, isVisible, _connection.Draft).RunAsync(CheckRequestId));
+
+        async Task RemovePrefixAsync()
+        {
+            await request.Ended.ConfigureAwait(false);
+            lock (_askedPrefixes)
+            {
+                _askedPrefixes.Remove(prefix);
+            }
         }
     }
 
