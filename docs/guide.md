@@ -47,7 +47,7 @@ A new subscriber starts with the next object, which can be in the middle of a gr
 await using SubscribedTrack track = await session.SubscribeAsync(name, TrackStart.CurrentGroup);
 ```
 
-What's already there of the group comes first, and then the rest. If the publisher doesn't have the group's beginning any more, you get the next group, and nothing of the current one. Our relay keeps the newest group of each track. A `PublishedTrack` only does that with a `MaxNewestGroupSize`.
+What's already there of the group comes first, and then the rest. If the publisher doesn't have the group's beginning any more, you get the next group, and nothing of the current one. A `PublishedTrack` only keeps it with a `MaxNewestGroupSize`. Our relay always does, but if a track has no subscribers yet, the first one only gets the beginning if the publisher has kept it.
 
 ### Find out what there is
 

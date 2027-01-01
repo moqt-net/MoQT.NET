@@ -101,6 +101,59 @@ public sealed class MoqtRelayTests : IDisposable
         Assert.Equal([6], (await first).Payload.ToArray());
     }
 
+    // Draft 23, section "Subscriber Interactions": a relay "retrieves any missing objects upstream using a SUBSCRIBE with FILL_PARAMETERS or FETCHes".
+    [Theory]
+    [InlineData(18, 23, 1 << 20)]
+    [InlineData(22, 18, 1 << 20)]
+    [InlineData(23, 22, 1 << 20)]
+    [InlineData(18, 22, 0)]
+    [InlineData(23, 23, 0)]
+    public async Task The_first_subscriber_can_join_in_the_middle_of_a_group_too(int publisherDraft, int subscriberDraft, int maxKept)
+    {
+        MoqtSession publisher = await ConnectAsync(Everything, publisherDraft), ben = await ConnectAsync(Everything, subscriberDraft), cleo = await ConnectAsync(Everything, subscriberDraft);
+        await publisher.AnnounceAsync(["room"], Cancel);
+        var track = new PublishedTrack(s_name) { MaxNewestGroupSize = maxKept };
+        GroupWriter group = track.StartGroup();
+        SubgroupWriter extra = group.StartSubgroup(priority: 200);
+        await group.WriteAsync(new byte[] { 0 }, Cancel);
+        await extra.WriteAsync(new byte[] { 1 }, Cancel);
+
+        Task<SubscribedTrack> whole = ben.SubscribeAsync(s_name, TrackStart.CurrentGroup, cancellationToken: Cancel), rest = SubscribeAsync(cleo);
+        await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(track);
+        await using IAsyncEnumerator<MoqtObject> objects = (await whole).GetAsyncEnumerator(Cancel), others = (await rest).GetAsyncEnumerator(Cancel);
+        Assert.Equal(maxKept > 0 ? [0, 1] : [], await ReadAsync(objects, maxKept > 0 ? 2 : 0));
+        await group.WriteAsync(new byte[] { 2 }, Cancel);
+        Assert.Equal([2], await ReadAsync(others, 1)); // Nobody else has to do without the rest of the group.
+        await group.DisposeAsync();
+        await using GroupWriter next = track.StartGroup();
+        await next.WriteAsync(new byte[] { 3 }, Cancel);
+
+        Assert.Equal(maxKept > 0 ? [2, 3] : [3], await ReadAsync(objects, maxKept > 0 ? 2 : 1));
+
+        static async Task<List<int>> ReadAsync(IAsyncEnumerator<MoqtObject> from, int count)
+        {
+            var read = new List<int>();
+            while (read.Count < count && await from.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(4), Cancel)) // Less than any timeout here.
+            {
+                read.Add(from.Current.Payload.Span[0]);
+            }
+
+            return read;
+        }
+    }
+
+    [Fact]
+    public async Task A_relay_that_keeps_nothing_asks_for_nothing_older()
+    {
+        _relay = CreateRelay(new() { MaxNewestGroupSize = 0 });
+        MoqtSession publisher = await ConnectAsync(Everything);
+        await publisher.AnnounceAsync(["room"], Cancel);
+
+        _ = SubscribeAsync(await ConnectAsync(Everything));
+
+        Assert.Null((await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).Message.Parameters.Fill);
+    }
+
     // Section "Publisher Interactions": it "MUST verify that publishers are authorized", and section "Subscriber Interactions" says the same about subscribers.
     [Fact]
     public async Task Rules_say_who_can_publish_and_subscribe_to_what()

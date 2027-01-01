@@ -181,6 +181,11 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             MaxNewestGroupSize = _options.MaxNewestGroupSize,
             Time = _options.Time,
         };
+        if (taken.Missed is not null)
+        {
+            track.ExpectMissed();
+        }
+
         LogTrackStarted(publisher.Id, Show(track.Name));
         relayed.Start(track, isAskedFor ? StopTaking : null);
         PublishDoneStatus status = await new TrackForwarder(taken, track).RunAsync().ConfigureAwait(false);
@@ -329,7 +334,8 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         LogAsking(publisher.Id, Show(relayed.Name));
         try
         {
-            return (await publisher.Session.SubscribeAsync(relayed.Name, cancellationToken: giveUp.Token).ConfigureAwait(false)).Subscription;
+            TrackStart start = _options.MaxNewestGroupSize > 0 ? TrackStart.CurrentGroup : TrackStart.NextObject;
+            return await publisher.Session.SubscribeAsync(relayed.Name, start, Delivery.Complete, isForRelay: true, giveUp.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (giveUp.IsCancellationRequested)
         {

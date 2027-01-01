@@ -245,11 +245,15 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <exception cref="RequestException">The other side doesn't have the track, or doesn't allow it.</exception>
     /// <exception cref="MoqtException">The session has ended.</exception>
     /// <exception cref="InvalidOperationException">The track's name is empty and the session uses draft 23.</exception>
-    public async Task<SubscribedTrack> SubscribeAsync(TrackName track, TrackStart start, Delivery? delivery = null, CancellationToken cancellationToken = default)
+    public async Task<SubscribedTrack> SubscribeAsync(TrackName track, TrackStart start, Delivery? delivery = null, CancellationToken cancellationToken = default) =>
+        new(await SubscribeAsync(track, start, delivery ?? Delivery.Complete, isForRelay: false, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>Does the same. For a relay, nothing waits for the older objects, which come from <see cref="Subscription.Missed"/>.</summary>
+    internal async Task<Subscription> SubscribeAsync(TrackName track, TrackStart start, Delivery delivery, bool isForRelay, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(track);
         ThrowIfEmptyName(track);
-        MessageParameters parameters = (delivery ?? Delivery.Complete).ToParameters();
+        MessageParameters parameters = delivery.ToParameters();
         if (start == TrackStart.CurrentGroup)
         {
             // Draft 23, section "Joining an Ongoing Track": the next object, and what came before it in the current group, which is the first one back.
@@ -257,7 +261,7 @@ public sealed class MoqtSession : IAsyncDisposable
             parameters.Fill = new() { Filter = new(LocationFilterType.RelativeStart, new(1, 0)) };
         }
 
-        return new(await RequestTrackAsync(track, parameters, cancellationToken).ConfigureAwait(false));
+        return await RequestTrackAsync(track, parameters, cancellationToken, isForRelay).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -301,7 +305,7 @@ public sealed class MoqtSession : IAsyncDisposable
     }
 
     /// <summary>Asks the other side for a track. Fails with a <see cref="RequestException"/> if it says no.</summary>
-    internal async Task<Subscription> RequestTrackAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken)
+    internal async Task<Subscription> RequestTrackAsync(TrackName track, MessageParameters parameters, CancellationToken cancellationToken, bool isForRelay = false)
     {
         using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _subscriptions.StartRequest(track, giveUp);
@@ -349,7 +353,7 @@ public sealed class MoqtSession : IAsyncDisposable
                 throw new MoqtException("The track has a mandatory property that this library doesn't know.");
             }
 
-            isJoining = wantsMissed && subscription.ExpectMissed();
+            isJoining = wantsMissed && subscription.ExpectMissed(isForRelay);
             _subscriptions.Add(subscription);
             _ = RunAsync(RunSubscriptionAsync(subscription, checkRequestId: null));
             if (isJoining)

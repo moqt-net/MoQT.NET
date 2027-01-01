@@ -18,6 +18,8 @@ public sealed class PublishedTrack : IAsyncDisposable
     private ulong _nextGroup = (ulong)DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); // Section "Group IDs": they go up, also after a restart.
     private long _nextOrder;
     private Location? _largest;
+    private TaskCompletionSource? _missed;
+    private ulong _missedGroup;
     private bool _isOver;
 
     /// <param name="name">The track's name. Its namespace can't start with ".session", which the drafts keep for themselves.</param>
@@ -243,11 +245,14 @@ public sealed class PublishedTrack : IAsyncDisposable
         lock (_lock)
         {
             _isOver = true;
-            NewestGroup.Clear();
             ending = _subscribers.ConvertAll(subscriber => (subscriber, subscriber.EndGroups()));
         }
 
         await Task.WhenAll(ending.Select(one => one.Subscriber.EndAsync(status == PublishDoneStatus.MalformedTrack ? Task.CompletedTask : one.Arriving, status, reason))).ConfigureAwait(false);
+        lock (_lock)
+        {
+            NewestGroup.Clear(); // Not before, because someone can have asked for it just now.
+        }
     }
 
     /// <summary>Adds a subscriber, which gets every object from here on.</summary>
@@ -451,6 +456,30 @@ public sealed class PublishedTrack : IAsyncDisposable
 
         await subscriber.CutOffAsync().ConfigureAwait(false);
     }
+
+    /// <summary>Says that the older objects of the newest group will come from its publisher, until <see cref="EndMissed"/>. Call this before anyone can subscribe.</summary>
+    internal void ExpectMissed()
+    {
+        _missed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        NewestGroup.Id = _missedGroup = _largest!.Value.Group; // So that its end counts too, which can come before these.
+    }
+
+    /// <summary>Keeps one of these objects for those who ask for it. The other subscribers don't get it.</summary>
+    internal void Keep(SubgroupHeader header, ulong objectId, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> properties)
+    {
+        lock (_lock)
+        {
+            if (NewestGroup.TryReserve(new(header.GroupId, objectId), payload.Length + properties.Length + TrackSubscriber.ObjectCost))
+            {
+                NewestGroup.Add(new(Copy(objectId, payload, properties, ObjectStatus.Normal, uses: 1), header.SubgroupId, header.Priority ?? Priority));
+            }
+        }
+    }
+
+    internal void EndMissed() => _missed?.TrySetResult();
+
+    /// <summary>Completes when nothing older will come of a group.</summary>
+    internal Task WaitForMissedAsync(ulong group) => _missed is not null && group == _missedGroup ? _missed.Task : Task.CompletedTask;
 
     /// <summary>Returns what the track still has of a group, from its first object that counts up to a place, and whether the group ends there. Their memory isn't used again before <see cref="Return"/>.</summary>
     internal (IReadOnlyList<KeptObject> Objects, bool HasEnd) Take(Location end, ulong first)

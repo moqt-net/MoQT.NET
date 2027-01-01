@@ -16,7 +16,7 @@ internal sealed class TrackForwarder(Subscription from, PublishedTrack to)
         _datagrams = from.ReadDatagrams();
         from.ReadDatagrams(ForwardDatagrams);
         ForwardDatagrams(); // Those that came before.
-        List<Task> open = [];
+        List<Task> open = [KeepMissedAsync()];
         await foreach (SubgroupReader subgroup in from.ReadSubgroupsAsync(CancellationToken.None).ConfigureAwait(false))
         {
             open.RemoveAll(task => task.IsCompletedSuccessfully);
@@ -41,8 +41,42 @@ internal sealed class TrackForwarder(Subscription from, PublishedTrack to)
     private async Task ForwardAsync(SubgroupReader subgroup)
     {
         SubgroupWriter writer = to.StartSubgroup(subgroup.Header);
+        bool isComplete = await CopyAsync(subgroup, async payload =>
+        {
+            await to.WaitForRoomAsync(writer, from.Dropped).ConfigureAwait(false);
+            to.Send(writer, subgroup.ObjectId, payload.Span, subgroup.Properties.Span, subgroup.Status);
+        }).ConfigureAwait(false);
+        to.End(writer, isComplete);
+    }
+
+    /// <summary>Keeps what came before in the current group, for the subscribers that ask for it.</summary>
+    private async Task KeepMissedAsync()
+    {
+        try
+        {
+            if (from.Missed is { } coming && await coming.WaitAsync(from.Dropped).ConfigureAwait(false) is { } missed)
+            {
+                await CopyAsync(missed, payload =>
+                {
+                    to.Keep(missed.Header, missed.ObjectId, payload.Span, missed.Properties.Span);
+                    return ValueTask.CompletedTask;
+                }).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Nobody wants the track any more.
+        }
+        finally
+        {
+            to.EndMissed();
+        }
+    }
+
+    /// <summary>Hands on each object. Returns false if the rest doesn't come, or if one of them is too large.</summary>
+    private async Task<bool> CopyAsync(SubgroupReader subgroup, Func<ReadOnlyMemory<byte>, ValueTask> send)
+    {
         byte[] buffer = [];
-        bool isComplete = false;
         try
         {
             while (await subgroup.ReadAnyAsync().ConfigureAwait(false))
@@ -50,7 +84,7 @@ internal sealed class TrackForwarder(Subscription from, PublishedTrack to)
                 if (subgroup.PayloadLength > (ulong)from.MaxObjectSize)
                 {
                     subgroup.Cancel();
-                    return;
+                    return false;
                 }
 
                 int size = (int)subgroup.PayloadLength;
@@ -64,19 +98,17 @@ internal sealed class TrackForwarder(Subscription from, PublishedTrack to)
                     length += await subgroup.ReadPayloadAsync(buffer.AsMemory(length)).ConfigureAwait(false);
                 }
 
-                await to.WaitForRoomAsync(writer, from.Dropped).ConfigureAwait(false);
-                to.Send(writer, subgroup.ObjectId, buffer.AsSpan(0, size), subgroup.Properties.Span, subgroup.Status);
+                await send(buffer.AsMemory(0, size)).ConfigureAwait(false);
             }
 
-            isComplete = true;
+            return true;
         }
         catch (Exception e) when (e is MoqtException or OperationCanceledException)
         {
-            // The publisher gave it up or has left, or it broke a rule.
+            return false; // The publisher gave it up or has left, or it broke a rule.
         }
         finally
         {
-            to.End(writer, isComplete);
             ArrayPool<byte>.Shared.Return(buffer);
         }
     }

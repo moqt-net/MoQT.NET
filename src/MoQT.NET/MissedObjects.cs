@@ -18,6 +18,15 @@ internal sealed class MissedObjects(PublishedTrack track, Location start, Locati
     /// <param name="cancellationToken">Stops it, because nobody wants it any more.</param>
     public async Task SendAsync(Func<CancellationToken, Task<FetchStream>> open, CancellationToken cancellationToken)
     {
+        try
+        {
+            await track.WaitForMissedAsync(end.Group).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
         ulong first = start.Group < end.Group ? 0 : start.Object;
         (IReadOnlyList<KeptObject> objects, bool hasEnd) = track.Take(end, first);
         try
