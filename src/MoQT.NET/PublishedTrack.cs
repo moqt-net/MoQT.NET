@@ -28,6 +28,7 @@ public sealed class PublishedTrack : IAsyncDisposable
         name.ThrowIfSessionLevel(nameof(name));
         Name = name;
         _delivery = delivery ?? Delivery.Complete;
+        NewestGroup = new(Release);
         IsLive = _delivery.IsLive;
     }
 
@@ -150,6 +151,23 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     } = 1 << 20;
 
+    /// <summary>
+    /// How large a group can be to be kept until the next one starts, in bytes, so that a new subscriber can start with it. A larger one isn't kept at all.
+    /// The default is 0, which keeps nothing. Each object counts for a little more than its bytes.
+    /// </summary>
+    internal int MaxNewestGroupSize
+    {
+        get => NewestGroup.MaxSize;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(value);
+            NewestGroup.MaxSize = value;
+        }
+    }
+
+    /// <summary>What is kept. The lock protects this.</summary>
+    internal KeptGroup NewestGroup { get; }
+
     /// <summary>What its limits are measured with.</summary>
     internal TimeProvider Time { get; init; } = TimeProvider.System;
 
@@ -193,7 +211,14 @@ public sealed class PublishedTrack : IAsyncDisposable
                 return false;
             }
 
-            Count(new(item.GroupId, item.ObjectId));
+            var location = new Location(item.GroupId, item.ObjectId);
+            Count(location);
+            if (NewestGroup.TryReserve(location, item.Payload.Length + item.Properties.Length + TrackSubscriber.ObjectCost))
+            {
+                QueuedObject copy = Copy(item.ObjectId, item.Payload.Span, item.Properties.Span, item.Status, uses: 1);
+                NewestGroup.Add(new(copy, SubgroupId: null, item.Priority ?? Priority));
+            }
+
             bool hasAll = true;
             foreach (TrackSubscriber subscriber in _subscribers)
             {
@@ -217,6 +242,7 @@ public sealed class PublishedTrack : IAsyncDisposable
         lock (_lock)
         {
             _isOver = true;
+            NewestGroup.Clear();
             ending = _subscribers.ConvertAll(subscriber => (subscriber, subscriber.EndGroups()));
         }
 
@@ -390,10 +416,7 @@ public sealed class PublishedTrack : IAsyncDisposable
         lock (_lock)
         {
             subscriber.OnSent(queue, item);
-            if (item.Release() && _idle.Count < MaxRetainedBuffers && item.Size <= MaxRetainedBufferSize)
-            {
-                _idle.Push(item);
-            }
+            Release(item);
         }
     }
 
@@ -418,23 +441,46 @@ public sealed class PublishedTrack : IAsyncDisposable
         await subscriber.CutOffAsync().ConfigureAwait(false);
     }
 
+    private void Release(QueuedObject item)
+    {
+        if (item.Release() && _idle.Count < MaxRetainedBuffers && item.Size <= MaxRetainedBufferSize)
+        {
+            _idle.Push(item);
+        }
+    }
+
     /// <summary>Queues an object for everyone who has subscribed by now. The lock protects this.</summary>
     private void Add(SubgroupWriter subgroup, ulong objectId, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> properties, ObjectStatus status)
     {
-        bool startsSubgroup = !subgroup.HasStarted && subgroup.Original?.StartsSubgroup != false;
-        subgroup.HasStarted = true;
-        Count(new(subgroup.Group.Id, objectId));
-        if (_subscribers.Count == 0)
+        bool startsSubgroup = subgroup.FirstObject is null && subgroup.Original?.StartsSubgroup != false;
+        subgroup.FirstObject ??= objectId;
+        var location = new Location(subgroup.Group.Id, objectId);
+        Count(location);
+        bool isKept = NewestGroup.TryReserve(location, payload.Length + properties.Length + TrackSubscriber.ObjectCost);
+        int uses = _subscribers.Count + (isKept ? 1 : 0);
+        if (uses == 0)
         {
             return;
         }
 
-        QueuedObject item = _idle.TryPop(out QueuedObject? idle) ? idle : new();
-        item.Fill(objectId, payload, Time.GetTimestamp(), uses: _subscribers.Count, startsSubgroup, status, properties);
+        QueuedObject item = Copy(objectId, payload, properties, status, uses, startsSubgroup);
+        if (isKept)
+        {
+            NewestGroup.Add(new(item, subgroup.Original is { SubgroupId: null } ? subgroup.FirstObject : subgroup.Id, subgroup.Priority));
+        }
+
         foreach (TrackSubscriber subscriber in _subscribers)
         {
             subscriber.Add(subgroup, item);
         }
+    }
+
+    private QueuedObject Copy(
+        ulong objectId, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> properties, ObjectStatus status, int uses, bool startsSubgroup = false)
+    {
+        QueuedObject item = _idle.TryPop(out QueuedObject? idle) ? idle : new();
+        item.Fill(objectId, payload, Time.GetTimestamp(), uses, startsSubgroup, status, properties);
+        return item;
     }
 
     private void Count(Location location) => _largest = _largest is { } last && last.IsAtLeast(location) ? last : location;

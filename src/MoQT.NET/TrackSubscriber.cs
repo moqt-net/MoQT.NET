@@ -9,7 +9,7 @@ namespace MoQT.NET;
 [SuppressMessage("Design", "CA1001", Justification = "A timer that isn't set has nothing to dispose of.")]
 internal sealed class TrackSubscriber
 {
-    private const int ObjectCost = 100; // Roughly what an object takes besides its payload, and a stream besides its objects.
+    public const int ObjectCost = 100; // Roughly what an object takes besides its payload, and a stream besides its objects.
     private const int GroupCost = 2 << 10;
 
     private readonly Dictionary<SubgroupWriter, (GroupQueue Queue, Task Sending)> _groups = [];
