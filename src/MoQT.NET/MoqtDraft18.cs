@@ -9,6 +9,7 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
     internal override bool HasOneSubscriptionPerTrack => true;
 
     // Section "Subscribing to Namespaces": it "can be cancelled by closing the stream with either a FIN or RESET_STREAM".
+    // For PUBLISH_NAMESPACE, the draft doesn't say what a FIN means, so this takes it for the same.
     internal override bool EndCancelsNamespaceRequest => true;
 
     // Section "Message Parameters": the delivery timeouts can be in PUBLISH_OK.
@@ -71,7 +72,7 @@ internal sealed class MoqtDraft18() : MoqtDraft(18)
             ParameterType.ObjectDeliveryTimeout, ParameterType.SubgroupDeliveryTimeout, ParameterType.Expires, ParameterType.Forward,
             ParameterType.SubscriberPriority, ParameterType.LocationFilter, ParameterType.GroupOrder, ParameterType.NewGroupRequest,
         ],
-        ParameterScope.SubscribeNamespace => [ParameterType.AuthorizationToken],
+        ParameterScope.NamespaceRequest => [ParameterType.AuthorizationToken],
         _ => throw new ArgumentOutOfRangeException(nameof(scope)),
     };
 

@@ -20,6 +20,12 @@ public sealed class MoqtOptions
     public bool AcceptsOffers { get; init; }
 
     /// <summary>
+    /// Whether the sessions are for a relay, as in MoQT.NET.Relay. It takes the tracks that the other side offers and the namespaces that it announces.
+    /// Without a relay that reads them, nobody answers them.
+    /// </summary>
+    public bool IsForRelay { get; init; }
+
+    /// <summary>
     /// The namespaces that the other side can ask for, to find out which tracks it could subscribe to. Without this, it's told that such questions aren't supported.
     /// Everyone who gets a session can see all of them, so leave out what only some may know. A subscription to a track works either way.
     /// </summary>

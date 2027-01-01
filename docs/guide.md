@@ -65,6 +65,16 @@ await using (GroupWriter group = track.StartGroup())
 }
 ```
 
+To send a track only when someone wants it, announce its namespace to the relay, and answer what it asks for:
+
+```csharp
+using Announcement announcement = await session.AnnounceAsync(["cameras", "garden"]); // For all tracks in it, until you dispose of this.
+await foreach (SubscribeRequest request in session.ReadRequestsAsync())
+{
+    await (request.Track == track.Name ? request.AcceptAsync(track) : request.RejectAsync(RequestError.DoesNotExist));
+}
+```
+
 A track can have any number of subscribers, in any number of sessions. A new subscriber starts with the next object, so start groups often enough. `TrySendDatagram` sends a small object that may get lost, and nothing sends it again.
 
 ## Live or complete
@@ -189,6 +199,7 @@ These are in `MoqtOptions`, for `MoqtSession.ConnectAsync`, `MoqtListener` and `
 |---|---|---|
 | `Drafts` | The versions of MoQT to offer. Both sides use the newest one that they share. | 23, 22 and 18 |
 | `AcceptsOffers` | Whether the other side can offer you tracks. | no |
+| `IsForRelay` | Whether the sessions are for a relay that is made with this library. | no |
 | `Namespaces` | The namespaces that the other side finds if it asks which ones there are. | not set |
 | `AllowedOrigins` | The websites whose pages can connect. Only for servers. | not set |
 | `TrustedCertificateFile` | A PEM file with a certificate to trust in place of the system's. Only for clients. | not set |
