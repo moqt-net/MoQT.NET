@@ -417,14 +417,17 @@ internal sealed class Subscription(
     /// Fails with a <see cref="RequestException"/> if the publisher says no, which also ends the subscription.
     /// </summary>
     /// <param name="changes">What isn't in here stays as it is.</param>
+    /// <param name="onRequest">Gets the number of the request before it goes out.</param>
     /// <returns>What the publisher said about the track, like its largest object.</returns>
-    public async Task<MessageParameters> UpdateAsync(MessageParameters changes)
+    public async Task<MessageParameters> UpdateAsync(MessageParameters changes, Action<ulong>? onRequest = null)
     {
         await _updating.WaitAsync().ConfigureAwait(false);
         try
         {
             TaskCompletionSource<MessageParameters> update = _update = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            await request.SendAsync(writer => new RequestUpdateMessage(nextRequestId(), changes).Write(writer, draft)).ConfigureAwait(false);
+            ulong id = nextRequestId();
+            onRequest?.Invoke(id);
+            await request.SendAsync(writer => new RequestUpdateMessage(id, changes).Write(writer, draft)).ConfigureAwait(false);
             await Task.WhenAny(update.Task, Done).ConfigureAwait(false);
             MessageParameters result = update.Task.IsCompleted
                 ? await update.Task.ConfigureAwait(false)

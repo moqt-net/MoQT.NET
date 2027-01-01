@@ -166,8 +166,8 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             }
         }
 
-        SubscribedTrack taken = await offer.AcceptAsync().ConfigureAwait(false);
-        await ForwardAsync(visit, scope, relayed, taken.Subscription, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
+        Subscription taken = await offer.AcceptAsync(Delivery.Complete, wantsMissed: _options.MaxNewestGroupSize > 0).ConfigureAwait(false);
+        await ForwardAsync(visit, scope, relayed, taken, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
     }
 
     /// <summary>Passes on a track until it ends or, if the relay has asked for it, until nobody wants it any more.</summary>

@@ -103,23 +103,32 @@ public sealed class MoqtRelayTests : IDisposable
 
     // Draft 23, section "Subscriber Interactions": a relay "retrieves any missing objects upstream using a SUBSCRIBE with FILL_PARAMETERS or FETCHes".
     [Theory]
-    [InlineData(18, 23, 1 << 20)]
-    [InlineData(22, 18, 1 << 20)]
-    [InlineData(23, 22, 1 << 20)]
-    [InlineData(18, 22, 0)]
-    [InlineData(23, 23, 0)]
-    public async Task The_first_subscriber_can_join_in_the_middle_of_a_group_too(int publisherDraft, int subscriberDraft, int maxKept)
+    [InlineData(18, 23, 1 << 20, false)]
+    [InlineData(22, 18, 1 << 20, false)]
+    [InlineData(23, 22, 1 << 20, false)]
+    [InlineData(18, 22, 0, false)]
+    [InlineData(23, 23, 0, false)]
+    [InlineData(18, 23, 1 << 20, true)]
+    [InlineData(22, 18, 1 << 20, true)]
+    [InlineData(23, 22, 1 << 20, true)]
+    [InlineData(18, 22, 0, true)]
+    [InlineData(23, 23, 0, true)]
+    public async Task The_first_subscriber_can_join_in_the_middle_of_a_group_too(int publisherDraft, int subscriberDraft, int maxKept, bool isOffered)
     {
         MoqtSession publisher = await ConnectAsync(Everything, publisherDraft), ben = await ConnectAsync(Everything, subscriberDraft), cleo = await ConnectAsync(Everything, subscriberDraft);
-        await publisher.AnnounceAsync(["room"], Cancel);
         var track = new PublishedTrack(s_name) { MaxNewestGroupSize = maxKept };
         GroupWriter group = track.StartGroup();
         SubgroupWriter extra = group.StartSubgroup(priority: 200);
         await group.WriteAsync(new byte[] { 0 }, Cancel);
         await extra.WriteAsync(new byte[] { 1 }, Cancel);
+        await (isOffered ? publisher.PublishAsync(track, Cancel) : publisher.AnnounceAsync(["room"], Cancel));
 
         Task<SubscribedTrack> whole = ben.SubscribeAsync(s_name, TrackStart.CurrentGroup, cancellationToken: Cancel), rest = SubscribeAsync(cleo);
-        await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(track);
+        if (!isOffered)
+        {
+            await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(track);
+        }
+
         await using IAsyncEnumerator<MoqtObject> objects = (await whole).GetAsyncEnumerator(Cancel), others = (await rest).GetAsyncEnumerator(Cancel);
         Assert.Equal(maxKept > 0 ? [0, 1] : [], await ReadAsync(objects, maxKept > 0 ? 2 : 0));
         await group.WriteAsync(new byte[] { 2 }, Cancel);
@@ -152,6 +161,29 @@ public sealed class MoqtRelayTests : IDisposable
         _ = SubscribeAsync(await ConnectAsync(Everything));
 
         Assert.Null((await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).Message.Parameters.Fill);
+    }
+
+    [Fact]
+    public async Task A_relay_that_keeps_nothing_only_accepts_an_offer()
+    {
+        _relay = CreateRelay(new() { MaxNewestGroupSize = 0 });
+        (InMemoryConnection publisher, InMemoryConnection server) = InMemoryConnection.CreatePair(draft: 22);
+        await (await publisher.OpenStreamAsync(bidirectional: false, priority: 0, Cancel)).WriteAsync(Convert.FromHexString("af000000"), endStream: false);
+        await ServeAsync(server, Everything);
+        ITransportStream offer = await publisher.OpenStreamAsync(bidirectional: true, priority: 0, Cancel);
+
+        await offer.WriteAsync(Convert.FromHexString("1d000b" + "00" + "010161" + "0162" + "07" + "01" + "090501"), endStream: false); // Object 1 of group 5 is the largest.
+        await WaitForLogAsync("publishes");
+        await offer.WriteAsync(Convert.FromHexString("0b0003" + "020000"), endStream: true); // PUBLISH_DONE
+
+        byte[] bytes = new byte[100];
+        int length = 0;
+        while (await offer.ReadAsync(bytes.AsMemory(length)) is > 0 and int count)
+        {
+            length += count;
+        }
+
+        Assert.Equal("070001" + "00", Convert.ToHexStringLower(bytes.AsSpan(0, length)));
     }
 
     // Section "Publisher Interactions": it "MUST verify that publishers are authorized", and section "Subscriber Interactions" says the same about subscribers.
