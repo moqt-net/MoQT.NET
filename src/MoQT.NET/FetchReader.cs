@@ -10,6 +10,8 @@ namespace MoQT.NET;
 /// <param name="draft">The draft whose format to read.</param>
 internal sealed class FetchReader(TransportReader reader, MoqtDraft draft)
 {
+    private const ulong SameSubgroup = 0x01; // As the last object.
+    private const ulong NextSubgroup = 0x02;
     private const ulong FirstMarker = 0x80; // A lower number has a bit for each field of an object. From here on, it says something about the objects before it.
     private const ulong EndOfNonExistentRange = 0x8C;
     private const ulong EndOfTimedOutRange = 0x20C;
@@ -49,8 +51,8 @@ internal sealed class FetchReader(TransportReader reader, MoqtDraft draft)
         ulong? subgroup = (flags & FetchStream.DatagramBit) != 0 ? null : (flags & FetchStream.SubgroupField) switch
         {
             0 => 0,
-            1 => Need(_object.SubgroupId),
-            2 => Add(Need(_object.SubgroupId), 1),
+            SameSubgroup => Need(_object.SubgroupId),
+            NextSubgroup => Add(Need(_object.SubgroupId), 1),
             _ => await reader.ReadFieldAsync().ConfigureAwait(false),
         };
         ulong? delta = (flags & FetchStream.ObjectBit) != 0 ? await reader.ReadFieldAsync().ConfigureAwait(false) : null;
