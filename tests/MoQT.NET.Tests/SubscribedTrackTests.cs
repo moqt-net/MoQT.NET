@@ -36,6 +36,48 @@ public class SubscribedTrackTests
         Assert.Equal(["0:01", "1:", "2:0101", "0:02", "1:", "2:0202", "0:03", "1:", "2:0303"], await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
     }
 
+    // Draft 18, section "Joining Fetches", and drafts 22 and 23, section "Joining an Ongoing Track". The subscriber comes after two objects of group 5.
+    [Theory]
+    [InlineData(18, TrackStart.CurrentGroup, true, "5/0, 5/1", "5/2, 6/0")]
+    [InlineData(22, TrackStart.CurrentGroup, true, "5/0, 5/1", "5/2, 6/0")]
+    [InlineData(23, TrackStart.CurrentGroup, true, "5/0, 5/1", "5/2, 6/0")]
+    [InlineData(18, TrackStart.CurrentGroup, false, "", "6/0")] // The publisher doesn't have the beginning of group 5 any more.
+    [InlineData(22, TrackStart.CurrentGroup, false, "", "6/0")]
+    [InlineData(23, TrackStart.CurrentGroup, false, "", "6/0")]
+    [InlineData(22, TrackStart.NextObject, true, "", "5/2, 6/0")]
+    public async Task A_subscriber_chooses_where_to_start(int draft, TrackStart start, bool isKept, string atOnce, string later)
+    {
+        var published = new PublishedTrack(s_name) { MaxNewestGroupSize = isKept ? 1000 : 0 };
+        SubgroupWriter group = Start(5);
+        published.Send(group, objectId: 0, [1], []);
+        published.Send(group, objectId: 1, [1], []);
+        SubscribedTrack track = await SubscribeAsync(published, draft: draft, start: start);
+        await using IAsyncEnumerator<MoqtObject> objects = track.GetAsyncEnumerator(Cancel);
+        Assert.Equal(atOnce, await ReadAsync(atOnce == "" ? 0 : 2)); // Before the next group starts, because the track only keeps its newest one.
+
+        published.Send(group, objectId: 2, [1], []);
+        published.End(group);
+        published.Send(Start(6), objectId: 0, [1], []);
+
+        Assert.Equal(later, await ReadAsync(later.Split(", ").Length));
+
+        SubgroupWriter Start(ulong group) =>
+            published.StartSubgroup(new(0, group, SubgroupId: 0, Priority: 128, HasProperties: false, EndsGroup: false, StartsSubgroup: true));
+
+        async Task<string> ReadAsync(int count)
+        {
+            var read = new List<string>();
+            while (read.Count < count)
+            {
+                // Less than the ReorderingTimeout, because the publisher says at once if it doesn't have them.
+                Assert.True(await objects.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(2), Cancel));
+                read.Add($"{objects.Current.Group}/{objects.Current.Id}");
+            }
+
+            return string.Join(", ", read);
+        }
+    }
+
     [Fact]
     public async Task Reading_can_go_on_where_it_stopped()
     {
@@ -546,10 +588,10 @@ public class SubscribedTrackTests
         Assert.True(error is null or MoqtException);
     }
 
-    private async Task<SubscribedTrack> SubscribeAsync(PublishedTrack published, Delivery? delivery = null, int draft = 22)
+    private async Task<SubscribedTrack> SubscribeAsync(PublishedTrack published, Delivery? delivery = null, int draft = 22, TrackStart start = TrackStart.NextObject)
     {
         (MoqtSession publisher, MoqtSession subscriber) = await ConnectAsync(draft);
-        Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(published.Name, delivery, Cancel);
+        Task<SubscribedTrack> subscribing = subscriber.SubscribeAsync(published.Name, start, delivery, Cancel);
         SubscribeRequest request = await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
         await request.AcceptAsync(published);
         return await subscribing;

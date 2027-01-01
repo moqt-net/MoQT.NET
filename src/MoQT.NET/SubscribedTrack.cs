@@ -8,8 +8,8 @@ namespace MoQT.NET;
 /// A track that the other side sends. Read its objects with <c>await foreach</c>, and dispose of it to stop it.
 /// </summary>
 /// <remarks>
-/// It starts with the next object, which can be in the middle of a group. Groups come one after another, in the order in which the publisher
-/// wrote their first objects. On a track that either side made <see cref="Delivery.Live"/>, a newer group can overtake another on the way.
+/// It starts with the next object, which can be in the middle of a group, unless you ask for <see cref="TrackStart.CurrentGroup"/>.
+/// Groups come one after another, in the order in which the publisher wrote their first objects. On a track that either side made <see cref="Delivery.Live"/>, a newer group can overtake another on the way.
 /// Objects in datagrams come when they arrive, also in the middle of a group.
 /// A publisher can split its groups into subgroups. Those with different numbers don't wait for each other, so the objects of a group can come in
 /// another order than it wrote them in, and the last ones of a group after the first ones of the next. Within a <see cref="MoqtObject.Subgroup"/>, they're in order.

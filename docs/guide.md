@@ -39,6 +39,16 @@ await foreach (MoqtObject item in track)
 - Some publishers split a group into subgroups, so that a lost packet or a slow line only holds up a part of it. Their objects come as they arrive, which can be in another order than they were written in. Sort by `item.Group` and `item.Id` if that matters. Within an `item.Subgroup`, they're always in order.
 - For objects that are too large to have in memory, use `ReadSubgroupsAsync` in place of the loop. Read its groups in order or side by side, because one that you leave unread can keep newer ones from arriving.
 
+### Start with the whole group
+
+A new subscriber starts with the next object, which can be in the middle of a group. If it can't use that, like a video without its key frame, ask for the current group from its first object on:
+
+```csharp
+await using SubscribedTrack track = await session.SubscribeAsync(name, TrackStart.CurrentGroup);
+```
+
+What's already there of the group comes first, and then the rest. If the publisher doesn't have the group's beginning any more, you get the next group, and nothing of the current one. Our relay keeps the newest group of each track. A `PublishedTrack` only does that with a `MaxNewestGroupSize`.
+
 ### Find out what there is
 
 If you don't know the names, ask for the namespaces:
@@ -75,7 +85,7 @@ await foreach (SubscribeRequest request in session.ReadRequestsAsync())
 }
 ```
 
-A track can have any number of subscribers, in any number of sessions. A new subscriber starts with the next object, so start groups often enough. If you set `MaxNewestGroupSize`, the track keeps its newest group, and a subscriber can ask for what it has missed of that. `TrySendDatagram` sends a small object that may get lost, and nothing sends it again.
+A track can have any number of subscribers, in any number of sessions. A new subscriber starts with the next object, so start groups often enough. If you set `MaxNewestGroupSize`, the track keeps its newest group, and a subscriber can start with the whole of it. `TrySendDatagram` sends a small object that may get lost, and nothing sends it again.
 
 ## Live or complete
 

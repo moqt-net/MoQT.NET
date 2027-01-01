@@ -1,10 +1,13 @@
 namespace MoQT.NET.Tests;
 
-// Drafts 22 and 23, sections "Joining an Ongoing Track" and "Fill Semantics". The publisher is played by hand. Its newest group is 5, which has had two objects.
+// Draft 18, section "Joining Fetches", and drafts 22 and 23, sections "Joining an Ongoing Track" and "Fill Semantics". The publisher is played by hand. Its newest group is 5, which has had two objects.
 public class JoiningTests
 {
     private const string Fill = "0500"; // For request 0.
     private const string Older = "1f0503008001aa" + "118001ab"; // Objects 0 and 1 of group 5, in subgroup 3.
+
+    private const string FetchHeader = "0502"; // For request 2.
+    private const string FetchOk = "00" + "0502" + "00"; // Up to object 1 of group 5.
 
     private static readonly TimeSpan s_reorderingTimeout = new MoqtOptions().ReorderingTimeout;
     private static readonly TimeSpan s_maxAge = TimeSpan.FromSeconds(1);
@@ -91,6 +94,87 @@ public class JoiningTests
         }
     }
 
+    // A fetch has a stream for its answer and one for the objects, and "can come at any time relative to object delivery".
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Draft_18_asks_with_a_fetch(bool isAnsweredFirst)
+    {
+        SubscribedTrack track = await JoinAsync(draft: 18, isLive: false);
+        ITransportStream fetch = await AcceptFetchAsync();
+        if (isAnsweredFirst)
+        {
+            await SendAsync(fetch, 0x18, FetchOk, draft: 18);
+        }
+
+        Task<List<string>> reading = ReadAllAsync(track);
+        ITransportStream older = await OpenAsync(FetchHeader + Older, endStream: true);
+        await EndTrackAsync(draft: 18, streams: 1); // This one doesn't count.
+        await Wait.UntilAsync(() => ((InMemoryStream)older).Unread == 0 && ((InMemoryStream)_request).Unread == 0);
+        await OpenAsync(Live(group: 5, id: 2, "ac"), endStream: true);
+
+        Assert.Equal(["5/0 AA", "5/1 AB", "5/2 AC"], await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+        if (!isAnsweredFirst)
+        {
+            await SendAsync(fetch, 0x18, FetchOk, draft: 18);
+        }
+
+        await fetch.WriteAsync(default, endStream: true);
+        Assert.Equal(0, await fetch.ReadAsync(new byte[1])); // Section "Graceful Request Stream Closure": then this side ends it too.
+    }
+
+    [Theory]
+    [InlineData(0x05, "1100" + "00", false)] // INVALID_RANGE
+    [InlineData(0x18, FetchOk, true)] // The stream never comes.
+    public async Task Draft_18_can_refuse_the_older_part(byte answer, string body, bool takesTooLong)
+    {
+        SubscribedTrack track = await JoinAsync(draft: 18, isLive: false);
+        ITransportStream fetch = await AcceptFetchAsync();
+
+        await SendAsync(fetch, answer, body, draft: 18, endStream: !takesTooLong);
+        if (takesTooLong)
+        {
+            await Wait.UntilAsync(() => ((InMemoryStream)fetch).Unread == 0);
+            fetch.Reset(0); // Which is only about this request.
+        }
+
+        await OpenAsync(Live(group: 5, id: 2, "ac"), endStream: true);
+        await OpenAsync(Live(group: 6, id: 0, "ba"), endStream: true);
+        await Wait.UntilAsync(() => track.Subscription.Unread.Subgroups > 0);
+        Task<string> next = NextAsync(track);
+        await Wait.UntilAsync(() =>
+        {
+            _time.Advance(takesTooLong ? s_reorderingTimeout : TimeSpan.Zero);
+            return next.IsCompleted;
+        });
+
+        Assert.Equal("6/0 BA", await next);
+        Assert.False(_publisher.Closed.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Leaving_gives_up_on_a_fetch()
+    {
+        SubscribedTrack track = await JoinAsync(draft: 18, isLive: false);
+        ITransportStream fetch = await AcceptFetchAsync();
+
+        await track.DisposeAsync();
+
+        await AssertStoppedAsync(fetch);
+    }
+
+    [Fact]
+    public async Task A_fetch_has_nothing_after_its_answer()
+    {
+        await JoinAsync(draft: 18, isLive: false);
+
+        ITransportStream fetch = await AcceptFetchAsync();
+        await SendAsync(fetch, 0x18, FetchOk, draft: 18);
+        await SendAsync(fetch, 0x18, FetchOk, draft: 18);
+
+        Assert.Equal(0x3ul, (await _publisher.Closed.WaitAsync(TimeSpan.FromSeconds(5), Cancel)).ErrorCode);
+    }
+
     [Fact]
     public async Task A_track_without_objects_has_nothing_to_wait_for()
     {
@@ -166,14 +250,14 @@ public class JoiningTests
     [Fact]
     public async Task A_request_that_cant_start_doesnt_get_in_the_way()
     {
-        Task<Subscription> subscribing = await StartAsync(draft: 22, isLive: false);
+        Task<SubscribedTrack> subscribing = await StartAsync(draft: 22, isLive: false);
         await SendAsync(_control, 0x10, "0000", draft: 22);
         await _session.Goaway.WaitAsync(Cancel);
         await Assert.ThrowsAsync<RequestException>(() => _session.RequestTrackAsync(new(["a"], "c"), new(), Cancel));
         await OpenAsync(Fill + Older, endStream: true);
         await SendAsync(_request, 0x04, "07" + "01" + "090501", draft: 22);
 
-        Assert.Equal("5/0 AA", await NextAsync(new(await subscribing)));
+        Assert.Equal("5/0 AA", await NextAsync(await subscribing));
     }
 
     // The application has seen the beginning. Only a live track goes on without the rest, as after any group that was cut off.
@@ -320,26 +404,33 @@ public class JoiningTests
     /// <summary>Subscribes, and answers with the largest object of the track.</summary>
     private async Task<SubscribedTrack> JoinAsync(int draft, bool isLive, string largest = "01" + "090501")
     {
-        Task<Subscription> subscribing = await StartAsync(draft, isLive);
+        Task<SubscribedTrack> subscribing = await StartAsync(draft, isLive);
         await SendAsync(_request, 0x04, "07" + largest, draft);
-        return new(await subscribing);
+        return await subscribing;
     }
 
-    private async Task<Task<Subscription>> StartAsync(int draft, bool isLive)
+    private async Task<Task<SubscribedTrack>> StartAsync(int draft, bool isLive)
     {
         (_here, _publisher) = InMemoryConnection.CreatePair(draft);
         Task<MoqtSession> starting = MoqtSession.StartAsync(_here, isServer: false, new(), Cancel, new() { Time = _time });
         await _publisher.AcceptStreamAsync(Cancel); // The control stream.
         _control = await OpenAsync(draft == 23 ? "af0000" : "af000000");
-        MessageParameters wishes = (isLive ? Delivery.Live(s_maxAge) : Delivery.Complete).ToParameters();
-        wishes.Filter = new(LocationFilterType.NextObject);
-        wishes.Fill = new() { Filter = new(LocationFilterType.RelativeStart, new(1, 0)) };
-        Task<Subscription> subscribing = (_session = await starting).RequestTrackAsync(new(["a"], "b"), wishes, Cancel);
+        _session = await starting;
+        Task<SubscribedTrack> subscribing = _session.SubscribeAsync(new(["a"], "b"), TrackStart.CurrentGroup, isLive ? Delivery.Live(s_maxAge) : Delivery.Complete, Cancel);
         _request = await _publisher.AcceptStreamAsync(Cancel);
         byte[] bytes = new byte[100];
         string subscribe = Convert.ToHexStringLower(bytes.AsSpan(0, await _request.ReadAsync(bytes)));
-        Assert.EndsWith("05" + "02" + (draft == 23 ? "" : "04") + "01" + "210101", subscribe, StringComparison.Ordinal);
+        Assert.EndsWith(draft == 18 ? "21" + "01" + "02" : "05" + "02" + (draft == 23 ? "" : "04") + "01" + "210101", subscribe, StringComparison.Ordinal);
         return subscribing;
+    }
+
+    private async Task<ITransportStream> AcceptFetchAsync()
+    {
+        ITransportStream fetch = await _publisher.AcceptStreamAsync(Cancel);
+        byte[] bytes = new byte[100];
+        int length = await fetch.ReadAsync(bytes);
+        Assert.Equal("16" + "0005" + "02" + "02" + "00" + "00" + "00", Convert.ToHexStringLower(bytes.AsSpan(0, length))); // Relative to request 0, 0 groups back.
+        return fetch;
     }
 
     private Task EndTrackAsync(int draft, int streams) => SendAsync(_request, 0x0b, $"02{streams:x2}00", draft, endStream: true);

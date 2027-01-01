@@ -232,18 +232,32 @@ public sealed class MoqtSession : IAsyncDisposable
     /// <summary>Waits for each question for namespaces, until the session ends. Each one needs an answer.</summary>
     internal IAsyncEnumerable<SearchRequest> ReadSearchesAsync(CancellationToken cancellationToken) => _searches.Reader.ReadAllAsync(cancellationToken);
 
+    /// <summary>Asks the other side for a track, from its next object on.</summary>
+    /// <inheritdoc cref="SubscribeAsync(TrackName, TrackStart, Delivery?, CancellationToken)"/>
+    public async Task<SubscribedTrack> SubscribeAsync(TrackName track, Delivery? delivery = null, CancellationToken cancellationToken = default) =>
+        await SubscribeAsync(track, TrackStart.NextObject, delivery, cancellationToken).ConfigureAwait(false);
+
     /// <summary>Asks the other side for a track.</summary>
     /// <param name="track">The track's name.</param>
+    /// <param name="start">Where to start if the track already goes on.</param>
     /// <param name="delivery">What happens to the track's data when this side is slow. Without this, everything arrives.</param>
     /// <param name="cancellationToken">Gives up on an answer.</param>
     /// <exception cref="RequestException">The other side doesn't have the track, or doesn't allow it.</exception>
     /// <exception cref="MoqtException">The session has ended.</exception>
     /// <exception cref="InvalidOperationException">The track's name is empty and the session uses draft 23.</exception>
-    public async Task<SubscribedTrack> SubscribeAsync(TrackName track, Delivery? delivery = null, CancellationToken cancellationToken = default)
+    public async Task<SubscribedTrack> SubscribeAsync(TrackName track, TrackStart start, Delivery? delivery = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(track);
         ThrowIfEmptyName(track);
-        return new(await RequestTrackAsync(track, (delivery ?? Delivery.Complete).ToParameters(), cancellationToken).ConfigureAwait(false));
+        MessageParameters parameters = (delivery ?? Delivery.Complete).ToParameters();
+        if (start == TrackStart.CurrentGroup)
+        {
+            // Draft 23, section "Joining an Ongoing Track": the next object, and what came before it in the current group, which is the first one back.
+            parameters.Filter = new(LocationFilterType.NextObject);
+            parameters.Fill = new() { Filter = new(LocationFilterType.RelativeStart, new(1, 0)) };
+        }
+
+        return new(await RequestTrackAsync(track, parameters, cancellationToken).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -292,7 +306,12 @@ public sealed class MoqtSession : IAsyncDisposable
         using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _subscriptions.StartRequest(track, giveUp);
         ulong? requestId = null;
-        bool isJoining = false;
+        bool isJoining = false, wantsMissed = parameters.Fill is not null;
+        if (_connection.Draft.HasJoiningFetch)
+        {
+            parameters.Fill = null; // That has a request of its own, which follows the answer to this one.
+        }
+
         try
         {
             return await RequestAsync(
@@ -330,10 +349,15 @@ public sealed class MoqtSession : IAsyncDisposable
                 throw new MoqtException("The track has a mandatory property that this library doesn't know.");
             }
 
-            isJoining = parameters.Fill is not null && subscription.ExpectMissed();
+            isJoining = wantsMissed && subscription.ExpectMissed();
             _subscriptions.Add(subscription);
             _ = RunAsync(RunSubscriptionAsync(subscription, checkRequestId: null));
-            _ = isJoining ? RunAsync(TakeMissedAsync(subscription, requestId!.Value)) : null;
+            if (isJoining)
+            {
+                ulong id = requestId!.Value;
+                _ = RunAsync(_connection.Draft.HasJoiningFetch ? FetchMissedAsync(subscription, id) : TakeMissedAsync(subscription, id, _missed[id]));
+            }
+
             return subscription;
         }
     }
@@ -691,20 +715,69 @@ public sealed class MoqtSession : IAsyncDisposable
         }
     }
 
+    /// <summary>Draft 18, section "Joining Fetches": asks for the older objects of a subscription's current group, and waits for them.</summary>
+    private async Task FetchMissedAsync(Subscription subscription, ulong subscriptionId)
+    {
+        ulong fetchId = 0;
+        var stream = new TaskCompletionSource<TransportReader?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Task.WhenAny(stream.Task, AskAsync()).ConfigureAwait(false); // The objects can come before the answer.
+        await TakeMissedAsync(subscription, fetchId, stream).ConfigureAwait(false);
+
+        async Task AskAsync()
+        {
+            try
+            {
+                await RequestAsync(
+                    id =>
+                    {
+                        _missed[fetchId = id] = stream;
+                        return new JoiningFetchMessage(id, subscriptionId, IsRelative: true, Start: 0, new()).Write;
+                    },
+                    FetchOkMessage.Type,
+                    (request, _) => RunAsync(FinishAsync(request)),
+                    subscription.Dropped).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is MoqtException or OperationCanceledException)
+            {
+                stream.TrySetResult(null); // The publisher doesn't have them, or there is no subscription any more.
+            }
+        }
+
+        static async Task FinishAsync(RequestStream request)
+        {
+            try
+            {
+                if (await request.ReadAsync().ConfigureAwait(false) is ({ } type, _))
+                {
+                    throw RequestStream.Unexpected(type);
+                }
+
+                await request.SendAsync(endStream: true).ConfigureAwait(false);
+            }
+            catch (QuicException)
+            {
+                // The publisher has cut it off, so there's nothing to finish.
+            }
+        }
+    }
+
     /// <summary>
     /// Waits for the older objects of a track, and gives them to its subscription, which has to do without them if their start is missing or they
     /// don't come in time.
     /// </summary>
-    private async Task TakeMissedAsync(Subscription subscription, ulong requestId)
+    private async Task TakeMissedAsync(Subscription subscription, ulong requestId, TaskCompletionSource<TransportReader?> stream)
     {
-        TaskCompletionSource<TransportReader?> stream = _missed[requestId];
         SubgroupReader? missed = null;
         try
         {
             await Task.WhenAny(stream.Task, _streamsTaken.Task, Task.Delay(_options.ReorderingTimeout, _options.Time)).ConfigureAwait(false);
             if (!stream.TrySetResult(null) && await stream.Task.ConfigureAwait(false) is { } reader)
             {
-                subscription.Count(reader.Ended);
+                if (!_connection.Draft.HasJoiningFetch) // Otherwise, it isn't a stream of the subscription.
+                {
+                    subscription.Count(reader.Ended);
+                }
+
                 var fetch = new FetchReader(reader, _connection.Draft);
                 if (await fetch.HasStartAsync().ConfigureAwait(false))
                 {
