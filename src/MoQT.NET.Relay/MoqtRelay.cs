@@ -305,14 +305,19 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     /// <summary>Returns null if the publisher doesn't have the track.</summary>
     private async Task<Subscription?> AskAsync(Visit publisher, RelayedTrack relayed)
     {
+        using var patience = new CancellationTokenSource(_options.PublisherTimeout, _options.Time);
+        using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(patience.Token, relayed.Claimed);
         LogAsking(publisher.Id, Show(relayed.Name));
         try
         {
-            return (await publisher.Session.SubscribeAsync(relayed.Name, cancellationToken: relayed.Claimed).ConfigureAwait(false)).Subscription;
+            return (await publisher.Session.SubscribeAsync(relayed.Name, cancellationToken: giveUp.Token).ConfigureAwait(false)).Subscription;
         }
-        catch (OperationCanceledException) when (relayed.Claimed.IsCancellationRequested)
+        catch (OperationCanceledException) when (giveUp.IsCancellationRequested)
         {
-            // Someone has offered it.
+            if (!relayed.Claimed.IsCancellationRequested) // Otherwise, someone has offered it.
+            {
+                LogNoAnswer(publisher.Id, Show(relayed.Name));
+            }
         }
         catch (Exception e) when (e is MoqtException or InvalidOperationException)
         {
@@ -369,6 +374,9 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
     [LoggerMessage(LogLevel.Debug, "Session {Session} doesn't send {Track}: {Error}.")]
     private partial void LogNotThere(long session, object track, RequestError? error);
+
+    [LoggerMessage(LogLevel.Warning, "Session {Session} didn't say in time whether it has {Track}.")]
+    private partial void LogNoAnswer(long session, object track);
 
     [LoggerMessage(LogLevel.Debug, "Session {Session} isn't allowed to {Action} {Track}.")]
     private partial void LogForbidden(long session, string action, object track);
