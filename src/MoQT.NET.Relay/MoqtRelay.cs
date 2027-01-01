@@ -156,7 +156,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         }
 
         RelayedTrack relayed;
-        while (!(relayed = scope.Tracks.GetOrAdd(offer.Track, name => new(name))).TryClaim())
+        while (!(relayed = scope.Tracks.GetOrAdd(offer.Track, name => new(name, _options))).TryClaim())
         {
             if (await relayed.Track.ConfigureAwait(false) is not null)
             {
@@ -170,12 +170,12 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         await ForwardAsync(visit, scope, relayed, taken.Subscription, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
     }
 
-    /// <summary>Passes on a track until it ends.</summary>
-    private async Task ForwardAsync(Visit publisher, RelayScope scope, RelayedTrack relayed, Subscription taken, Location? largest, byte[] properties)
+    /// <summary>Passes on a track until it ends or, if the relay has asked for it, until nobody wants it any more.</summary>
+    private async Task ForwardAsync(Visit publisher, RelayScope scope, RelayedTrack relayed, Subscription taken, Location? largest, byte[] properties, bool isAskedFor = false)
     {
         var track = new PublishedTrack(relayed.Name, properties, largest) { MaxSubscriberBuffer = _options.MaxSubscriberBuffer };
         LogTrackStarted(publisher.Id, Show(track.Name));
-        relayed.Start(track);
+        relayed.Start(track, isAskedFor ? StopTaking : null);
         PublishDoneStatus status = await new TrackForwarder(taken, track).RunAsync().ConfigureAwait(false);
         scope.Tracks.TryRemove(new(track.Name, relayed)); // From here on, someone else can publish it.
         LogTrackEnded(publisher.Id, Show(track.Name), status);
@@ -185,6 +185,12 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             PublishDoneStatus.MalformedTrack => "The publisher broke a rule.",
             _ => "The publisher has left.",
         }).ConfigureAwait(false);
+
+        void StopTaking()
+        {
+            LogUnused(Show(track.Name), publisher.Id);
+            taken.Cancel();
+        }
     }
 
     private async Task TakeAnnouncementAsync(Visit visit, RelayPass pass, RelayScope scope, AnnounceRequest request)
@@ -235,7 +241,12 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     /// <summary>Returns false if nobody publishes the track, or if it has just ended.</summary>
     private async Task<bool> TrySubscribeAsync(Visit visit, RelayScope scope, SubscribeRequest request)
     {
-        RelayedTrack relayed = scope.Tracks.GetOrAdd(request.Track, name => new(name));
+        RelayedTrack relayed;
+        while (!(relayed = scope.Tracks.GetOrAdd(request.Track, name => new(name, _options))).TryEnter())
+        {
+            scope.Tracks.TryRemove(new(request.Track, relayed)); // It's given up at this moment, so this needs a new one.
+        }
+
         Publication? publication = null;
         try
         {
@@ -261,6 +272,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         LogSubscribed(visit.Id, Show(relayed.Name));
         publication!.Over.Register(() =>
         {
+            relayed.Leave();
             if (publication.Status == PublishDoneStatus.TooFarBehind)
             {
                 LogTooFarBehind(visit.Id, Show(relayed.Name));
@@ -285,7 +297,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
             if (relayed.TryClaim())
             {
-                publisher.Start(() => ForwardAsync(publisher, scope, relayed, taken, taken.Answer.Parameters.LargestObject, taken.Answer.Properties));
+                publisher.Start(() => ForwardAsync(publisher, scope, relayed, taken, taken.Answer.Parameters.LargestObject, taken.Answer.Properties, isAskedFor: true));
             }
             else
             {
@@ -377,6 +389,9 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
     [LoggerMessage(LogLevel.Warning, "Session {Session} didn't say in time whether it has {Track}.")]
     private partial void LogNoAnswer(long session, object track);
+
+    [LoggerMessage(LogLevel.Debug, "Nobody wants {Track} any more, so session {Session} can stop sending it.")]
+    private partial void LogUnused(object track, long session);
 
     [LoggerMessage(LogLevel.Debug, "Session {Session} isn't allowed to {Action} {Track}.")]
     private partial void LogForbidden(long session, string action, object track);

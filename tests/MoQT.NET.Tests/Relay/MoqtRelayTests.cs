@@ -208,6 +208,55 @@ public sealed class MoqtRelayTests : IDisposable
     }
 
     [Fact]
+    public async Task A_track_is_taken_until_nobody_has_wanted_it_for_a_while()
+    {
+        var clock = new TestClock();
+        var grace = TimeSpan.FromSeconds(7);
+        _relay = CreateRelay(new() { Time = clock, UnusedTrackTime = grace });
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        await publisher.AnnounceAsync(["room"], Cancel);
+        var track = new PublishedTrack(s_name);
+        Task<SubscribedTrack> first = SubscribeAsync(subscriber);
+        await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(track);
+        await (await first).DisposeAsync();
+        await clock.WaitForTimerAsync(grace);
+
+        SubscribedTrack back = await SubscribeAsync(subscriber);
+        clock.Advance(grace);
+        await using (GroupWriter group = track.StartGroup())
+        {
+            await group.WriteAsync(new byte[] { 5 }, Cancel);
+        }
+
+        Assert.Equal([5], (await back.FirstAsync(Cancel)).Payload.ToArray());
+
+        await back.DisposeAsync();
+        await Wait.UntilAsync(() =>
+        {
+            clock.Advance(grace); // Until the relay has heard of it too.
+            return !track.HasSubscribers;
+        });
+        Task<SubscribedTrack> again = SubscribeAsync(subscriber);
+        await (await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(track);
+        await again;
+    }
+
+    [Fact]
+    public async Task An_offered_track_stays_without_subscribers()
+    {
+        var clock = new TestClock();
+        _relay = CreateRelay(new() { Time = clock });
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        await publisher.PublishAsync(new(s_name), Cancel);
+        await (await SubscribeAsync(subscriber)).DisposeAsync();
+        await WaitForLogAsync("doesn't get");
+
+        clock.Advance(TimeSpan.FromDays(1));
+
+        await SubscribeAsync(subscriber);
+    }
+
+    [Fact]
     public async Task The_next_publisher_is_asked_if_one_says_no()
     {
         MoqtSession wide = await ConnectAsync(Everything), exact = await ConnectAsync(Everything), elsewhere = await ConnectAsync(Everything);
