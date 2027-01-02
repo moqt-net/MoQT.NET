@@ -618,6 +618,33 @@ public sealed class MoqtRelayTests : IDisposable
         async Task<int> ReadAsync() => await objects.MoveNextAsync() ? objects.Current.Payload.Span[0] : -1;
     }
 
+    // Section "Multiple Publishers": "Implementations can consider the establishment or idle time of the session or subscription" to choose which one to reject or disconnect.
+    [Fact]
+    public async Task The_publisher_that_was_silent_the_longest_makes_room_for_another_one()
+    {
+        var clock = new TestClock();
+        _relay = CreateRelay(new() { Time = clock, MaxPublishersPerTrack = 2 });
+        Publication[] tracks = [await OfferAsync(), await OfferAsync()];
+        SubscribedTrack subscribed = await SubscribeAsync(await ConnectAsync(Everything));
+        clock.Advance(TimeSpan.FromSeconds(1));
+        tracks[0].TrySend(new(TrackAlias: 0, GroupId: 1, ObjectId: 0, Priority: null, new byte[] { 1 }));
+        await subscribed.FirstAsync(Cancel);
+
+        Publication third = await OfferAsync();
+        await Wait.UntilAsync(() => tracks[1].Over.IsCancellationRequested);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await WriteAsync(tracks[0], 2);
+        await subscribed.FirstAsync(Cancel);
+        await OfferAsync();
+        await Wait.UntilAsync(() => third.Over.IsCancellationRequested);
+
+        Assert.False(tracks[0].Over.IsCancellationRequested);
+        Assert.Equal(4, new RelayOptions().MaxPublishersPerTrack);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RelayOptions { MaxPublishersPerTrack = 0 });
+
+        async Task<Publication> OfferAsync() => await (await ConnectAsync(Everything)).PublishAsync(s_name, new(), [], Cancel);
+    }
+
     [Fact]
     public async Task A_track_that_was_asked_for_stays_while_someone_offers_it_too()
     {
