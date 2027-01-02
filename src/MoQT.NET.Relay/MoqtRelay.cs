@@ -10,11 +10,18 @@ namespace MoQT.NET.Relay;
 /// <remarks>
 /// Sessions come from a <see cref="MoqtListener"/> with <see cref="MoqtOptions.IsForRelay"/>. Publishers offer their tracks
 /// with <see cref="MoqtSession.PublishAsync(PublishedTrack, CancellationToken)"/>, or announce a namespace with <see cref="MoqtSession.AnnounceAsync"/>.
-/// Then the relay asks them for a track once someone wants it, and takes it only once for everyone. A subscriber starts with the next object.
+/// Then the relay asks them for a track once someone wants it, and takes it only once for everyone. A subscriber starts with the next object, or with the current group if it wants that.
 /// Whoever looks for namespaces finds those that were announced, as far as it can subscribe to tracks in them.
-/// So far, a relay doesn't do all that the drafts want from one: it knows nothing of FETCH, TRACK_STATUS or SUBSCRIBE_TRACKS.
-/// Several publishers can have the same track. Whoever can publish a name can add to its track, and ends it for everyone by breaking a rule of the protocol.
-/// So give each publisher names of its own, unless they belong together.
+/// So far, a relay doesn't do all that the drafts want from one: it knows nothing of TRACK_STATUS or SUBSCRIBE_TRACKS, and with FETCH, a subscriber only gets the current group.
+/// <para>
+/// Several publishers can have the same track, up to <see cref="RelayOptions.MaxPublishersPerTrack"/>. Each object goes on once, whoever sends it first, and the
+/// relay doesn't check whether the others have the same in it. The track goes on until the last one has left. Whoever can publish a name can add to its track,
+/// and ends it for everyone by breaking a rule of the protocol. So give each publisher names of its own, unless they belong together.
+/// </para>
+/// <para>
+/// If the last one loses its connection, the track waits for it, or for another one, for <see cref="RelayOptions.PublisherReturnTime"/>. A publisher that closes its
+/// session isn't waited for. Until a connection times out, the relay can't know that it was lost: see <see cref="MoqtOptions.IdleTimeout"/>.
+/// </para>
 /// </remarks>
 /// <param name="rules">Decides who gets in.</param>
 /// <param name="logger">Hears what happens at the relay.</param>
