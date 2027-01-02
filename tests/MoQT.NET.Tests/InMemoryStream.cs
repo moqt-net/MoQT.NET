@@ -78,7 +78,7 @@ internal sealed class InMemoryStream(
         }
         catch (OperationCanceledException)
         {
-            throw new QuicException("The connection ended.");
+            throw Lost;
         }
     }
 
@@ -115,9 +115,11 @@ internal sealed class InMemoryStream(
 
     private static QuicException Stopped => new("This side stopped reading.");
 
+    private static QuicException Lost => new("The connection ended.") { IsConnectionLost = true };
+
     public void Reset(ulong errorCode)
     {
-        var reset = new QuicException("Reset there.", errorCode);
+        QuicException reset = ended.IsCancellationRequested ? Lost : new("Reset there.", errorCode); // Nothing gets there after the end of the connection.
         writingEnded.TrySetResult(reset); // Before a write that waits can go on, so that the other side can't read any more by then.
         writer!.CancelPendingFlush();
         writer.Complete(reset);

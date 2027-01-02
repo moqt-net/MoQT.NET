@@ -12,6 +12,7 @@ public sealed class MoqtRelayTests : IDisposable
 
     private readonly TestLog _log = new(wanted: "");
     private readonly List<string> _heard = [];
+    private InMemoryConnection _lastConnection = null!;
     private readonly CancellationTokenSource _stopping = new();
     private readonly List<Task> _serving = [];
     private readonly Rules _rules = new();
@@ -657,6 +658,135 @@ public sealed class MoqtRelayTests : IDisposable
         await (await ConnectAsync(Everything)).PublishAsync(new(s_name), Cancel);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Subscribers_wait_for_a_publisher_that_was_lost(bool isOffered)
+    {
+        _relay = CreateRelay(new() { Time = new TestClock() });
+        var track = new PublishedTrack(s_name);
+        await PublishAsync();
+        InMemoryConnection connection = _lastConnection;
+        MoqtSession ben = await ConnectAsync(Everything), cleo = await ConnectAsync(Everything);
+        SubscribedTrack subscribed = await SubscribeAsync(ben);
+        await WriteAsync(1);
+        await using IAsyncEnumerator<MoqtObject> objects = subscribed.GetAsyncEnumerator(Cancel);
+        Assert.Equal(1, await ReadAsync());
+
+        await connection.LoseAsync();
+        await WaitForLogAsync("Session 1 was lost");
+        Task<SubscribedTrack> waiting = SubscribeAsync(cleo);
+        await cleo.AnnounceAsync(["elsewhere"], Cancel); // By the answer to this, the relay has the other one too.
+        Assert.False(waiting.IsCompleted);
+        await PublishAsync();
+
+        await waiting;
+        await WriteAsync(2);
+        Assert.Equal(2, await ReadAsync());
+
+        async Task PublishAsync()
+        {
+            MoqtSession publisher = await ConnectAsync(Everything);
+            if (isOffered)
+            {
+                await publisher.PublishAsync(track, Cancel);
+                return;
+            }
+
+            await publisher.AnnounceAsync(["room"], Cancel);
+            Task<SubscribedTrack> own = SubscribeAsync(publisher); // So that there is a question the first time too.
+            await (await ReadRequestAsync(publisher)).AcceptAsync(track);
+            await own;
+        }
+
+        async Task WriteAsync(byte value)
+        {
+            await using GroupWriter group = track.StartGroup();
+            await group.WriteAsync(new[] { value }, Cancel);
+        }
+
+        async Task<int> ReadAsync() => await objects.MoveNextAsync() ? objects.Current.Payload.Span[0] : -1;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_track_ends_if_its_publisher_has_left_or_doesnt_come_back_in_time(bool isLost)
+    {
+        var clock = new TestClock();
+        var options = new RelayOptions { Time = clock };
+        _relay = CreateRelay(options);
+        MoqtSession publisher = await ConnectAsync(Everything);
+        InMemoryConnection connection = _lastConnection;
+        await publisher.PublishAsync(new(s_name), Cancel);
+        MoqtSession subscriber = await ConnectAsync(Everything);
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+
+        await (isLost ? connection.LoseAsync() : publisher.DisposeAsync().AsTask());
+        if (isLost)
+        {
+            await WaitForLogAsync("Session 1 was lost");
+            Assert.False(subscribed.Subscription.Done.IsCompleted);
+            clock.Advance(options.PublisherReturnTime);
+        }
+
+        Assert.Equal(PublishDoneStatus.InternalError, (await subscribed.Subscription.Done.WaitAsync(Cancel))?.Status);
+        Assert.Equal(RequestError.DoesNotExist, await GetErrorAsync(SubscribeAsync(subscriber)));
+        Assert.Equal(TimeSpan.FromSeconds(10), options.PublisherReturnTime);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RelayOptions { PublisherReturnTime = TimeSpan.FromTicks(-1) });
+    }
+
+    [Fact]
+    public async Task A_track_ends_at_once_if_its_publisher_drops_it_but_stays()
+    {
+        (InMemoryConnection publisher, InMemoryConnection server) = InMemoryConnection.CreatePair();
+        await (await publisher.OpenStreamAsync(bidirectional: false, priority: 0, Cancel)).WriteAsync(Convert.FromHexString("af000000"), endStream: false);
+        await ServeAsync(server, Everything);
+        ITransportStream offer = await publisher.OpenStreamAsync(bidirectional: true, priority: 0, Cancel);
+        await offer.WriteAsync(Convert.FromHexString("1d0008" + "00" + "010161" + "0162" + "07" + "00"), endStream: false); // PUBLISH
+        await WaitForLogAsync("publishes");
+        SubscribedTrack subscribed = await (await ConnectAsync(Everything)).SubscribeAsync(new(["a"], "b"), cancellationToken: Cancel);
+
+        offer.Reset(errorCode: 1);
+
+        Assert.Equal(PublishDoneStatus.InternalError, (await subscribed.Subscription.Done.WaitAsync(Cancel))?.Status);
+    }
+
+    // Objects with the same numbers count as the same ones, so the subscribers wouldn't get them.
+    [Fact]
+    public async Task A_track_ends_if_its_publisher_comes_back_and_starts_over()
+    {
+        _relay = CreateRelay(new() { Time = new TestClock() });
+        Publication first = await (await ConnectAsync(Everything)).PublishAsync(s_name, new(), [], Cancel);
+        InMemoryConnection connection = _lastConnection;
+        MoqtSession subscriber = await ConnectAsync(Everything);
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+        await WriteAsync(first, 1);
+        await subscribed.FirstAsync(Cancel);
+        await connection.LoseAsync();
+        await WaitForLogAsync("Session 1 was lost");
+
+        Publication second = await (await ConnectAsync(Everything)).PublishAsync(s_name, new(), [], Cancel);
+
+        await Assert.ThrowsAsync<MoqtException>(async () => await subscribed.FirstAsync(Cancel)); // The track isn't complete.
+        SubscribedTrack again = await SubscribeAsync(subscriber);
+        await WriteAsync(second, 1);
+        Assert.Equal([1], (await again.FirstAsync(Cancel)).Payload.ToArray());
+    }
+
+    [Fact]
+    public async Task A_relay_that_stops_doesnt_wait_for_a_publisher()
+    {
+        _relay = CreateRelay(new() { Time = new TestClock() });
+        await (await ConnectAsync(Everything)).PublishAsync(new(s_name), Cancel);
+        await _lastConnection.LoseAsync();
+        await WaitForLogAsync("Session 1 was lost");
+
+        await _stopping.CancelAsync();
+
+        await Task.WhenAll(_serving).WaitAsync(Cancel);
+    }
+
     // Section "Multiple Publishers": relays "MUST handle Objects for the same Track from multiple publishers and forward them".
     [Theory]
     [InlineData(true)]
@@ -891,6 +1021,7 @@ public sealed class MoqtRelayTests : IDisposable
     private async Task<MoqtSession> ConnectAsync(RelayPass? pass, int draft = 22, int maxObjectSize = 1 << 20)
     {
         (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair(draft);
+        _lastConnection = client;
         Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);
         await ServeAsync(server, pass, maxObjectSize);
         return await connecting;

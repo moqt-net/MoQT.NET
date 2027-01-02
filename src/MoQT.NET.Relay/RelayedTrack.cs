@@ -20,6 +20,7 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
     private bool _isClaimed;
     private bool _isUnused;
     private bool _isMalformed;
+    private TaskCompletionSource<bool>? _return; // Only while it waits for a publisher.
     private Action<TrackPublisher>? _onUnused;
     private ITimer? _timer;
 
@@ -74,17 +75,40 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
     }
 
     /// <summary>Adds another publisher, once the first one has agreed. Returns false if the track is ending, or if the relay doesn't need this one, because it has offered it too.</summary>
-    public bool TryJoin(TrackPublisher publisher)
+    /// <param name="publisher">Who publishes it too.</param>
+    /// <param name="largest">The largest object that this one has had. After a wait for a publisher, one that starts over has less than the track, which ends then.</param>
+    public bool TryJoin(TrackPublisher publisher, Location? largest = null)
+    {
+        bool goesOn = Joiner?.Track.Largest is not { } known || largest?.IsAtLeast(known) == true;
+        lock (_lock)
+        {
+            bool canJoin = !_isUnused && !_isMalformed
+                && (_publishers is [] ? _return is not null && goesOn : !publisher.IsAskedFor || !_publishers.Exists(one => one.Session == publisher.Session));
+            if (canJoin)
+            {
+                Add(publisher);
+            }
+
+            EndWaiting(canJoin);
+            return canJoin;
+        }
+    }
+
+    /// <summary>Completes when it has a publisher, or with false when it's over.</summary>
+    public Task<bool> WaitForPublisherAsync()
     {
         lock (_lock)
         {
-            if (_isUnused || _isMalformed || _publishers is [] || (publisher.IsAskedFor && _publishers.Exists(one => one.Session == publisher.Session)))
-            {
-                return false;
-            }
+            return _return?.Task ?? Task.FromResult(_publishers is not []);
+        }
+    }
 
-            Add(publisher);
-            return true;
+    /// <summary>Ends the wait, because no publisher has come in time.</summary>
+    public void StopWaiting()
+    {
+        lock (_lock)
+        {
+            EndWaiting(hasPublisher: false);
         }
     }
 
@@ -101,7 +125,10 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
     }
 
     /// <summary>Removes a publisher. Returns what the subscribers should hear if it was the last one. If it broke a rule, the others have to stop too.</summary>
-    public PublishDoneStatus? Remove(TrackPublisher publisher, PublishDoneStatus status)
+    /// <param name="publisher">Who doesn't publish it any more.</param>
+    /// <param name="status">Why.</param>
+    /// <param name="isLost">Whether its connection was lost. Then the track waits for another publisher if this was the last one, until <see cref="StopWaiting"/>.</param>
+    public PublishDoneStatus? Remove(TrackPublisher publisher, PublishDoneStatus status, bool isLost = false)
     {
         TrackPublisher[] others;
         lock (_lock)
@@ -109,6 +136,7 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
             _publishers.Remove(publisher);
             _isMalformed |= status == PublishDoneStatus.MalformedTrack;
             others = [.. _publishers];
+            _return = isLost && others is [] && !_isMalformed && !_isUnused ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
             WaitIfUnused();
         }
 
@@ -160,6 +188,13 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
     {
         publisher.LastHeard = options.Time.GetTimestamp();
         _publishers.Add(publisher);
+        WaitIfUnused();
+    }
+
+    private void EndWaiting(bool hasPublisher)
+    {
+        _return?.SetResult(hasPublisher);
+        _return = null;
     }
 
     private void WaitIfUnused()
@@ -176,7 +211,7 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
         TrackPublisher[] publishers;
         lock (_lock)
         {
-            if (_subscribers > 0 || _isUnused || !_publishers.TrueForAll(one => one.IsAskedFor))
+            if (_subscribers > 0 || _isUnused || _publishers is [] || !_publishers.TrueForAll(one => one.IsAskedFor))
             {
                 return;
             }

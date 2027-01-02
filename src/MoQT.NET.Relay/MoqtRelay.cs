@@ -39,7 +39,10 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         }
     }
 
-    /// <summary>Serves a client until it leaves, and closes its session.</summary>
+    /// <summary>
+    /// Serves a client until it leaves, and closes its session. If its connection was lost, this goes on until its tracks have another publisher, or for
+    /// <see cref="RelayOptions.PublisherReturnTime"/> at most.
+    /// </summary>
     /// <param name="session">The client's session. Nothing else can read its requests and offers.</param>
     /// <param name="cancellationToken">Closes the session at once.</param>
     /// <exception cref="InvalidOperationException">The session was accepted without <see cref="MoqtOptions.IsForRelay"/>.</exception>
@@ -52,7 +55,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         }
 
         long start = Stopwatch.GetTimestamp();
-        var visit = new Visit(session, Interlocked.Increment(ref _lastSession));
+        var visit = new Visit(session, Interlocked.Increment(ref _lastSession), cancellationToken);
         RelayScope? scope = null;
         if (_options.LogAddresses)
         {
@@ -160,7 +163,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         RelayedTrack relayed;
         while (!(relayed = scope.Tracks.GetOrAdd(offer.Track, name => new(name, _options))).TryClaim(publisher))
         {
-            if (await relayed.Track.ConfigureAwait(false) is not null && relayed.TryJoin(publisher))
+            if (await relayed.Track.ConfigureAwait(false) is not null && relayed.TryJoin(publisher, offer.Message.Parameters.LargestObject))
             {
                 break;
             }
@@ -170,7 +173,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
         bool isFirst = relayed.Joiner is null; // The others don't have to send what came before.
         Subscription taken = await offer.AcceptAsync(Delivery.Complete, wantsMissed: isFirst && _options.MaxNewestGroupSize > 0).ConfigureAwait(false);
-        await ForwardAsync(publisher, scope, relayed, taken, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
+        await ForwardAsync(visit, publisher, scope, relayed, taken, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
     }
 
     private PublishedTrack CreateTrack(TrackName name, Subscription taken, Location? largest, byte[] properties)
@@ -193,7 +196,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     }
 
     /// <summary>Passes on a track from one of its publishers, until that one ends it or the relay doesn't want it any more. The last one ends it for the subscribers.</summary>
-    private async Task ForwardAsync(TrackPublisher publisher, RelayScope scope, RelayedTrack relayed, Subscription taken, Location? largest, byte[] properties)
+    private async Task ForwardAsync(Visit visit, TrackPublisher publisher, RelayScope scope, RelayedTrack relayed, Subscription taken, Location? largest, byte[] properties)
     {
         if (relayed.ReplaceSilent() is { } silent)
         {
@@ -209,9 +212,10 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         }
 
         PublishDoneStatus status = await new TrackForwarder(taken, relayed.Joiner!, () => publisher.LastHeard = _options.Time.GetTimestamp()).RunAsync().ConfigureAwait(false);
-        PublishDoneStatus? reason = relayed.Remove(publisher, status);
+        bool isLost = taken.Error is { IsConnectionLost: true } && (await visit.Session.Closed.ConfigureAwait(false)).ErrorCode is null;
+        PublishDoneStatus? reason = relayed.Remove(publisher, status, isLost);
         LogTrackEnded(publisher.Session, Show(relayed.Name), status);
-        if (reason is not { } last)
+        if (reason is not { } last || (isLost && await WaitForReturnAsync(visit, relayed).ConfigureAwait(false)))
         {
             return;
         }
@@ -229,6 +233,20 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             LogUnused(Show(relayed.Name), one.Session);
             one.Stop();
         }
+    }
+
+    /// <summary>Returns false if nobody publishes the track in time.</summary>
+    private async Task<bool> WaitForReturnAsync(Visit visit, RelayedTrack relayed)
+    {
+        Task<bool> returned = relayed.WaitForPublisherAsync();
+        var limit = Task.Delay(_options.PublisherReturnTime, _options.Time, visit.Stopping);
+        LogLost(visit.Id, Show(relayed.Name), _options.PublisherReturnTime);
+        if (await Task.WhenAny(returned, limit).ConfigureAwait(false) == limit)
+        {
+            relayed.StopWaiting();
+        }
+
+        return await returned.ConfigureAwait(false);
     }
 
     private async Task TakeAnnouncementAsync(Visit visit, RelayPass pass, RelayScope scope, AnnounceRequest request)
@@ -299,7 +317,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             }
 
             // Section "Subscriber Interactions": the relay has to have the track before SUBSCRIBE_OK.
-            if (await relayed.Track.ConfigureAwait(false) is not { } track)
+            if (await relayed.Track.ConfigureAwait(false) is not { } track || !await relayed.WaitForPublisherAsync().ConfigureAwait(false))
             {
                 return false;
             }
@@ -351,11 +369,11 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     {
         Subscription? taken = await AskAsync(visit, relayed).ConfigureAwait(false);
         var publisher = new TrackPublisher(visit.Id, isAskedFor: true);
-        bool isWanted = taken is not null && (relayed.TryClaim(publisher) || (await relayed.Track.ConfigureAwait(false) is not null && relayed.TryJoin(publisher)));
+        bool isWanted = taken is not null && (relayed.TryClaim(publisher) || (await relayed.Track.ConfigureAwait(false) is not null && relayed.TryJoin(publisher, taken.Answer.Parameters.LargestObject)));
         EndAsking(scope, relayed, visit.Id);
         if (isWanted)
         {
-            await ForwardAsync(publisher, scope, relayed, taken!, taken!.Answer.Parameters.LargestObject, taken.Answer.Properties).ConfigureAwait(false);
+            await ForwardAsync(visit, publisher, scope, relayed, taken!, taken!.Answer.Parameters.LargestObject, taken.Answer.Properties).ConfigureAwait(false);
         }
         else
         {
@@ -417,6 +435,9 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
     [LoggerMessage(LogLevel.Information, "Session {Session} doesn't publish {Track} any more: {Status}.")]
     private partial void LogTrackEnded(long session, object track, PublishDoneStatus status);
+
+    [LoggerMessage(LogLevel.Warning, "Session {Session} was lost, so {Track} waits {Time} for a publisher.")]
+    private partial void LogLost(long session, object track, TimeSpan time);
 
     [LoggerMessage(LogLevel.Warning, "Session {Session} was too slow for {Track}, so its subscription was ended.")]
     private partial void LogTooFarBehind(long session, object track);

@@ -23,6 +23,28 @@ public class RelayedTrackTests
         Assert.False(relayed.TryJoin(new(session: 2, isAskedFor: false)));
     }
 
+    [Fact]
+    public void Nobody_gives_it_up_while_it_waits_for_a_publisher()
+    {
+        var clock = new TestClock();
+        var options = new RelayOptions { Time = clock };
+        var relayed = new RelayedTrack(new(["a"], "b"), options);
+        TrackPublisher first = new(session: 1, isAskedFor: true), second = new(session: 2, isAskedFor: true);
+        int givenUp = 0;
+        Assert.True(relayed.TryClaim(first));
+        relayed.Start(new(new(relayed.Name), maxRemembered: 1), onUnused: _ => givenUp++);
+
+        relayed.Remove(first, PublishDoneStatus.InternalError, isLost: true);
+        clock.Advance(options.UnusedTrackTime);
+        Assert.True(relayed.TryJoin(second, largest: null));
+        Assert.Equal(0, givenUp);
+        clock.Advance(options.UnusedTrackTime);
+
+        Assert.Equal(1, givenUp);
+        relayed.Remove(second, PublishDoneStatus.InternalError, isLost: true);
+        Assert.True(relayed.WaitForPublisherAsync().IsCompleted); // It doesn't wait any more.
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -34,10 +56,12 @@ public class RelayedTrackTests
         Assert.True(relayed.TryClaim(first));
         Assert.True(relayed.TryJoin(second));
 
-        Assert.Null(relayed.Remove(first, status));
+        Assert.Null(relayed.Remove(first, status, isLost: true));
+        Assert.True(relayed.WaitForPublisherAsync().IsCompleted); // The other one is still there.
         Assert.Equal(!isMalformed, relayed.TryJoin(first));
         relayed.Remove(first, status);
-        Assert.Equal(status, relayed.Remove(second, PublishDoneStatus.TrackEnded));
+        Assert.Equal(status, relayed.Remove(second, PublishDoneStatus.TrackEnded, isLost: isMalformed));
+        Assert.True(relayed.WaitForPublisherAsync().IsCompleted);
         Assert.False(relayed.TryJoin(first));
     }
 
