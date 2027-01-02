@@ -42,12 +42,12 @@ internal sealed class RelayScope(string name)
         }
     }
 
-    /// <summary>Returns the sessions that can have a track. Those that have announced more of its namespace come first, and of these the latest.</summary>
+    /// <summary>Returns the sessions that can have a track. The same one can be there several times.</summary>
     public Visit[] FindPublishers(TrackName track)
     {
         lock (_lock)
         {
-            return [.. _announced.Where(one => track.IsIn(one.Namespace)).Reverse().OrderByDescending(one => one.Namespace.Namespace.Count).Select(one => one.Publisher).Distinct()];
+            return [.. _announced.Where(one => track.IsIn(one.Namespace)).Select(one => one.Publisher)];
         }
     }
 }

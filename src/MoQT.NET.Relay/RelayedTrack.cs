@@ -8,10 +8,13 @@ namespace MoQT.NET.Relay;
 [SuppressMessage("Design", "CA1001", Justification = "A source without a wait handle and a timer that isn't set have nothing to dispose of.")]
 internal sealed class RelayedTrack(TrackName name, RelayOptions options)
 {
+    /// <summary>In place of a session, stands for those that are still to be asked.</summary>
+    public const long Others = 0;
+
     private readonly Lock _lock = new();
     private readonly TaskCompletionSource<PublishedTrack?> _track = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly CancellationTokenSource _claimed = new();
     private readonly List<TrackPublisher> _publishers = [];
+    private readonly HashSet<long> _asked = [Others]; // The sessions that haven't answered yet.
     private int _subscribers;
     private bool _isSearched;
     private bool _isClaimed;
@@ -28,11 +31,27 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
     /// <summary>Completes when a publisher has agreed, with what has the subscribers. Null if nobody publishes it.</summary>
     public Task<PublishedTrack?> Track => _track.Task;
 
-    /// <summary>Cancelled when it's settled who publishes it, so that nobody has to look for it any more.</summary>
-    public CancellationToken Claimed => _claimed.Token;
-
     /// <summary>Whether the caller is the one that has to look for a publisher.</summary>
     public bool TrySearch() => !Interlocked.Exchange(ref _isSearched, true);
+
+    /// <summary>Whether a session can be asked for it, which goes on until <see cref="EndAsking"/>. Returns false if that is so already, or if it publishes it.</summary>
+    public bool TryAsk(long session)
+    {
+        lock (_lock)
+        {
+            return !_publishers.Exists(one => one.Session == session) && _asked.Add(session);
+        }
+    }
+
+    /// <summary>Notes that a session has answered, or that there are no <see cref="Others"/>. Returns whether no other answer can come.</summary>
+    public bool EndAsking(long session)
+    {
+        lock (_lock)
+        {
+            _asked.Remove(session);
+            return _asked.Count == 0;
+        }
+    }
 
     /// <summary>Settles who publishes it first. Only one can do that, and has to call <see cref="Start"/> after it.</summary>
     /// <param name="publisher">Who does. Null if nobody publishes it.</param>
@@ -51,16 +70,15 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
             }
         }
 
-        _claimed.Cancel();
         return true;
     }
 
-    /// <summary>Adds another publisher, once the first one has agreed. Returns false if the track is ending.</summary>
+    /// <summary>Adds another publisher, once the first one has agreed. Returns false if the track is ending, or if the relay doesn't need this one, because it has offered it too.</summary>
     public bool TryJoin(TrackPublisher publisher)
     {
         lock (_lock)
         {
-            if (_isUnused || _isMalformed || _publishers is [])
+            if (_isUnused || _isMalformed || _publishers is [] || (publisher.IsAskedFor && _publishers.Exists(one => one.Session == publisher.Session)))
             {
                 return false;
             }

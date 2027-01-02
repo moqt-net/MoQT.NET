@@ -12,8 +12,8 @@ namespace MoQT.NET.Relay;
 /// with <see cref="MoqtSession.PublishAsync(PublishedTrack, CancellationToken)"/>, or announce a namespace with <see cref="MoqtSession.AnnounceAsync"/>.
 /// Then the relay asks them for a track once someone wants it, and takes it only once for everyone. A subscriber starts with the next object.
 /// Whoever looks for namespaces finds those that were announced, as far as it can subscribe to tracks in them.
-/// So far, a relay doesn't do all that the drafts want from one: it knows nothing of FETCH, TRACK_STATUS or SUBSCRIBE_TRACKS, and it takes a track
-/// from several publishers only if they offer it. Whoever can publish a name can add to its track, and ends it for everyone by breaking a rule of the protocol.
+/// So far, a relay doesn't do all that the drafts want from one: it knows nothing of FETCH, TRACK_STATUS or SUBSCRIBE_TRACKS, and it doesn't ask
+/// a publisher that announces a namespace for the tracks that others send by then. Several publishers can have the same track. Whoever can publish a name can add to its track, and ends it for everyone by breaking a rule of the protocol.
 /// So give each publisher names of its own, unless they belong together.
 /// </remarks>
 /// <param name="rules">Decides who gets in.</param>
@@ -168,12 +168,6 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             scope.Tracks.TryRemove(new(offer.Track, relayed)); // It's ending at this moment, so this needs a new one.
         }
 
-        if (relayed.ReplaceSilent() is { } silent)
-        {
-            LogReplaced(silent.Session, Show(offer.Track), visit.Id);
-            silent.Stop();
-        }
-
         bool isFirst = relayed.Joiner is null; // The others don't have to send what came before.
         Subscription taken = await offer.AcceptAsync(Delivery.Complete, wantsMissed: isFirst && _options.MaxNewestGroupSize > 0).ConfigureAwait(false);
         await ForwardAsync(publisher, scope, relayed, taken, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
@@ -201,11 +195,17 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     /// <summary>Passes on a track from one of its publishers, until that one ends it or the relay doesn't want it any more. The last one ends it for the subscribers.</summary>
     private async Task ForwardAsync(TrackPublisher publisher, RelayScope scope, RelayedTrack relayed, Subscription taken, Location? largest, byte[] properties)
     {
+        if (relayed.ReplaceSilent() is { } silent)
+        {
+            LogReplaced(silent.Session, Show(relayed.Name), publisher.Session);
+            silent.Stop();
+        }
+
         using CancellationTokenRegistration stopping = publisher.Stopped.Register(taken.Cancel);
         LogTrackStarted(publisher.Session, Show(relayed.Name));
         if (relayed.Joiner is null)
         {
-            relayed.Start(new(CreateTrack(relayed.Name, taken, largest, properties), _options.MaxRememberedRanges), StopTaking);
+            relayed.Start(new(CreateTrack(relayed.Name, taken, largest, properties), _options.MaxRememberedRanges, taken), StopTaking);
         }
 
         PublishDoneStatus status = await new TrackForwarder(taken, relayed.Joiner!, () => publisher.LastHeard = _options.Time.GetTimestamp()).RunAsync().ConfigureAwait(false);
@@ -290,7 +290,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         {
             if (relayed.TrySearch())
             {
-                await SearchAsync(scope, relayed).ConfigureAwait(false);
+                Search(scope, relayed);
             }
 
             // Section "Subscriber Interactions": the relay has to have the track before SUBSCRIBE_OK.
@@ -323,30 +323,36 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         return true;
     }
 
-    /// <summary>Asks those who have announced the track's namespace for it, one after the other, unless someone offers it before that.</summary>
-    private async Task SearchAsync(RelayScope scope, RelayedTrack relayed)
+    /// <summary>Asks all that have announced the track's namespace for it. The first one that agrees is enough to go on.</summary>
+    private void Search(RelayScope scope, RelayedTrack relayed)
     {
-        foreach (Visit visit in scope.FindPublishers(relayed.Name))
+        foreach (Visit visit in scope.FindPublishers(relayed.Name).Where(one => relayed.TryAsk(one.Id)))
         {
-            if (await AskAsync(visit, relayed).ConfigureAwait(false) is not { } taken)
-            {
-                continue;
-            }
-
-            var publisher = new TrackPublisher(visit.Id, isAskedFor: true);
-            if (relayed.TryClaim(publisher))
-            {
-                visit.Start(() => ForwardAsync(publisher, scope, relayed, taken, taken.Answer.Parameters.LargestObject, taken.Answer.Properties));
-            }
-            else
-            {
-                taken.Cancel(); // Someone has offered it just now.
-            }
-
-            return;
+            visit.Start(() => TakeAsync(visit, scope, relayed));
         }
 
-        if (relayed.TryClaim(publisher: null))
+        EndAsking(scope, relayed, RelayedTrack.Others);
+    }
+
+    private async Task TakeAsync(Visit visit, RelayScope scope, RelayedTrack relayed)
+    {
+        Subscription? taken = await AskAsync(visit, relayed).ConfigureAwait(false);
+        var publisher = new TrackPublisher(visit.Id, isAskedFor: true);
+        bool isWanted = taken is not null && (relayed.TryClaim(publisher) || (await relayed.Track.ConfigureAwait(false) is not null && relayed.TryJoin(publisher)));
+        EndAsking(scope, relayed, visit.Id);
+        if (isWanted)
+        {
+            await ForwardAsync(publisher, scope, relayed, taken!, taken!.Answer.Parameters.LargestObject, taken.Answer.Properties).ConfigureAwait(false);
+        }
+        else
+        {
+            taken?.Cancel();
+        }
+    }
+
+    private static void EndAsking(RelayScope scope, RelayedTrack relayed, long session)
+    {
+        if (relayed.EndAsking(session) && relayed.TryClaim(publisher: null))
         {
             scope.Tracks.TryRemove(new(relayed.Name, relayed)); // First, because someone could publish it from here on.
             relayed.Start(joiner: null);
@@ -357,19 +363,15 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     private async Task<Subscription?> AskAsync(Visit publisher, RelayedTrack relayed)
     {
         using var patience = new CancellationTokenSource(_options.PublisherTimeout, _options.Time);
-        using var giveUp = CancellationTokenSource.CreateLinkedTokenSource(patience.Token, relayed.Claimed);
         LogAsking(publisher.Id, Show(relayed.Name));
         try
         {
             TrackStart start = _options.MaxNewestGroupSize > 0 ? TrackStart.CurrentGroup : TrackStart.NextObject;
-            return await publisher.Session.SubscribeAsync(relayed.Name, start, Delivery.Complete, isForRelay: true, giveUp.Token).ConfigureAwait(false);
+            return await publisher.Session.SubscribeAsync(relayed.Name, start, Delivery.Complete, isForRelay: true, patience.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (giveUp.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            if (!relayed.Claimed.IsCancellationRequested) // Otherwise, someone has offered it.
-            {
-                LogNoAnswer(publisher.Id, Show(relayed.Name));
-            }
+            LogNoAnswer(publisher.Id, Show(relayed.Name));
         }
         catch (Exception e) when (e is MoqtException or InvalidOperationException)
         {

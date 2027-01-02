@@ -111,8 +111,8 @@ public sealed class RelayOptions
     } = 4;
 
     /// <summary>
-    /// How long a publisher that has announced a namespace can take to answer when someone wants a track of it. After that, the relay asks the next one, or
-    /// says that there is no such track. The default is 5 seconds. It can be a millisecond to about 24 days.
+    /// How long a publisher that has announced a namespace can take to answer when someone wants a track of it. After that, the relay goes on without it, or
+    /// says that there is no such track if no other one has it. The default is 5 seconds. It can be a millisecond to about 24 days.
     /// </summary>
     public TimeSpan PublisherTimeout
     {
