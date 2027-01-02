@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using MoQT.NET.Quic;
 
 namespace MoQT.NET.Tests;
@@ -222,6 +223,79 @@ public class ForwardedTrackTests
         }
 
         Assert.Equal([(0ul, 3)], arrived);
+    }
+
+    // A reader takes the streams with the same subgroup number one after another, so the order in which they come counts.
+    [Theory]
+    [InlineData("object", false, "2.1 1.0 2.0")]
+    [InlineData("object", true, "2.1 1.0 2.0")]
+    [InlineData("end", false, "2.1 2.0")]
+    [InlineData("time", false, "2.1 2.0")]
+    public async Task A_group_waits_a_moment_for_the_rest_of_an_earlier_one(string release, bool isSideBySide, string expected)
+    {
+        var time = new FakeTimeProvider();
+        var track = new PublishedTrack(s_name, isSideBySide ? [0x22, 0x02] : [], largest: null) { Time = time, ReorderingTimeout = TimeSpan.FromSeconds(1) };
+        SubgroupWriter current = track.StartSubgroup(Header(group: 1)), next = track.StartSubgroup(Header(group: 2)), other = track.StartSubgroup(Header(group: 2, subgroup: 1));
+        track.Send(current, objectId: 0, [1], []);
+        await using IAsyncEnumerator<SubgroupReader> parts = (await SubscribeAsync(track)).ReadSubgroupsAsync(Cancel).GetAsyncEnumerator(Cancel);
+
+        track.Send(next, objectId: 0, [2], []);
+        track.Send(other, objectId: 1, [3], []); // Those with different numbers don't wait for each other.
+
+        foreach (string part in expected.Split(' '))
+        {
+            Assert.True(await parts.MoveNextAsync());
+            Assert.Equal(part, $"{parts.Current.Group}.{parts.Current.Subgroup}");
+            if (part == "2.1")
+            {
+                switch (release)
+                {
+                    case "object": track.Send(current, objectId: 1, [4], []); break;
+                    case "end": track.End(current); break;
+                    default: time.Advance(TimeSpan.FromSeconds(1)); break;
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_group_that_stays_open_holds_up_later_ones_only_once()
+    {
+        var time = new FakeTimeProvider();
+        var track = new PublishedTrack(s_name, [], largest: null) { Time = time, ReorderingTimeout = TimeSpan.FromSeconds(1) };
+        track.Send(track.StartSubgroup(Header(group: 1)), objectId: 0, [1], []);
+        IAsyncEnumerable<ulong> groups = (await SubscribeAsync(track)).ReadSubgroupsAsync(Cancel).Select(part => part.Group);
+
+        Array.ForEach<ulong>([2, 3, 4], group => SendGroup(track, group));
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal([2, 3, 4], await groups.Take(3).ToArrayAsync(Cancel));
+
+        SendGroup(track, 5);
+        Assert.Equal(5ul, await groups.FirstAsync(Cancel).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Cancel));
+    }
+
+    [Fact]
+    public async Task Groups_that_waited_keep_their_order()
+    {
+        var track = new PublishedTrack(s_name, [0x22, 0x02], largest: null) { ReorderingTimeout = TimeSpan.FromMinutes(1) };
+        SubgroupWriter first = track.StartSubgroup(Header(group: 0));
+        var answer = new TaskCompletionSource();
+        Task<Subscription> subscribing = SubscribeAsync(track, answer: answer.Task);
+        await Wait.UntilAsync(() => track.HasSubscribers);
+
+        ulong[] groups = [.. Enumerable.Range(1, 50).Select(group => (ulong)group)];
+        Array.ForEach(groups, group => SendGroup(track, group));
+        track.End(first);
+        answer.SetResult();
+
+        Assert.Equal(groups, await (await subscribing).ReadSubgroupsAsync(Cancel).Select(part => part.Group).Take(groups.Length).ToArrayAsync(Cancel));
+    }
+
+    private static void SendGroup(PublishedTrack track, ulong group)
+    {
+        SubgroupWriter subgroup = track.StartSubgroup(Header(group));
+        track.Send(subgroup, objectId: 0, [1], []);
+        track.End(subgroup);
     }
 
     private static async Task ReadObjectAsync(SubgroupReader reader)

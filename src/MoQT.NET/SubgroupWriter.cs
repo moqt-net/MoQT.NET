@@ -24,6 +24,9 @@ public sealed class SubgroupWriter : IAsyncDisposable
     /// <summary>Whether it has the last object of the group. With other subgroups, any of them can have it.</summary>
     internal bool EndsGroup => Original?.EndsGroup ?? Group.Others.Count == 0;
 
+    /// <summary>One of someone else's track that came later has a higher one.</summary>
+    internal long Arrival { get; set; }
+
     /// <summary>Whether it has had an object. The track's lock protects this and <see cref="HasEnded"/>.</summary>
     internal bool HasObjects { get; set; }
 

@@ -67,6 +67,21 @@ public sealed class RelayOptions
     } = 8 << 20;
 
     /// <summary>
+    /// How long a new stream of a complete track waits for an earlier one of which a subscriber hasn't had anything yet. A lost packet can hold up the rest
+    /// of a group and not the next group, and this keeps them in order. A live subscription doesn't wait. The default is a second, and it can be 0 to
+    /// about 24 days.
+    /// </summary>
+    public TimeSpan ReorderingTimeout
+    {
+        get;
+        init
+        {
+            TimeLimit.ThrowIfOutOfRange(value, canBeZero: true);
+            field = value;
+        }
+    } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
     /// How much the relay remembers of each track, so that an object that comes again isn't passed on twice. It counts ranges of objects without a gap, and
     /// most groups are one. After that, it forgets what hasn't grown for the longest time. The default is 256, and it can be 1 or more.
     /// </summary>
