@@ -1,0 +1,64 @@
+namespace MoQT.NET.Relay;
+
+/// <summary>Makes one stream of those that several publishers send of the same subgroup. Several threads can use it at once.</summary>
+/// <param name="track">What the relay passes on.</param>
+/// <param name="maxRemembered">How many ranges of objects it remembers, and how many subgroups that are complete.</param>
+internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered)
+{
+    private readonly Dictionary<SubgroupHeader, Shared> _subgroups = []; // By the fields of their streams.
+    private readonly Queue<SubgroupHeader> _complete = [];
+
+    public PublishedTrack Track => track;
+
+    public PassedObjects Passed { get; } = new(maxRemembered);
+
+    /// <summary>Protects this, and what follows of its subgroups.</summary>
+    public Lock Lock { get; } = new();
+
+    /// <summary>Starts to pass on a publisher's stream, even if its first object isn't here yet, so that later ones know that there is an earlier one.</summary>
+    public JoinedStream Join(SubgroupHeader header)
+    {
+        lock (Lock)
+        {
+            SubgroupHeader key = header with { TrackAlias = 0, StartsSubgroup = true }; // Each publisher has its own alias, and can start in the middle.
+            if (!_subgroups.TryGetValue(key, out Shared? subgroup))
+            {
+                _subgroups[key] = subgroup = new() { Writer = track.StartSubgroup(key) };
+            }
+
+            subgroup.Open++;
+            return new(this, subgroup, key, header.StartsSubgroup);
+        }
+    }
+
+    /// <summary>Ends the stream that the subscribers get. If it was complete, another publisher that is late doesn't start it again.</summary>
+    public void End(Shared subgroup, SubgroupHeader key, bool isComplete)
+    {
+        track.End(subgroup.Writer!, isComplete);
+        subgroup.Writer = null;
+        if (!isComplete)
+        {
+            _subgroups.Remove(key);
+            return;
+        }
+
+        _complete.Enqueue(key);
+        if (_complete.Count > maxRemembered)
+        {
+            _subgroups.Remove(_complete.Dequeue());
+        }
+    }
+
+    /// <summary>A subgroup that one or more publishers send.</summary>
+    internal sealed class Shared
+    {
+        /// <summary>The stream that the subscribers get. Null once it has ended.</summary>
+        public SubgroupWriter? Writer { get; set; }
+
+        /// <summary>The last object of that stream.</summary>
+        public ulong? Last { get; set; }
+
+        /// <summary>How many publishers' streams of it are open.</summary>
+        public int Open { get; set; }
+    }
+}

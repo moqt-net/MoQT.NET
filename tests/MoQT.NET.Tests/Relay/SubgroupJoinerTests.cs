@@ -1,0 +1,97 @@
+using System.Text;
+using MoQT.NET.Relay;
+
+namespace MoQT.NET.Tests.Relay;
+
+// Section "Multiple Publishers": relays "MUST handle Objects for the same Track from multiple publishers". Section "Subgroup Streams": a publisher
+// "SHOULD NOT open more than one stream at a time with the same Subgroup Header field values".
+public class SubgroupJoinerTests
+{
+    private static CancellationToken Cancel => TestContext.Current.CancellationToken;
+
+    /// <param name="events">
+    /// What the publishers a, b and c do, one after another, and d in the next group: + starts a stream with the subgroup's first
+    /// object, ~ starts one in the middle, a number is an object, . ends the stream and ! breaks it off. =2 waits until the subscriber has read two objects.
+    /// </param>
+    /// <param name="expected">The streams that a subscriber gets, in the same way.</param>
+    [Theory]
+    [InlineData("a+ b+ a0 b0 b1 a1 a2 a. b2 b.", "+ 0 1 2 .")]
+    [InlineData("a+ a0 a1 a. b+ b0 b1 b.", "+ 0 1 .")] // It comes too late.
+    [InlineData("a+ b+ a0 a1 =2 a! b0 b1 b2 b.", "+ 0 1 2 .")] // One carries on where the other breaks off.
+    [InlineData("a+ b+ a0 b0 b1 b! =2 a!", "+ 0 1 !")]
+    [InlineData("a+ b+ a0 b. a1 a.", "+ 0 1 .")] // An empty stream can only say that the group has ended.
+    [InlineData("a+ b~ b. a0 a1 a.", "+ 0 1 .")]
+    [InlineData("a+ b~ a0 a1 b1 b2 a2 a. b.", "+ 0 1 2 .")]
+    [InlineData("a+ b~ a0 =1 b3 b4 a2 a3 a4 a5 b5 a. b.", "+ 0 !, ~ 3 4 5 ., ~ 2 3 4 5 .")] // Nobody knows if there's a 1. An object that is late isn't left out.
+    [InlineData("a+ b~ a0 =1 b3 a2 =3 b! a3 a.", "+ 0 !, ~ 3 !, ~ 2 3 .")]
+    [InlineData("a+ b~ a0 =1 b3 =2 b! a2 a3 a.", "+ 0 !, ~ 3 !, ~ 2 3 .")]
+    [InlineData("a+ a0 =1 a! b+ c+ b0 b1 c0 c1 c2 b2 b. c.", "+ 0 !, ~ 1 2 .")]
+    [InlineData("a+ a0 a. b+ d+ d0 d. c+ c0 c.", "+ 0 ., + 0 ., + 0 .")] // The one that is late doesn't hold up the next group. After that, the first one is forgotten.
+    public async Task Streams_of_the_same_subgroup_become_one(string events, string expected)
+    {
+        var track = new PublishedTrack(new(["a"], "b"), [], largest: null) { ReorderingTimeout = TimeSpan.FromMinutes(1) };
+        Subscription subscriber = await TrackForwarderTests.TakeAsync(track);
+        var joiner = new SubgroupJoiner(track, maxRemembered: 1);
+        Dictionary<char, JoinedStream> streams = [];
+
+        int count = 0;
+        Task<string[]> reading = ReadAllAsync();
+
+        foreach (string item in events.Split(' '))
+        {
+            if (item[0] == '=')
+            {
+                await Wait.UntilAsync(() => count >= int.Parse(item[1..], null));
+            }
+            else
+            {
+                await DoAsync(item[0], item[1..]);
+            }
+        }
+
+        _ = track.EndAsync(PublishDoneStatus.TrackEnded, "");
+        Assert.Equal(expected, string.Join(", ", await reading.WaitAsync(TimeSpan.FromSeconds(5), Cancel)));
+
+        async Task<string[]> ReadAllAsync()
+        {
+            var streams = new List<Task<string>>();
+            await foreach (SubgroupReader reader in subscriber.ReadSubgroupsAsync(Cancel))
+            {
+                streams.Add(ReadAsync(reader, () => Interlocked.Increment(ref count)));
+            }
+
+            return await Task.WhenAll(streams);
+        }
+
+        async Task DoAsync(char publisher, string what)
+        {
+            var header = new SubgroupHeader(
+                TrackAlias: publisher, GroupId: publisher == 'd' ? 6ul : 5, SubgroupId: 3, Priority: 9, HasProperties: false, EndsGroup: false, StartsSubgroup: what == "+");
+            switch (what)
+            {
+                case "+" or "~": streams[publisher] = joiner.Join(header); break;
+                case "." or "!": streams[publisher].End(isComplete: what == "."); break;
+                default: await streams[publisher].SendAsync(ulong.Parse(what, null), new byte[] { 1 }, default, ObjectStatus.Normal, Cancel); break;
+            }
+        }
+    }
+
+    private static async Task<string> ReadAsync(SubgroupReader reader, Action onObject)
+    {
+        StringBuilder read = new(reader.Header.StartsSubgroup ? "+" : "~");
+        try
+        {
+            while (await reader.ReadAsync())
+            {
+                read.Append(null, $" {reader.ObjectId}");
+                onObject();
+            }
+
+            return $"{read} .";
+        }
+        catch (MoqtException)
+        {
+            return $"{read} !";
+        }
+    }
+}

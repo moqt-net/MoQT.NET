@@ -3,8 +3,8 @@ using System.Threading.Channels;
 
 namespace MoQT.NET.Relay;
 
-/// <summary>Passes on a track from its publisher to everyone who has subscribed, as it is. Only an object that comes again isn't passed on.</summary>
-internal sealed class TrackForwarder(Subscription from, PublishedTrack to, PassedObjects passed)
+/// <summary>Passes on a track from its publisher to everyone who has subscribed, as it is. Other publishers can have the same track. An object that comes again isn't passed on.</summary>
+internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to)
 {
     private const int MinBufferSize = 4096;
 
@@ -33,9 +33,9 @@ internal sealed class TrackForwarder(Subscription from, PublishedTrack to, Passe
     {
         while (_datagrams.TryRead(out ObjectDatagram datagram))
         {
-            if (passed.TryAdd(new(datagram.GroupId, datagram.ObjectId)))
+            if (to.Passed.TryAdd(new(datagram.GroupId, datagram.ObjectId)))
             {
-                to.TrySend(datagram);
+                to.Track.TrySend(datagram);
             }
 
             from.Return(datagram);
@@ -44,19 +44,10 @@ internal sealed class TrackForwarder(Subscription from, PublishedTrack to, Passe
 
     private async Task ForwardAsync(SubgroupReader subgroup)
     {
-        SubgroupWriter writer = to.StartSubgroup(subgroup.Header); // Even if its first object isn't here yet, so that later ones know that there is an earlier one.
-        bool hasStarted = false;
+        JoinedStream stream = to.Join(subgroup.Header);
         bool isComplete = await CopyAsync(subgroup, async payload =>
-        {
-            hasStarted |= passed.TryAdd(new(subgroup.Group, subgroup.ObjectId)); // From the first new one on, everything goes out, because a stream can't leave out objects.
-            writer.HasObjects |= !hasStarted;
-            if (hasStarted)
-            {
-                await to.WaitForRoomAsync(writer, from.Dropped).ConfigureAwait(false);
-                to.Send(writer, subgroup.ObjectId, payload.Span, subgroup.Properties.Span, subgroup.Status);
-            }
-        }).ConfigureAwait(false);
-        to.End(writer, isComplete);
+            await stream.SendAsync(subgroup.ObjectId, payload, subgroup.Properties, subgroup.Status, from.Dropped).ConfigureAwait(false)).ConfigureAwait(false);
+        stream.End(isComplete);
     }
 
     /// <summary>Keeps what came before in the current group, for the subscribers that ask for it.</summary>
@@ -68,7 +59,7 @@ internal sealed class TrackForwarder(Subscription from, PublishedTrack to, Passe
             {
                 await CopyAsync(missed, payload =>
                 {
-                    to.Keep(missed.Header, missed.ObjectId, payload.Span, missed.Properties.Span);
+                    to.Track.Keep(missed.Header, missed.ObjectId, payload.Span, missed.Properties.Span);
                     return ValueTask.CompletedTask;
                 }).ConfigureAwait(false);
             }
@@ -79,7 +70,7 @@ internal sealed class TrackForwarder(Subscription from, PublishedTrack to, Passe
         }
         finally
         {
-            to.EndMissed();
+            to.Track.EndMissed();
         }
     }
 

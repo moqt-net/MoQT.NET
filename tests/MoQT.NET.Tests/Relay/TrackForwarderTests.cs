@@ -15,7 +15,7 @@ public class TrackForwarderTests
         await Wait.UntilAsync(() => from.Unread.Datagrams == 1);
         var to = new PublishedTrack(track.Name, [], largest: null);
 
-        Task forwarding = new TrackForwarder(from, to, new(maxRanges: 10)).RunAsync();
+        Task forwarding = new TrackForwarder(from, new(to, maxRemembered: 10)).RunAsync();
 
         Location? largest = null;
         await Assert.ThrowsAsync<InvalidOperationException>(() => to.AddSubscriberAsync(
@@ -39,7 +39,7 @@ public class TrackForwarderTests
         Subscription from = await TakeAsync(track);
         PublishedTrack to = Pass(from);
 
-        Task forwarding = new TrackForwarder(from, to, new(maxRanges: 10)).RunAsync();
+        Task forwarding = new TrackForwarder(from, new(to, maxRemembered: 10)).RunAsync();
         await to.WaitForMissedAsync(5);
 
         KeptObject kept = Assert.Single(to.NewestGroup.Objects);
@@ -57,7 +57,7 @@ public class TrackForwarderTests
         var track = new PublishedTrack(new(["a"], "b")) { MaxNewestGroupSize = 1000 };
         await track.StartGroup().WriteAsync(new byte[] { 1 }, Cancel);
         Subscription from = await TakeAsync(track, room: new TaskCompletionSource().Task);
-        Task forwarding = new TrackForwarder(from, Pass(from), new(maxRanges: 10)).RunAsync();
+        Task forwarding = new TrackForwarder(from, new(Pass(from), maxRemembered: 10)).RunAsync();
 
         from.Cancel();
 
@@ -71,7 +71,7 @@ public class TrackForwarderTests
         var track = new PublishedTrack(new(["a"], "b")) { MaxNewestGroupSize = 1000 };
         var to = new PublishedTrack(track.Name) { MaxNewestGroupSize = 1000 };
         Subscription from = await TakeAsync(track), subscriber = await TakeAsync(to);
-        Task forwarding = new TrackForwarder(from, to, new(maxRanges: 10)).RunAsync();
+        Task forwarding = new TrackForwarder(from, new(to, maxRemembered: 10)).RunAsync();
 
         Assert.Equal("from its start: 0 1", await SendAsync(0, 1));
         Assert.Equal("later: 2 3", await SendAsync(0, 1, 2, 3));
@@ -118,7 +118,7 @@ public class TrackForwarderTests
     /// <summary>Takes a track from its start, as a relay does.</summary>
     /// <param name="track">The publisher's track.</param>
     /// <param name="room">Completes when the publisher can open streams.</param>
-    private static async Task<Subscription> TakeAsync(PublishedTrack track, Task? room = null)
+    internal static async Task<Subscription> TakeAsync(PublishedTrack track, Task? room = null)
     {
         (InMemoryConnection client, InMemoryConnection server) = InMemoryConnection.CreatePair();
         Task<MoqtSession> connecting = MoqtSession.StartAsync(client, isServer: false, new(), Cancel);

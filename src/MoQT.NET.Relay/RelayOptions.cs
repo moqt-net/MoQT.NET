@@ -83,7 +83,7 @@ public sealed class RelayOptions
 
     /// <summary>
     /// How much the relay remembers of each track, so that an object that comes again isn't passed on twice. It counts ranges of objects without a gap, and
-    /// most groups are one. After that, it forgets what hasn't grown for the longest time. The default is 256, and it can be 1 or more.
+    /// most groups are one. After that, it forgets what hasn't grown for the longest time. It remembers as many streams that are complete. The default is 256, and it can be 1 or more.
     /// </summary>
     public int MaxRememberedRanges
     {
