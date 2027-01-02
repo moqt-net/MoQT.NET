@@ -119,6 +119,53 @@ public sealed class MoqtRelayTests : IDisposable
         Assert.Equal([6], (await first).Payload.ToArray());
     }
 
+    [Fact]
+    public void Groups_wait_a_second_for_an_earlier_one_by_default()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(1), new RelayOptions().ReorderingTimeout);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new RelayOptions { ReorderingTimeout = TimeSpan.FromTicks(-1) });
+    }
+
+    // A lost packet can hold up one stream and not the next. The relay hears of both streams then, because QUIC opens them in order.
+    [Theory]
+    [InlineData(60, true, "1/1 2/0")]
+    [InlineData(60, false, "1/0 2/0")]
+    [InlineData(0, false, "2/0 1/0")]
+    public async Task Groups_keep_their_order_if_one_is_held_up_on_its_way(int seconds, bool joinsInTheMiddle, string expected)
+    {
+        _relay = CreateRelay(new() { ReorderingTimeout = TimeSpan.FromSeconds(seconds) });
+        (InMemoryConnection publisher, InMemoryConnection server) = InMemoryConnection.CreatePair();
+        Task<MoqtSession> connecting = MoqtSession.StartAsync(publisher, isServer: false, new(), Cancel);
+        await ServeAsync(server, Everything);
+        await (await connecting).PublishAsync(s_name, new(), [], Cancel);
+        MoqtSession session = await ConnectAsync(Everything);
+        SubscribedTrack live = await session.SubscribeAsync(s_name, Delivery.Live(TimeSpan.FromMinutes(1)), Cancel);
+        await using IAsyncEnumerator<SubgroupReader> parts = live.ReadSubgroupsAsync(Cancel).GetAsyncEnumerator(Cancel);
+        ITransportStream first = await publisher.OpenStreamAsync(bidirectional: false, priority: 0, Cancel);
+        await WriteAsync(first, "700101" + (joinsInTheMiddle ? "0001aa" : ""), isLast: false); // The header of group 1.
+        if (joinsInTheMiddle)
+        {
+            await parts.MoveNextAsync();
+        }
+
+        int count = 0;
+        SubscribedTrack complete = await SubscribeAsync(await ConnectAsync(Everything));
+        Task<string[]> reading = complete.Take(2).Select(item =>
+        {
+            count++;
+            return $"{item.Group}/{item.Id}";
+        }).ToArrayAsync(Cancel).AsTask();
+        await WriteAsync(await publisher.OpenStreamAsync(bidirectional: false, priority: 0, Cancel), "700102" + "0001aa");
+        await parts.MoveNextAsync(); // It overtakes the other one there.
+        Assert.Equal(2ul, parts.Current.Group);
+        await Wait.UntilAsync(() => count > 0 || seconds != 0);
+        await WriteAsync(first, "0001aa");
+
+        Assert.Equal(expected, string.Join(' ', await reading));
+
+        static async Task WriteAsync(ITransportStream stream, string bytes, bool isLast = true) => await stream.WriteAsync(Convert.FromHexString(bytes), isLast);
+    }
+
     // Draft 23, section "Subscriber Interactions": a relay "retrieves any missing objects upstream using a SUBSCRIBE with FILL_PARAMETERS or FETCHes".
     [Theory]
     [InlineData(18, 23, 1 << 20, false)]

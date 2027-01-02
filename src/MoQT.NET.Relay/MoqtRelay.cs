@@ -179,6 +179,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             SubscriberTimeout = _options.SubscriberTimeout,
             MinSubscriberBytes = _options.MinSubscriberBytes,
             MaxNewestGroupSize = _options.MaxNewestGroupSize,
+            ReorderingTimeout = _options.ReorderingTimeout,
             Time = _options.Time,
         };
         if (taken.Missed is not null)

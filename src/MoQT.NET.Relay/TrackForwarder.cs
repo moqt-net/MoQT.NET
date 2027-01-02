@@ -44,22 +44,19 @@ internal sealed class TrackForwarder(Subscription from, PublishedTrack to, Passe
 
     private async Task ForwardAsync(SubgroupReader subgroup)
     {
-        SubgroupWriter? writer = null;
-        SubgroupHeader header = subgroup.Header;
+        SubgroupWriter writer = to.StartSubgroup(subgroup.Header); // Even if its first object isn't here yet, so that later ones know that there is an earlier one.
+        bool hasStarted = false;
         bool isComplete = await CopyAsync(subgroup, async payload =>
         {
-            bool isNew = passed.TryAdd(new(header.GroupId, subgroup.ObjectId));
-            if (writer is null && !isNew)
+            hasStarted |= passed.TryAdd(new(subgroup.Group, subgroup.ObjectId)); // From the first new one on, everything goes out, because a stream can't leave out objects.
+            writer.HasObjects |= !hasStarted;
+            if (hasStarted)
             {
-                header = header with { StartsSubgroup = false };
-                return;
+                await to.WaitForRoomAsync(writer, from.Dropped).ConfigureAwait(false);
+                to.Send(writer, subgroup.ObjectId, payload.Span, subgroup.Properties.Span, subgroup.Status);
             }
-
-            writer ??= to.StartSubgroup(header); // From here on, everything goes out, because a stream can't leave out objects.
-            await to.WaitForRoomAsync(writer, from.Dropped).ConfigureAwait(false);
-            to.Send(writer, subgroup.ObjectId, payload.Span, subgroup.Properties.Span, subgroup.Status);
         }).ConfigureAwait(false);
-        to.End(writer ?? to.StartSubgroup(header), isComplete); // Without an object, it can still say that the group has ended.
+        to.End(writer, isComplete);
     }
 
     /// <summary>Keeps what came before in the current group, for the subscribers that ask for it.</summary>

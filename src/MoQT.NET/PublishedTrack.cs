@@ -11,6 +11,8 @@ namespace MoQT.NET;
 public sealed class PublishedTrack : IAsyncDisposable
 {
     private readonly Lock _lock = new();
+    private readonly List<SubgroupWriter> _forwarded = []; // Those of someone else's track that haven't ended.
+    private long _arrivals;
     private readonly Delivery _delivery;
     private readonly byte[]? _properties; // Someone else's.
     private readonly List<TrackSubscriber> _subscribers = [];
@@ -172,6 +174,9 @@ public sealed class PublishedTrack : IAsyncDisposable
 
     /// <summary>What its limits are measured with.</summary>
     internal TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>How long a stream of someone else's track waits for an earlier one, so that they keep their order.</summary>
+    internal TimeSpan ReorderingTimeout { get; init; }
 
     internal bool IsLive { get; }
 
@@ -335,7 +340,20 @@ public sealed class PublishedTrack : IAsyncDisposable
 
     /// <summary>Starts a stream of someone else's objects.</summary>
     /// <param name="original">What the publisher's stream said. Only the alias of its track changes.</param>
-    internal SubgroupWriter StartSubgroup(SubgroupHeader original) => new GroupWriter(this, original).Main;
+    internal SubgroupWriter StartSubgroup(SubgroupHeader original)
+    {
+        lock (_lock)
+        {
+            SubgroupWriter subgroup = new GroupWriter(this, original).Main;
+            subgroup.Arrival = ++_arrivals;
+            _forwarded.Add(subgroup);
+            return subgroup;
+        }
+    }
+
+    /// <summary>Returns the subgroups of someone else's track that came before this one, haven't ended and have its number. The lock protects this.</summary>
+    internal IEnumerable<SubgroupWriter> FindEarlier(SubgroupWriter subgroup) =>
+        _forwarded.Where(other => other.Arrival < subgroup.Arrival && other.Id == subgroup.Id);
 
     /// <summary>Sends someone else's object, in a subgroup that <see cref="StartSubgroup(SubgroupHeader)"/> has started. Call <see cref="WaitForRoomAsync(SubgroupWriter, CancellationToken)"/> first.</summary>
     internal void Send(SubgroupWriter subgroup, ulong objectId, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> properties, ObjectStatus status = ObjectStatus.Normal)
@@ -392,6 +410,7 @@ public sealed class PublishedTrack : IAsyncDisposable
             if (!subgroup.HasEnded)
             {
                 subgroup.HasEnded = true;
+                _forwarded.Remove(subgroup);
                 if (isComplete && subgroup.EndsGroup && subgroup.Group.Id == NewestGroup.Id)
                 {
                     (NewestGroup.HasEnd, NewestGroup.Last) = (true, subgroup);
@@ -400,6 +419,14 @@ public sealed class PublishedTrack : IAsyncDisposable
                 bool tellsAnyway = isComplete && NewestGroup.Objects.Count > 0 && NewestGroup.Last == subgroup;
                 _subscribers.ForEach(subscriber => subscriber.End(subgroup, isComplete, tellsAnyway));
             }
+        }
+    }
+
+    internal void Release(TrackSubscriber subscriber, SubgroupWriter subgroup, GroupQueue queue)
+    {
+        lock (_lock)
+        {
+            subscriber.Release(subgroup, queue);
         }
     }
 

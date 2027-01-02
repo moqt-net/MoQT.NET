@@ -21,13 +21,16 @@ internal sealed class GroupQueue(TimeProvider time)
     public Task Started => _started.Task;
 
     /// <summary>What goes first has a lower one.</summary>
-    public (byte Priority, long Group, ulong Subgroup) Order { get; init; }
+    public (byte Priority, long Group, ulong Subgroup) Order { get; set; }
 
     /// <summary>One that started later has a higher one. It counts if the <see cref="Order"/> is the same.</summary>
-    public long Number { get; init; }
+    public long Number { get; set; }
 
     /// <summary>Completes when the one that came before this has <see cref="Started"/>.</summary>
-    public Task Earlier { get; init; } = Task.CompletedTask;
+    public Task Earlier { get; set; } = Task.CompletedTask;
+
+    /// <summary>Completes when it no longer waits for an earlier stream of someone else's track. Until then, it has no place among the others.</summary>
+    public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>How much of the subscriber's room it takes. The track's lock protects this, and what follows.</summary>
     public long Cost { get; set; }

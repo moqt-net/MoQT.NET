@@ -20,6 +20,7 @@ internal sealed class TrackSubscriber
     private readonly ITimer _timer;
     private readonly Dictionary<ulong, (int Open, (byte Priority, long Group, ulong Subgroup) Order)> _numbers = []; // Of the subgroups that are open, with the last one's place.
     private readonly Dictionary<ulong, byte> _givenUp = []; // The most important priority that was given up in each open group, by its number.
+    private readonly Dictionary<SubgroupWriter, (TaskCompletionSource Started, Task Waiting)> _awaited = []; // Those that later ones wait for.
     private Task _lastStarted = Task.CompletedTask;
     private long _count;
     private TaskCompletionSource? _room;
@@ -90,18 +91,7 @@ internal sealed class TrackSubscriber
         }
 
         open.Queue.Waiting++;
-        if (!open.Queue.GivenUp.IsCompleted && !open.Queue.TakesTurns)
-        {
-            open.Queue.TakesTurns = true;
-            int index = _turns.Count;
-            while (index > 0 && (_turns[index - 1].Order, _turns[index - 1].Number).CompareTo((open.Queue.Order, open.Queue.Number)) > 0)
-            {
-                index--;
-            }
-
-            _turns.Insert(index, open.Queue);
-        }
-
+        TakeTurns(open.Queue);
         int cost = GetCost(item);
         _largest = Math.Max(_waiting == 0 ? 0 : _largest, cost);
         Take(open.Queue, cost);
@@ -123,6 +113,10 @@ internal sealed class TrackSubscriber
             open = open.Queue is null ? Open(subgroup) : open;
             Take(open.Queue, GroupCost);
             open.Queue.End(isComplete);
+        }
+        else
+        {
+            StopAwaiting(subgroup);
         }
     }
 
@@ -252,15 +246,70 @@ internal sealed class TrackSubscriber
 
     private (GroupQueue Queue, Task Sending) Open(SubgroupWriter subgroup)
     {
-        GroupQueue queue = new(_track.Time) { Order = FindPlace(subgroup), Number = _count++, Earlier = _lastStarted };
-        _lastStarted = queue.Started;
-        (GroupQueue, Task) open = _groups[subgroup] = (queue, SendAsync(subgroup, queue));
+        GroupQueue queue = new(_track.Time);
+        Task[] late = [.. _track.FindEarlier(subgroup).Where(other => !_groups.ContainsKey(other)).Select(WaitForStart)];
+        Task[] held = [.. _groups.Where(open => open.Key.Arrival < subgroup.Arrival && open.Key.Id == subgroup.Id).Select(open => open.Value.Queue.Released.Task).Where(released => !released.IsCompleted)];
+        if (late is [] && held is [])
+        {
+            Release(subgroup, queue);
+        }
+
+        (GroupQueue, Task) open = _groups[subgroup] = (queue, SendAsync(subgroup, queue, Task.WhenAll(late), Task.WhenAll(held)));
         if (_givenUp.TryGetValue(subgroup.Group.Id, out byte priority) && subgroup.Priority > priority)
         {
             GiveUp(queue);
         }
 
         return open;
+    }
+
+    /// <summary>Completes when a subgroup of which nothing has come for this subscriber has its place, has ended or is too late. The time starts only once.</summary>
+    private Task WaitForStart(SubgroupWriter subgroup)
+    {
+        if (!_awaited.TryGetValue(subgroup, out (TaskCompletionSource Started, Task Waiting) awaited))
+        {
+            awaited.Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            awaited.Waiting = WaitAsync(awaited.Started.Task);
+            _awaited[subgroup] = awaited;
+        }
+
+        return awaited.Waiting;
+
+        async Task WaitAsync(Task started) =>
+            await started.WaitAsync(_track.ReorderingTimeout, _track.Time).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+
+    private void StopAwaiting(SubgroupWriter subgroup)
+    {
+        if (_awaited.Remove(subgroup, out (TaskCompletionSource Started, Task) awaited))
+        {
+            awaited.Started.SetResult();
+        }
+    }
+
+    /// <summary>Puts a queue in its place among the others. Nothing of it is sent before this.</summary>
+    public void Release(SubgroupWriter subgroup, GroupQueue queue)
+    {
+        (queue.Order, queue.Number, queue.Earlier) = (FindPlace(subgroup), _count++, _lastStarted);
+        _lastStarted = queue.Started;
+        queue.Released.SetResult();
+        TakeTurns(queue);
+        StopAwaiting(subgroup);
+    }
+
+    private void TakeTurns(GroupQueue queue)
+    {
+        if (queue.Waiting > 0 && queue.Released.Task.IsCompleted && !queue.GivenUp.IsCompleted && !queue.TakesTurns)
+        {
+            queue.TakesTurns = true;
+            int index = _turns.Count;
+            while (index > 0 && (_turns[index - 1].Order, _turns[index - 1].Number).CompareTo((queue.Order, queue.Number)) > 0)
+            {
+                index--;
+            }
+
+            _turns.Insert(index, queue);
+        }
     }
 
     private async Task CheckAsync() => await _track.CutOffIfStuckAsync(this).ConfigureAwait(false);
@@ -380,10 +429,16 @@ internal sealed class TrackSubscriber
         }
     }
 
-    private async Task SendAsync(SubgroupWriter subgroup, GroupQueue queue)
+    private async Task SendAsync(SubgroupWriter subgroup, GroupQueue queue, Task late, Task held)
     {
         await Task.WhenAny(_publication.Task, queue.GivenUp).ConfigureAwait(false);
         Publication? publication = queue.GivenUp.IsCompleted ? null : await _publication.Task.ConfigureAwait(false);
+        if (!queue.Released.Task.IsCompleted)
+        {
+            await (publication?.Timeouts.IsLive == false ? Task.WhenAll(late, held) : held).ConfigureAwait(false); // A live one goes on with the newer group.
+            _track.Release(this, subgroup, queue);
+        }
+
         await queue.SendAsync(
             first => publication?.OpenSubgroup(
                 subgroup.Group.Id, subgroup.Id, subgroup.Priority, subgroup.Original?.HasProperties == true, first?.StartsSubgroup == true, subgroup.EndsGroup || first is null, onPartSent: length => _track.OnPartSent(this, length)),
