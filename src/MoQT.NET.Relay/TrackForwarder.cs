@@ -3,8 +3,8 @@ using System.Threading.Channels;
 
 namespace MoQT.NET.Relay;
 
-/// <summary>Passes on a track from its publisher to everyone who has subscribed, as it is.</summary>
-internal sealed class TrackForwarder(Subscription from, PublishedTrack to)
+/// <summary>Passes on a track from its publisher to everyone who has subscribed, as it is. Only an object that comes again isn't passed on.</summary>
+internal sealed class TrackForwarder(Subscription from, PublishedTrack to, PassedObjects passed)
 {
     private const int MinBufferSize = 4096;
 
@@ -33,20 +33,33 @@ internal sealed class TrackForwarder(Subscription from, PublishedTrack to)
     {
         while (_datagrams.TryRead(out ObjectDatagram datagram))
         {
-            to.TrySend(datagram);
+            if (passed.TryAdd(new(datagram.GroupId, datagram.ObjectId)))
+            {
+                to.TrySend(datagram);
+            }
+
             from.Return(datagram);
         }
     }
 
     private async Task ForwardAsync(SubgroupReader subgroup)
     {
-        SubgroupWriter writer = to.StartSubgroup(subgroup.Header);
+        SubgroupWriter? writer = null;
+        SubgroupHeader header = subgroup.Header;
         bool isComplete = await CopyAsync(subgroup, async payload =>
         {
+            bool isNew = passed.TryAdd(new(header.GroupId, subgroup.ObjectId));
+            if (writer is null && !isNew)
+            {
+                header = header with { StartsSubgroup = false };
+                return;
+            }
+
+            writer ??= to.StartSubgroup(header); // From here on, everything goes out, because a stream can't leave out objects.
             await to.WaitForRoomAsync(writer, from.Dropped).ConfigureAwait(false);
             to.Send(writer, subgroup.ObjectId, payload.Span, subgroup.Properties.Span, subgroup.Status);
         }).ConfigureAwait(false);
-        to.End(writer, isComplete);
+        to.End(writer ?? to.StartSubgroup(header), isComplete); // Without an object, it can still say that the group has ended.
     }
 
     /// <summary>Keeps what came before in the current group, for the subscribers that ask for it.</summary>

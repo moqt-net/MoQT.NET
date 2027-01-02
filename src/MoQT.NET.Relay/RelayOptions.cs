@@ -67,6 +67,20 @@ public sealed class RelayOptions
     } = 8 << 20;
 
     /// <summary>
+    /// How much the relay remembers of each track, so that an object that comes again isn't passed on twice. It counts ranges of objects without a gap, and
+    /// most groups are one. After that, it forgets what hasn't grown for the longest time. The default is 256, and it can be 1 or more.
+    /// </summary>
+    public int MaxRememberedRanges
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            field = value;
+        }
+    } = 256;
+
+    /// <summary>
     /// How long a publisher that has announced a namespace can take to answer when someone wants a track of it. After that, the relay asks the next one, or
     /// says that there is no such track. The default is 5 seconds. It can be a millisecond to about 24 days.
     /// </summary>

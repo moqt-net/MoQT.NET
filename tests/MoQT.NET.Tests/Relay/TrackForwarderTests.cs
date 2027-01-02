@@ -15,7 +15,7 @@ public class TrackForwarderTests
         await Wait.UntilAsync(() => from.Unread.Datagrams == 1);
         var to = new PublishedTrack(track.Name, [], largest: null);
 
-        Task forwarding = new TrackForwarder(from, to).RunAsync();
+        Task forwarding = new TrackForwarder(from, to, new(maxRanges: 10)).RunAsync();
 
         Location? largest = null;
         await Assert.ThrowsAsync<InvalidOperationException>(() => to.AddSubscriberAsync(
@@ -39,7 +39,7 @@ public class TrackForwarderTests
         Subscription from = await TakeAsync(track);
         PublishedTrack to = Pass(from);
 
-        Task forwarding = new TrackForwarder(from, to).RunAsync();
+        Task forwarding = new TrackForwarder(from, to, new(maxRanges: 10)).RunAsync();
         await to.WaitForMissedAsync(5);
 
         KeptObject kept = Assert.Single(to.NewestGroup.Objects);
@@ -57,11 +57,55 @@ public class TrackForwarderTests
         var track = new PublishedTrack(new(["a"], "b")) { MaxNewestGroupSize = 1000 };
         await track.StartGroup().WriteAsync(new byte[] { 1 }, Cancel);
         Subscription from = await TakeAsync(track, room: new TaskCompletionSource().Task);
-        Task forwarding = new TrackForwarder(from, Pass(from)).RunAsync();
+        Task forwarding = new TrackForwarder(from, Pass(from), new(maxRanges: 10)).RunAsync();
 
         from.Cancel();
 
         await forwarding.WaitAsync(TimeSpan.FromSeconds(2), Cancel); // Less than the time that the publisher has for them.
+    }
+
+    // Section "Multiple Publishers": "The Relay SHOULD attempt to deduplicate Objects before forwarding".
+    [Fact]
+    public async Task An_object_that_comes_again_isnt_passed_on()
+    {
+        var track = new PublishedTrack(new(["a"], "b")) { MaxNewestGroupSize = 1000 };
+        var to = new PublishedTrack(track.Name) { MaxNewestGroupSize = 1000 };
+        Subscription from = await TakeAsync(track), subscriber = await TakeAsync(to);
+        Task forwarding = new TrackForwarder(from, to, new(maxRanges: 10)).RunAsync();
+
+        Assert.Equal("from its start: 0 1", await SendAsync(0, 1));
+        Assert.Equal("later: 2 3", await SendAsync(0, 1, 2, 3));
+        SendAll(1, 2); // Nothing of this is new, so it has no stream.
+        Assert.Equal("later: 7", await SendAsync(7));
+        Assert.Equal("later: 6 7 8", await SendAsync(6, 7, 8)); // A stream can't leave out objects, so only the first ones can be missing.
+        Assert.Equal("later: ", await SendAsync()); // It only says that the group has ended.
+        track.TrySend(new ObjectDatagram(0, GroupId: 6, ObjectId: 0, Priority: null, new byte[] { 1 }));
+        track.TrySend(new ObjectDatagram(0, GroupId: 6, ObjectId: 0, Priority: null, new byte[] { 2 }));
+        track.TrySend(new ObjectDatagram(0, GroupId: 6, ObjectId: 1, Priority: null, new byte[] { 3 }));
+        await Wait.UntilAsync(() => subscriber.Unread.Datagrams == 2);
+
+        await track.DisposeAsync();
+        await forwarding;
+
+        async Task<string> SendAsync(params ulong[] ids)
+        {
+            SendAll(ids);
+            SubgroupReader reader = await subscriber.ReadSubgroupsAsync(Cancel).FirstAsync(Cancel);
+            var read = new List<ulong>();
+            while (await reader.ReadAsync())
+            {
+                read.Add(reader.ObjectId);
+            }
+
+            return $"{(reader.Header.StartsSubgroup ? "from its start" : "later")}: {string.Join(' ', read)}";
+        }
+
+        void SendAll(params ulong[] ids)
+        {
+            SubgroupWriter subgroup = track.StartSubgroup(new(0, GroupId: 5, SubgroupId: 3, Priority: 9, HasProperties: false, EndsGroup: ids is [], StartsSubgroup: ids is [0, ..]));
+            Array.ForEach(ids, id => track.Send(subgroup, id, [1], []));
+            track.End(subgroup);
+        }
     }
 
     private static PublishedTrack Pass(Subscription from)

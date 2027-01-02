@@ -75,6 +75,24 @@ public sealed class MoqtRelayTests : IDisposable
         Assert.Equal([5], (await subscribed.FirstAsync(Cancel)).Payload.ToArray());
     }
 
+    // Section "Multiple Publishers": "The Relay SHOULD attempt to deduplicate Objects before forwarding, subject to implementation constraints."
+    [Theory]
+    [InlineData(null, "1/0 2/0 3/0")]
+    [InlineData(1, "1/0 2/0 1/0 3/0")]
+    public async Task An_object_goes_through_once_as_long_as_its_remembered(int? maxRanges, string expected)
+    {
+        _relay = CreateRelay(maxRanges is { } max ? new() { MaxRememberedRanges = max } : new());
+        MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        Publication publication = await publisher.PublishAsync(s_name, new(), [], Cancel);
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+        await WaitForLogAsync("subscribed to");
+
+        Assert.All([1ul, 2ul, 1ul, 3ul], group => publication.TrySend(new(TrackAlias: 0, group, ObjectId: 0, Priority: null, new byte[] { 1 })));
+
+        string[] passed = await subscribed.Select(item => $"{item.Group}/{item.Id}").Take(expected.Split(' ').Length).ToArrayAsync(Cancel);
+        Assert.Equal(expected, string.Join(' ', passed));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData(0)]

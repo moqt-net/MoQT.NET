@@ -188,7 +188,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
         LogTrackStarted(publisher.Id, Show(track.Name));
         relayed.Start(track, isAskedFor ? StopTaking : null);
-        PublishDoneStatus status = await new TrackForwarder(taken, track).RunAsync().ConfigureAwait(false);
+        PublishDoneStatus status = await new TrackForwarder(taken, track, new(_options.MaxRememberedRanges)).RunAsync().ConfigureAwait(false);
         scope.Tracks.TryRemove(new(track.Name, relayed)); // From here on, someone else can publish it.
         LogTrackEnded(publisher.Id, Show(track.Name), status);
         await track.EndAsync(status, status switch
