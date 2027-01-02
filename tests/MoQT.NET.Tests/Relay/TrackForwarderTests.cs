@@ -175,6 +175,62 @@ public class TrackForwarderTests
         }
     }
 
+    /// <param name="hasAll">Whether the publisher has the third object.</param>
+    /// <param name="expected">The streams that a subscriber gets: the objects, with + if it has properties, ! if the rest is missing and ~ if the start is.</param>
+    [Theory]
+    [InlineData(true, "0 2+ 5 ., 1 3 6 .")]
+    [InlineData(false, "0 !, 1 !, ~5 ., ~6 .")] // What was missed ends there.
+    public async Task What_was_missed_goes_to_the_streams_it_belongs_to(bool hasAll, string expected)
+    {
+        var track = new PublishedTrack(new(["a"], "b")) { MaxNewestGroupSize = 1000 };
+        var header = new SubgroupHeader(0, GroupId: 5, SubgroupId: 3, Priority: 9, HasProperties: false, EndsGroup: true, StartsSubgroup: true);
+        SubgroupWriter even = track.StartSubgroup(header with { SubgroupId = 4, HasProperties = true }), odd = track.StartSubgroup(header);
+        track.Send(even, objectId: 0, [1], []);
+        track.Send(odd, objectId: 1, [1], []);
+        if (hasAll)
+        {
+            track.Send(even, objectId: 2, [1], [0x3c, 1]);
+        }
+
+        track.Send(odd, objectId: 3, [1], []);
+        var joiner = new SubgroupJoiner(new(track.Name) { ReorderingTimeout = TimeSpan.FromSeconds(30) }, maxRemembered: 10);
+        Subscription subscriber = await TakeAsync(joiner.Track), from = await TakeAsync(track);
+        JoinedStream lost = joiner.Join(header);
+        await lost.SendAsync(objectId: 1, new byte[] { 1 }, default, ObjectStatus.Normal, Cancel);
+        lost.Hold();
+
+        int count = 0;
+        Task<List<Task<string>>> reading = subscriber.ReadSubgroupsAsync(Cancel).Take(expected.Split(',').Length).Select(ReadAsync).ToListAsync(Cancel).AsTask();
+
+        Task forwarding = new TrackForwarder(from, () => joiner, isBack: true).RunAsync();
+        await Wait.UntilAsync(() => count == (hasAll ? 4 : 2)); // A stream that is cut off before that may not be seen.
+        track.Send(even, objectId: 5, [1], []);
+        track.Send(odd, objectId: 6, [1], []);
+        await track.DisposeAsync();
+
+        Assert.Equal(expected, string.Join(", ", (await Task.WhenAll(await reading)).Order(StringComparer.Ordinal)));
+        await forwarding;
+
+        async Task<string> ReadAsync(SubgroupReader stream)
+        {
+            string read = stream.Header.StartsSubgroup ? "" : "~";
+            try
+            {
+                while (await stream.ReadAsync())
+                {
+                    Interlocked.Increment(ref count);
+                    read += $"{stream.ObjectId}{(stream.Properties.IsEmpty ? "" : "+")} ";
+                }
+
+                return read + ".";
+            }
+            catch (MoqtException)
+            {
+                return read + "!";
+            }
+        }
+    }
+
     private static Task<PublishDoneStatus> ForwardAsync(Subscription from, SubgroupJoiner to) => new TrackForwarder(from, () => to).RunAsync();
 
     private static PublishedTrack Pass(Subscription from)

@@ -16,7 +16,7 @@ internal sealed class TestClock : FakeTimeProvider
     }
 
     /// <summary>Waits until something has started to wait for this long.</summary>
-    public async Task WaitForTimerAsync(TimeSpan dueTime) => await Wait.UntilAsync(() => _started.Contains(dueTime));
+    public async Task WaitForTimerAsync(TimeSpan dueTime, int count = 1) => await Wait.UntilAsync(() => _started.Count(one => one == dueTime) >= count);
 
     private sealed class Timer(TestClock clock, ITimer timer) : ITimer
     {

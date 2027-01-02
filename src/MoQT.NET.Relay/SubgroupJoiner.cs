@@ -33,12 +33,21 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Su
     }
 
     /// <summary>Starts to pass on a publisher's stream, even if its first object isn't here yet, so that later ones know that there is an earlier one.</summary>
-    public JoinedStream Join(SubgroupHeader header)
+    /// <param name="header">What its publisher said.</param>
+    /// <param name="isFilled">Whether that one has sent all that came before it already, so that nothing can be missing in between.</param>
+    public JoinedStream Join(SubgroupHeader header, bool isFilled = false)
     {
         lock (Lock)
         {
             SubgroupHeader key = header with { TrackAlias = 0, StartsSubgroup = true }; // Each publisher has its own alias, and can start in the middle.
             if (!_subgroups.TryGetValue(key, out Shared? subgroup))
+            {
+                // What a publisher sends again doesn't say all that its first stream did.
+                (subgroup, SubgroupHeader original) = _held.Find(one => one.Key.GroupId == key.GroupId && one.Key.SubgroupId == key.SubgroupId);
+                key = subgroup is null ? key : original;
+            }
+
+            if (subgroup is null)
             {
                 _subgroups[key] = subgroup = new() { Writer = track.StartSubgroup(key) };
                 if (_held.Exists(one => one.Key.GroupId < header.GroupId))
@@ -48,7 +57,7 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Su
             }
 
             _held.RemoveAll(one => one.Subgroup == subgroup);
-            var stream = new JoinedStream(this, subgroup, key, header.StartsSubgroup);
+            var stream = new JoinedStream(this, subgroup, key, header.StartsSubgroup || isFilled, isFilled ? subgroup.Last : null);
             subgroup.Open.Add(stream);
             return stream;
         }

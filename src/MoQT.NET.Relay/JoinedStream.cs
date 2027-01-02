@@ -4,12 +4,13 @@ namespace MoQT.NET.Relay;
 /// <param name="joiner">What it belongs to. Its lock protects this.</param>
 /// <param name="subgroup">What it shares with the others.</param>
 /// <param name="header">What its publisher said, without what differs between them.</param>
-/// <param name="startsSubgroup">Whether its first object is the subgroup's first one. Otherwise, it starts in the middle.</param>
-internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared subgroup, SubgroupHeader header, bool startsSubgroup)
+/// <param name="isInOrder">Whether nothing can be missing before its next object. Otherwise, it starts in the middle.</param>
+/// <param name="last">The last object that its publisher has sent before. Null if there is none.</param>
+internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared subgroup, SubgroupHeader header, bool isInOrder, ulong? last)
 {
-    private bool _isInOrder = startsSubgroup; // Whether nothing can be missing before its next object.
+    private bool _isInOrder = isInOrder;
     private SubgroupWriter? _own; // For objects that the shared stream can't take any more.
-    private ulong? _last;
+    private ulong? _last = last;
 
     /// <summary>The object that waits for the other publishers, or has waited.</summary>
     private ulong? _waiting;
@@ -65,7 +66,7 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
         }
     }
 
-    /// <summary>Ends it because its publisher was lost. If nobody else sends the subgroup, it stays open for the subscribers, because that one can come back.</summary>
+    /// <summary>Ends it, because its publisher was lost or goes on in another stream. If nobody else sends the subgroup, it stays open for the subscribers until then.</summary>
     public void Hold()
     {
         lock (joiner.Lock)

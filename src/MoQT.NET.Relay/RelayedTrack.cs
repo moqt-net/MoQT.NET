@@ -83,7 +83,7 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
         bool goesOn = Joiner?.Track.Largest is not { } known || largest?.IsAtLeast(known) == true;
         lock (_lock)
         {
-            publisher.Largest = largest;
+            (publisher.Largest, publisher.IsBack) = (largest, _publishers is []);
             bool canJoin = !_isUnused && !_isMalformed
                 && (_publishers is [] ? _return is not null && goesOn : !publisher.IsAskedFor || !_publishers.Exists(one => one.Session == publisher.Session));
             if (canJoin)
@@ -93,6 +93,18 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
 
             EndWaiting(canJoin);
             return canJoin;
+        }
+    }
+
+    /// <summary>Whether it has lost its publishers, so that the next one has to send what came in between.</summary>
+    public bool IsWaiting
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _return is not null;
+            }
         }
     }
 
