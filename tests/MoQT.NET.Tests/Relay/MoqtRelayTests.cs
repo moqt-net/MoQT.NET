@@ -773,7 +773,8 @@ public sealed class MoqtRelayTests : IDisposable
             SubgroupSender subgroup = second.OpenSubgroup(group, startsSubgroup: group != 5);
             await subgroup.WriteAsync(group == 5 ? 1ul : 0, new byte[] { 1 });
             await subgroup.EndAsync();
-            await (group == 5 ? Task.CompletedTask : clock.WaitForTimerAsync(options.ReorderingTimeout));
+            // It doesn't answer the request for what was missed. Its session waits 5 seconds for that, and a later group doesn't.
+            await clock.WaitForTimerAsync(options.ReorderingTimeout, count: group == 5 ? 1 : 2).WaitAsync(TimeSpan.FromSeconds(4), Cancel);
             clock.Advance(options.ReorderingTimeout);
         }
 
@@ -794,6 +795,104 @@ public sealed class MoqtRelayTests : IDisposable
                 catch (MoqtException)
                 {
                     read.Add("!"); // The rest of a group is missing. The next loop goes on after it.
+                }
+            }
+        }
+    }
+
+    /// <param name="draft">The draft that the publisher uses.</param>
+    /// <param name="isOffered">Whether it offers the track. Otherwise, the relay asks for it.</param>
+    /// <param name="written">What it writes before it's lost: + starts a group, a dot is an object and ! ends the group.</param>
+    /// <param name="writtenAway">What it writes while it's away.</param>
+    /// <param name="writtenBack">What it writes once it's back.</param>
+    /// <param name="expected">What a subscriber reads, where ! says that something is missing.</param>
+    [Theory]
+    [InlineData(18, true, "+..", ".", ".!", "0/0 0/1 0/2 0/3 end")]
+    [InlineData(18, false, "+..", ".", "!", "0/0 0/1 0/2 end")]
+    [InlineData(22, true, "+..", ".!", "+.!", "0/0 0/1 0/2 1/0 end")]
+    [InlineData(22, false, "+..", "..", "..!", "0/0 0/1 0/2 0/3 0/4 0/5 end")]
+    [InlineData(23, true, "+..", "", ".!", "0/0 0/1 0/2 end")]
+    [InlineData(23, false, "+..", ".!", "+.!", "0/0 0/1 0/2 1/0 end")]
+    [InlineData(18, true, "+.", ".!+.", ".!", "0/0 ! 1/0 1/1 end")] // The publisher only keeps its newest group.
+    [InlineData(23, false, "+.", ".!+..", ".!", "0/0 ! 1/0 1/1 1/2 end")]
+    public async Task What_was_missed_comes_from_a_publisher_that_is_back(int draft, bool isOffered, string written, string writtenAway, string writtenBack, string expected)
+    {
+        var clock = new TestClock();
+        var options = new RelayOptions { Time = clock };
+        _relay = CreateRelay(options);
+        var track = new PublishedTrack(s_name) { MaxNewestGroupSize = 10_000 };
+        GroupWriter? group = null;
+        InMemoryConnection connection = await PublishAsync();
+        SubscribedTrack subscribed = await SubscribeAsync(await ConnectAsync(Everything));
+        List<string> read = [];
+        Task reading = ReadAsync();
+        await WriteAsync(written);
+        await Wait.UntilAsync(() => read.Count == written.Count(item => item == '.'));
+
+        await connection.LoseAsync();
+        await WaitForLogAsync("was lost");
+        await WriteAsync(writtenAway);
+        await PublishAsync();
+        if (writtenBack.StartsWith('+'))
+        {
+            await Wait.UntilAsync(() => read.Count == (written + writtenAway).Count(item => item == '.')); // The publisher doesn't have them after that.
+        }
+
+        await WriteAsync(writtenBack);
+        if (expected.Contains('!', StringComparison.Ordinal))
+        {
+            await clock.WaitForTimerAsync(options.ReorderingTimeout, count: 2); // The first one is for the request.
+            clock.Advance(options.ReorderingTimeout);
+        }
+
+        await Wait.UntilAsync(() => read.Count == expected.Split(' ').Length - 1); // All but its end, which would be too early for the relay's request.
+        await track.DisposeAsync();
+        await reading.WaitAsync(Cancel);
+        Assert.Equal(expected, string.Join(' ', read));
+
+        async Task<InMemoryConnection> PublishAsync()
+        {
+            MoqtSession publisher = await ConnectAsync(Everything, draft);
+            InMemoryConnection own = _lastConnection;
+            if (isOffered)
+            {
+                await publisher.PublishAsync(track, Cancel);
+                return own;
+            }
+
+            await publisher.AnnounceAsync(["room"], Cancel);
+            _ = SubscribeAsync(publisher); // So that there is a question the first time too.
+            await (await ReadRequestAsync(publisher)).AcceptAsync(track);
+            return own;
+        }
+
+        async Task WriteAsync(string items)
+        {
+            foreach (char item in items)
+            {
+                group = item == '+' ? track.StartGroup() : group;
+                await (item == '.' ? group!.WriteAsync(new byte[] { 1 }, Cancel) : item == '!' ? group!.DisposeAsync() : ValueTask.CompletedTask);
+            }
+        }
+
+        async Task ReadAsync()
+        {
+            ulong? first = null;
+            while (read.LastOrDefault() != "end")
+            {
+                try
+                {
+                    await foreach (MoqtObject item in subscribed.WithCancellation(Cancel))
+                    {
+                        first ??= item.Group;
+                        read.Add($"{item.Group - first}/{item.Id}");
+                    }
+
+                    read.Add("end");
+                }
+                catch (MoqtException)
+                {
+                    read.Add("!");
                 }
             }
         }

@@ -69,8 +69,8 @@ public sealed class RelayOptions
     /// <summary>
     /// How long a new stream of a complete track waits for an earlier one of which a subscriber hasn't had anything yet. A lost packet can hold up the rest
     /// of a group and not the next group, and this keeps them in order. A live subscription doesn't wait. It's also how long an
-    /// object waits for what may be missing before it, if its publisher starts in the middle of a stream that another one sends too. The default is a
-    /// second, and it can be 0 to about 24 days.
+    /// object waits for what may be missing before it, if its publisher starts in the middle of a stream that another one sends too, and
+    /// how long a publisher that is back has to start sending what was missed. The default is a second, and it can be 0 to about 24 days.
     /// </summary>
     public TimeSpan ReorderingTimeout
     {
@@ -142,7 +142,8 @@ public sealed class RelayOptions
     /// How long a track goes on without a publisher if the last one has lost its connection. If that one comes back in time, or another one has the track, its
     /// subscribers don't have to subscribe again. The default is 10 seconds. It can be 0, with which it ends at once, to about 24 days.
     /// If there are others, but they only send what came before the lost one's last object for this long, the track starts over with them. With 0, it doesn't.
-    /// A group that was being sent stays open for as long, unless a later one starts and <see cref="ReorderingTimeout"/> has gone by.
+    /// A group that was being sent stays open for as long, unless a later one starts and <see cref="ReorderingTimeout"/> has gone by. The relay asks the publisher
+    /// for what came in between. It can have that while the group is its newest one, and a MoQT.NET publisher needs <see cref="PublishedTrack.MaxNewestGroupSize"/> for it.
     /// </summary>
     public TimeSpan PublisherReturnTime
     {

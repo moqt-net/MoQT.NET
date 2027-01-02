@@ -171,8 +171,8 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             scope.Tracks.TryRemove(new(offer.Track, relayed)); // It's ending at this moment, so this needs a new one.
         }
 
-        bool isFirst = relayed.Joiner is null; // The others don't have to send what came before.
-        Subscription taken = await offer.AcceptAsync(Delivery.Complete, wantsMissed: isFirst && _options.MaxNewestGroupSize > 0).ConfigureAwait(false);
+        bool wantsMissed = relayed.Joiner is null ? _options.MaxNewestGroupSize > 0 : publisher.IsBack; // The others don't have to send what came before.
+        Subscription taken = await offer.AcceptAsync(Delivery.Complete, wantsMissed).ConfigureAwait(false);
         await ForwardAsync(visit, publisher, scope, relayed, taken, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
     }
 
@@ -209,7 +209,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         }
 
         Func<SubgroupJoiner> startOver = () => new(CreateTrack(relayed.Name, largest: null, properties), _options.MaxRememberedRanges);
-        PublishDoneStatus status = await new TrackForwarder(taken, () => relayed.Joiner!, Hear).RunAsync().ConfigureAwait(false);
+        PublishDoneStatus status = await new TrackForwarder(taken, () => relayed.Joiner!, Hear, publisher.IsBack).RunAsync().ConfigureAwait(false);
         bool isLost = taken.Error is { IsConnectionLost: true } && (await visit.Session.Closed.ConfigureAwait(false)).ErrorCode is null;
         PublishDoneStatus? reason = relayed.Remove(publisher, status, isLost);
         LogTrackEnded(publisher.Session, Show(relayed.Name), status);
@@ -412,7 +412,8 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         LogAsking(publisher.Id, Show(relayed.Name));
         try
         {
-            TrackStart start = relayed.Joiner is null && _options.MaxNewestGroupSize > 0 ? TrackStart.CurrentGroup : TrackStart.NextObject;
+            bool wantsMissed = relayed.Joiner is null ? _options.MaxNewestGroupSize > 0 : relayed.IsWaiting;
+            TrackStart start = wantsMissed ? TrackStart.CurrentGroup : TrackStart.NextObject;
             return await publisher.Session.SubscribeAsync(relayed.Name, start, Delivery.Complete, isForRelay: true, patience.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)

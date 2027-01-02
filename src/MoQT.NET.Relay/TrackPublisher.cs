@@ -17,6 +17,9 @@ internal sealed class TrackPublisher(long session, bool isAskedFor)
     /// <summary>Cancelled when the relay doesn't want the track from it any more.</summary>
     public CancellationToken Stopped => _stopping.Token;
 
+    /// <summary>Whether the track had lost its publishers before this one came.</summary>
+    public bool IsBack { get; set; }
+
     /// <summary>The largest object that it has had.</summary>
     public Location? Largest { get; set; }
 
