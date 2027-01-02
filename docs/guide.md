@@ -87,6 +87,20 @@ await foreach (SubscribeRequest request in session.ReadRequestsAsync())
 
 A track can have any number of subscribers, in any number of sessions. A new subscriber starts with the next object, so start groups often enough. If you set `MaxNewestGroupSize`, the track keeps its newest group, and a subscriber can start with the whole of it. `TrySendDatagram` sends a small object that may get lost, and nothing sends it again.
 
+### When the connection is lost
+
+Nothing reconnects by itself. Keep the `PublishedTrack`, and publish it again in a new session:
+
+```csharp
+await session.Closed;
+await using MoqtSession next = await MoqtSession.ConnectAsync(new Uri("moqt://relay.example.com")); // If this fails, try again a little later.
+await next.PublishAsync(track);
+```
+
+Some relays wait for that, and then the subscribers don't have to do anything. If you set `MaxNewestGroupSize`, such a relay can also get what they missed, as long as no newer group has started.
+
+You can also publish the same `PublishedTrack` in two sessions from the start, for example over two networks. A relay that takes both passes on each object once, and if one session is lost, the other one goes on. That only works in one program: another one would give its groups other numbers, so the subscribers would get both.
+
 ## Live or complete
 
 By default, a track is complete: nothing is skipped, and a slow subscriber makes `WriteAsync` wait. That suits chat and files. For sound and video, give it an age:
