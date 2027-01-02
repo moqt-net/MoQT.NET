@@ -521,6 +521,57 @@ public sealed class MoqtRelayTests : IDisposable
         await ReadRequestAsync(other); // The next time, they are asked again.
     }
 
+    // Section "Publisher Interactions": it "MUST send a SUBSCRIBE to the publisher that sent the PUBLISH_NAMESPACE for each matching subscription, unless it already
+    // has a subscription to that Track from that publisher".
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Who_announces_a_namespace_later_is_asked_for_the_tracks_that_others_send(bool isOffered)
+    {
+        MoqtSession first = await ConnectAsync(Everything), later = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        PublishedTrack track = new(s_name), same = new(s_name);
+        await (isOffered ? first.PublishAsync(track, Cancel) : first.AnnounceAsync(["room"], Cancel));
+        Task<SubscribedTrack> subscribing = SubscribeAsync(subscriber);
+        if (!isOffered)
+        {
+            await (await ReadRequestAsync(first)).AcceptAsync(track);
+        }
+
+        SubscribedTrack subscribed = await subscribing;
+        await first.AnnounceAsync(["room", "anna"], Cancel);
+        await subscriber.AnnounceAsync(["elsewhere"], Cancel);
+        await later.AnnounceAsync(["room"], Cancel);
+        SubscribeRequest request = await ReadRequestAsync(later);
+        Assert.Equal(s_name, request.Track);
+        Assert.Null(request.Message.Parameters.Fill); // What came before is there already.
+        await request.AcceptAsync(same);
+        await WaitForLogAsync("Session 2 publishes");
+        await first.DisposeAsync();
+        await WaitForLogAsync("Session 1 ended");
+        await using GroupWriter group = same.StartGroup();
+        await group.WriteAsync(new byte[] { 5 }, Cancel);
+
+        Assert.Equal([5], (await subscribed.FirstAsync(Cancel)).Payload.ToArray());
+        Assert.Equal(isOffered ? 1 : 2, ReadLog().Split("is asked").Length - 1);
+    }
+
+    [Fact]
+    public async Task Who_announces_a_namespace_while_others_are_asked_can_still_have_the_track()
+    {
+        MoqtSession first = await ConnectAsync(Everything), later = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        await first.AnnounceAsync(["room"], Cancel);
+        Task<SubscribedTrack> subscribing = SubscribeAsync(subscriber);
+        SubscribeRequest request = await ReadRequestAsync(first);
+
+        await later.AnnounceAsync(["room"], Cancel);
+        SubscribeRequest second = await ReadRequestAsync(later);
+        await request.RejectAsync(RequestError.DoesNotExist);
+        await WaitForLogAsync("Session 1 doesn't send");
+        await second.AcceptAsync(new(s_name));
+
+        await subscribing;
+    }
+
     [Fact]
     public async Task A_track_that_no_publisher_has_does_not_exist_until_someone_offers_it()
     {
