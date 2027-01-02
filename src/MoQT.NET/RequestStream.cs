@@ -90,7 +90,8 @@ internal sealed class RequestStream(ITransportStream stream, MoqtDraft draft, bo
     /// <summary>Waits until a request about namespaces is cancelled, or says nothing more. It can't be changed, so an update ends it.</summary>
     /// <param name="checkRequestId">Checks the ID of an update.</param>
     /// <param name="isPublisher">Whether this side tells about the namespaces.</param>
-    public async Task WaitForEndAsync(Action<ulong> checkRequestId, bool isPublisher)
+    /// <returns>Whether the connection was lost.</returns>
+    public async Task<bool> WaitForEndAsync(Action<ulong> checkRequestId, bool isPublisher)
     {
         try
         {
@@ -105,10 +106,13 @@ internal sealed class RequestStream(ITransportStream stream, MoqtDraft draft, bo
             {
                 Cancel();
             }
+
+            return false;
         }
-        catch (QuicException)
+        catch (QuicException e)
         {
             Cancel();
+            return e.IsConnectionLost;
         }
     }
 

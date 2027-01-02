@@ -145,6 +145,7 @@ public sealed class RelayOptions
     /// A group that was being sent stays open for as long, unless a later one starts and <see cref="ReorderingTimeout"/> has gone by. The relay asks the publisher
     /// for what came in between. It can have that while the group is its newest one, and a MoQT.NET publisher needs <see cref="PublishedTrack.MaxNewestGroupSize"/> for it.
     /// A group also ends if its publishers have sent nothing for as long and another one has a later group, because they may have crashed. With 0, it doesn't.
+    /// The namespaces that a lost publisher has announced stay for as long too. Who subscribes to a track in one of them waits for it.
     /// </summary>
     public TimeSpan PublisherReturnTime
     {
