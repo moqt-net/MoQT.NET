@@ -26,8 +26,9 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered)
                 _subgroups[key] = subgroup = new() { Writer = track.StartSubgroup(key) };
             }
 
-            subgroup.Open++;
-            return new(this, subgroup, key, header.StartsSubgroup);
+            var stream = new JoinedStream(this, subgroup, key, header.StartsSubgroup);
+            subgroup.Open.Add(stream);
+            return stream;
         }
     }
 
@@ -52,13 +53,25 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered)
     /// <summary>A subgroup that one or more publishers send.</summary>
     internal sealed class Shared
     {
+        private TaskCompletionSource? _changed; // Null if nobody waits.
+
         /// <summary>The stream that the subscribers get. Null once it has ended.</summary>
         public SubgroupWriter? Writer { get; set; }
 
         /// <summary>The last object of that stream.</summary>
         public ulong? Last { get; set; }
 
-        /// <summary>How many publishers' streams of it are open.</summary>
-        public int Open { get; set; }
+        /// <summary>The publishers' streams of it that are open.</summary>
+        public List<JoinedStream> Open { get; } = [];
+
+        /// <summary>Completes with the next <see cref="Change"/>.</summary>
+        public Task Changed => (_changed ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+        /// <summary>Tells those that wait that there was an object, or that a stream waits or has ended.</summary>
+        public void Change()
+        {
+            _changed?.SetResult();
+            _changed = null;
+        }
     }
 }
