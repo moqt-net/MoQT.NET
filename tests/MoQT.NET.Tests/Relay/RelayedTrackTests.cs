@@ -40,4 +40,26 @@ public class RelayedTrackTests
         Assert.Equal(status, relayed.Remove(second, PublishDoneStatus.TrackEnded));
         Assert.False(relayed.TryJoin(first));
     }
+
+    [Fact]
+    public void Publishers_that_make_room_dont_count_while_they_stop()
+    {
+        var clock = new TestClock();
+        var relayed = new RelayedTrack(new(["a"], "b"), new() { Time = clock, MaxPublishersPerTrack = 2 });
+        TrackPublisher[] publishers = [.. Enumerable.Range(1, 4).Select(session => new TrackPublisher(session, isAskedFor: false))];
+        Assert.True(relayed.TryClaim(publishers[0]));
+        Assert.Null(relayed.ReplaceSilent());
+        clock.Advance(TimeSpan.FromSeconds(1));
+        publishers[0].LastHeard = clock.GetTimestamp(); // Those that come later have sent nothing, but they are new.
+
+        TrackPublisher?[] replaced = [.. publishers[1..].Select(publisher =>
+        {
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(relayed.TryJoin(publisher));
+            return relayed.ReplaceSilent();
+        })];
+
+        Assert.Equal([null, publishers[0], publishers[1]], replaced);
+        Assert.Null(relayed.ReplaceSilent());
+    }
 }

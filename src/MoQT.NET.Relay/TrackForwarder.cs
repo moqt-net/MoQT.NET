@@ -4,7 +4,10 @@ using System.Threading.Channels;
 namespace MoQT.NET.Relay;
 
 /// <summary>Passes on a track from its publisher to everyone who has subscribed, as it is. Other publishers can have the same track. An object that comes again isn't passed on.</summary>
-internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to)
+/// <param name="from">What comes from the publisher.</param>
+/// <param name="to">What brings it together with what the others send.</param>
+/// <param name="onObject">Called for each object that comes in.</param>
+internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to, Action? onObject = null)
 {
     private const int MinBufferSize = 4096;
 
@@ -33,6 +36,7 @@ internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to)
     {
         while (_datagrams.TryRead(out ObjectDatagram datagram))
         {
+            onObject?.Invoke();
             if (to.Passed.TryAdd(new(datagram.GroupId, datagram.ObjectId)))
             {
                 to.Track.TrySend(datagram);
@@ -87,6 +91,7 @@ internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to)
         {
             while (await subgroup.ReadAnyAsync().ConfigureAwait(false))
             {
+                onObject?.Invoke();
                 if (subgroup.PayloadLength > (ulong)from.MaxObjectSize)
                 {
                     subgroup.Cancel();

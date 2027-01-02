@@ -97,6 +97,20 @@ public sealed class RelayOptions
     } = 256;
 
     /// <summary>
+    /// How many sessions can publish the same track at once. Another one takes the place of the one that has been silent the longest. The default is 4, and
+    /// it can be 1 or more.
+    /// </summary>
+    public int MaxPublishersPerTrack
+    {
+        get;
+        init
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(value, 1);
+            field = value;
+        }
+    } = 4;
+
+    /// <summary>
     /// How long a publisher that has announced a namespace can take to answer when someone wants a track of it. After that, the relay asks the next one, or
     /// says that there is no such track. The default is 5 seconds. It can be a millisecond to about 24 days.
     /// </summary>

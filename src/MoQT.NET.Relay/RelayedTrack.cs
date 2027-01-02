@@ -47,7 +47,7 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
         {
             lock (_lock)
             {
-                _publishers.Add(publisher);
+                Add(publisher);
             }
         }
 
@@ -65,8 +65,20 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
                 return false;
             }
 
-            _publishers.Add(publisher);
+            Add(publisher);
             return true;
+        }
+    }
+
+    /// <summary>If there are too many publishers, returns the one that was silent the longest. It has to stop.</summary>
+    public TrackPublisher? ReplaceSilent()
+    {
+        lock (_lock)
+        {
+            TrackPublisher[] staying = [.. _publishers.Where(one => !one.IsReplaced)];
+            TrackPublisher? silent = staying.Length > options.MaxPublishersPerTrack ? staying.MinBy(one => one.LastHeard) : null;
+            silent?.IsReplaced = true;
+            return silent;
         }
     }
 
@@ -124,6 +136,12 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
             _subscribers--;
             WaitIfUnused();
         }
+    }
+
+    private void Add(TrackPublisher publisher)
+    {
+        publisher.LastHeard = options.Time.GetTimestamp();
+        _publishers.Add(publisher);
     }
 
     private void WaitIfUnused()

@@ -168,6 +168,12 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             scope.Tracks.TryRemove(new(offer.Track, relayed)); // It's ending at this moment, so this needs a new one.
         }
 
+        if (relayed.ReplaceSilent() is { } silent)
+        {
+            LogReplaced(silent.Session, Show(offer.Track), visit.Id);
+            silent.Stop();
+        }
+
         bool isFirst = relayed.Joiner is null; // The others don't have to send what came before.
         Subscription taken = await offer.AcceptAsync(Delivery.Complete, wantsMissed: isFirst && _options.MaxNewestGroupSize > 0).ConfigureAwait(false);
         await ForwardAsync(publisher, scope, relayed, taken, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
@@ -202,7 +208,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             relayed.Start(new(CreateTrack(relayed.Name, taken, largest, properties), _options.MaxRememberedRanges), StopTaking);
         }
 
-        PublishDoneStatus status = await new TrackForwarder(taken, relayed.Joiner!).RunAsync().ConfigureAwait(false);
+        PublishDoneStatus status = await new TrackForwarder(taken, relayed.Joiner!, () => publisher.LastHeard = _options.Time.GetTimestamp()).RunAsync().ConfigureAwait(false);
         PublishDoneStatus? reason = relayed.Remove(publisher, status);
         LogTrackEnded(publisher.Session, Show(relayed.Name), status);
         if (reason is not { } last)
@@ -432,4 +438,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
     [LoggerMessage(LogLevel.Debug, "Session {Session} asked for {Track}, which nobody publishes.")]
     private partial void LogMissing(long session, object track);
+
+    [LoggerMessage(LogLevel.Warning, "Session {Session} was silent the longest of those that publish {Track}, so session {Other} takes its place.")]
+    private partial void LogReplaced(long session, object track, long other);
 }

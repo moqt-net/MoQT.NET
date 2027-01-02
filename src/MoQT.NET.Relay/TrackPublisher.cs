@@ -17,5 +17,11 @@ internal sealed class TrackPublisher(long session, bool isAskedFor)
     /// <summary>Cancelled when the relay doesn't want the track from it any more.</summary>
     public CancellationToken Stopped => _stopping.Token;
 
+    /// <summary>When it last sent something, or when it was added.</summary>
+    public long LastHeard { get; set; }
+
+    /// <summary>Whether another one has taken its place. It can take a moment until it has stopped.</summary>
+    public bool IsReplaced { get; set; }
+
     public void Stop() => _stopping.Cancel();
 }
