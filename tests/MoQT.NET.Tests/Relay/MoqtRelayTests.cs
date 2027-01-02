@@ -228,10 +228,14 @@ public sealed class MoqtRelayTests : IDisposable
         Assert.Null((await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).Message.Parameters.Fill);
     }
 
-    [Fact]
-    public async Task A_relay_that_keeps_nothing_only_accepts_an_offer()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_relay_that_needs_nothing_older_only_accepts_an_offer(bool isFirst)
     {
-        _relay = CreateRelay(new() { MaxNewestGroupSize = 0 });
+        _relay = CreateRelay(new() { MaxNewestGroupSize = isFirst ? 0 : 1000 });
+        await (await ConnectAsync(Everything)).PublishAsync(new(new(["a"], isFirst ? "other" : "b")), Cancel);
+        await WaitForLogAsync("publishes");
         (InMemoryConnection publisher, InMemoryConnection server) = InMemoryConnection.CreatePair(draft: 22);
         await (await publisher.OpenStreamAsync(bidirectional: false, priority: 0, Cancel)).WriteAsync(Convert.FromHexString("af000000"), endStream: false);
         await ServeAsync(server, Everything);
@@ -275,7 +279,6 @@ public sealed class MoqtRelayTests : IDisposable
 
         Assert.Equal(RequestError.DoesNotExist, await GetErrorAsync(there.SubscribeAsync(s_name, cancellationToken: Cancel)));
         await there.PublishAsync(new(s_name), Cancel);
-        Assert.Equal(RequestError.Uninterested, await GetErrorAsync((await ConnectAsync(Everything)).PublishAsync(new(s_name), Cancel)));
     }
 
     // Section "Publishing Namespaces": "The namespace remains published until all of them are withdrawn."
@@ -585,6 +588,64 @@ public sealed class MoqtRelayTests : IDisposable
         await (await ConnectAsync(Everything)).PublishAsync(new(s_name), Cancel);
     }
 
+    // Section "Multiple Publishers": relays "MUST handle Objects for the same Track from multiple publishers and forward them".
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_track_goes_on_until_its_last_publisher_has_left(bool isEnded)
+    {
+        MoqtSession[] publishers = [await ConnectAsync(Everything, draft: 18), await ConnectAsync(Everything, draft: 23)];
+        Publication[] tracks = [await publishers[0].PublishAsync(s_name, new(), [], Cancel), await publishers[1].PublishAsync(s_name, new(), [], Cancel)];
+        SubscribedTrack subscribed = await SubscribeAsync(await ConnectAsync(Everything));
+        await using IAsyncEnumerator<MoqtObject> objects = subscribed.GetAsyncEnumerator(Cancel);
+
+        await WriteAsync(tracks[0], 1);
+        await WriteAsync(tracks[1], 1);
+        await WriteAsync(tracks[1], 2);
+        Assert.Equal(1, await ReadAsync());
+        Assert.Equal(2, await ReadAsync());
+        await (isEnded ? tracks[0].EndAsync(PublishDoneStatus.TrackEnded, "") : publishers[0].DisposeAsync().AsTask());
+        await WaitForLogAsync("Session 1 doesn't publish");
+        await WriteAsync(tracks[1], 3);
+        Assert.Equal(3, await ReadAsync());
+        await tracks[1].EndAsync(PublishDoneStatus.TrackEnded, "");
+        Assert.False(await objects.MoveNextAsync());
+        Assert.Equal(PublishDoneStatus.TrackEnded, (await subscribed.Subscription.Done)?.Status);
+        await publishers[1].AnnounceAsync(["room"], Cancel);
+        _ = SubscribeAsync(publishers[1]);
+        await publishers[1].ReadRequestsAsync(Cancel).FirstAsync(Cancel); // By now, the relay has forgotten the track, so it asks.
+
+        async Task<int> ReadAsync() => await objects.MoveNextAsync() ? objects.Current.Payload.Span[0] : -1;
+    }
+
+    [Fact]
+    public async Task A_track_that_was_asked_for_stays_while_someone_offers_it_too()
+    {
+        var clock = new TestClock();
+        var options = new RelayOptions { Time = clock };
+        _relay = CreateRelay(options);
+        MoqtSession asked = await ConnectAsync(Everything), offering = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
+        await asked.AnnounceAsync(["room"], Cancel);
+        Task<SubscribedTrack> subscribing = SubscribeAsync(subscriber);
+        var track = new PublishedTrack(s_name);
+        await (await asked.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(track);
+        SubscribedTrack subscribed = await subscribing;
+        await offering.PublishAsync(new(s_name), Cancel);
+
+        await subscribed.DisposeAsync();
+        await WaitForLogAsync("doesn't get");
+        clock.Advance(options.UnusedTrackTime);
+        await (await SubscribeAsync(subscriber)).DisposeAsync(); // Nobody was asked again.
+        await WaitForLogAsync("doesn't get");
+        clock.Advance(options.UnusedTrackTime);
+        Assert.True(track.HasSubscribers);
+
+        await offering.DisposeAsync();
+        await WaitForLogAsync("doesn't publish");
+        clock.Advance(options.UnusedTrackTime);
+        await Wait.UntilAsync(() => !track.HasSubscribers);
+    }
+
     // Section "Closing Subgroup Streams": a relay that doesn't forward all of a subgroup has to reset its stream.
     [Fact]
     public async Task An_object_that_is_too_large_ends_its_group_early()
@@ -633,6 +694,7 @@ public sealed class MoqtRelayTests : IDisposable
     {
         MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
         Publication publication = await publisher.PublishAsync(s_name, new(), [], Cancel);
+        Publication other = await (await ConnectAsync(Everything)).PublishAsync(s_name, new(), [], Cancel);
         SubscribedTrack subscribed = await SubscribeAsync(subscriber);
         byte[] properties = [0x0E, 0x01]; // DEFAULT_PUBLISHER_PRIORITY, which an object can't have.
 
@@ -646,6 +708,7 @@ public sealed class MoqtRelayTests : IDisposable
         }
 
         Assert.Equal((PublishDoneStatus)0x12, (await subscribed.Subscription.Done.WaitAsync(Cancel))?.Status);
+        await Wait.UntilAsync(() => other.Over.IsCancellationRequested);
         await publisher.PublishAsync(new(new(["room", "anna"], "sound")), Cancel);
     }
 
@@ -684,6 +747,13 @@ public sealed class MoqtRelayTests : IDisposable
     }
 
     private static async Task<RequestError> GetErrorAsync(Task request) => (await Assert.ThrowsAsync<RequestException>(() => request)).Error;
+
+    private static async Task WriteAsync(Publication track, ulong group)
+    {
+        SubgroupSender subgroup = track.OpenSubgroup(group);
+        await subgroup.WriteAsync(0, new byte[] { (byte)group });
+        await subgroup.EndAsync();
+    }
 
     private static Task<SubscribedTrack> SubscribeAsync(MoqtSession session) => session.SubscribeAsync(s_name, cancellationToken: Cancel);
 

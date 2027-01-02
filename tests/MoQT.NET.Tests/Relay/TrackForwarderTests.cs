@@ -64,6 +64,24 @@ public class TrackForwarderTests
         await forwarding.WaitAsync(TimeSpan.FromSeconds(2), Cancel); // Less than the time that the publisher has for them.
     }
 
+    [Fact]
+    public async Task Another_publisher_doesnt_end_the_wait_for_older_objects()
+    {
+        var track = new PublishedTrack(new(["a"], "b")) { MaxNewestGroupSize = 1000 };
+        await track.StartGroup().WriteAsync(new byte[] { 1 }, Cancel);
+        Subscription from = await TakeAsync(track, room: new TaskCompletionSource().Task), other = await TakeAsync(new(track.Name));
+        PublishedTrack to = Pass(from);
+        var joiner = new SubgroupJoiner(to, maxRemembered: 10);
+        Task forwarding = new TrackForwarder(from, joiner).RunAsync();
+        other.Cancel();
+
+        await new TrackForwarder(other, joiner).RunAsync();
+
+        Assert.False(to.WaitForMissedAsync(from.Answer.Parameters.LargestObject!.Value.Group).IsCompleted);
+        from.Cancel();
+        await forwarding;
+    }
+
     // Section "Multiple Publishers": "The Relay SHOULD attempt to deduplicate Objects before forwarding".
     [Fact]
     public async Task An_object_that_comes_again_isnt_passed_on()
