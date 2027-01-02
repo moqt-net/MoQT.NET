@@ -11,10 +11,18 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
     private SubgroupWriter? _own; // For objects that the shared stream can't take any more.
     private ulong? _last;
 
-    /// <summary>Passes on an object if nobody else has.</summary>
+    /// <summary>The object that waits for the other publishers, or has waited.</summary>
+    private ulong? _waiting;
+
+    /// <summary>Passes on an object if nobody else has. Objects of a subgroup are in order, so one that comes after a gap waits a moment for the others.</summary>
     public async Task SendAsync(
         ulong objectId, ReadOnlyMemory<byte> payload, ReadOnlyMemory<byte> properties, ObjectStatus status, CancellationToken cancellationToken)
     {
+        if (!_isInOrder)
+        {
+            await WaitForOthersAsync(objectId, cancellationToken).ConfigureAwait(false);
+        }
+
         if ((_own ?? subgroup.Writer) is { } writer)
         {
             await joiner.Track.WaitForRoomAsync(writer, cancellationToken).ConfigureAwait(false);
@@ -28,6 +36,7 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
             }
 
             (_last, _isInOrder) = (objectId, true);
+            subgroup.Change();
         }
     }
 
@@ -49,11 +58,40 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
 
     private void Leave(bool isComplete)
     {
-        subgroup.Open--;
-        bool hasAll = isComplete && (subgroup.Last is { } last ? _last >= last : subgroup.Open == 0);
-        if (subgroup.Writer is not null && (hasAll || subgroup.Open == 0))
+        subgroup.Open.Remove(this);
+        bool hasAll = isComplete && (subgroup.Last is { } last ? _last >= last : subgroup.Open is []);
+        if (subgroup.Writer is not null && (hasAll || subgroup.Open is []))
         {
             joiner.End(subgroup, header, hasAll);
+        }
+
+        subgroup.Change();
+    }
+
+    private async Task WaitForOthersAsync(ulong objectId, CancellationToken cancellationToken)
+    {
+        Task? limit = null;
+        while (limit?.IsCompleted != true && FindChange(objectId) is { } change)
+        {
+            limit ??= Task.Delay(joiner.Track.ReorderingTimeout, joiner.Track.Time, cancellationToken);
+            await Task.WhenAny(change, limit).ConfigureAwait(false);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested(); // Otherwise, an object of a publisher that was dropped could cut off the others.
+    }
+
+    /// <summary>Returns null if it doesn't have to wait: the subscribers have the object, or nobody else can still have an earlier one.</summary>
+    private Task? FindChange(ulong objectId)
+    {
+        lock (joiner.Lock)
+        {
+            if (_waiting is null)
+            {
+                _waiting = objectId;
+                subgroup.Change();
+            }
+
+            return !(objectId <= subgroup.Last) && subgroup.Open.Exists(other => !(other._waiting >= objectId)) ? subgroup.Changed : null;
         }
     }
 
