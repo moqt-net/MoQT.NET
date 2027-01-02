@@ -14,8 +14,11 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
     /// <summary>The object that waits for the other publishers, or has waited.</summary>
     private ulong? _waiting;
 
+    public bool IsEmpty => _last is null;
+
     /// <summary>Passes on an object if nobody else has. Objects of a subgroup are in order, so one that comes after a gap waits a moment for the others.</summary>
-    public async Task SendAsync(
+    /// <returns>Whether the track still takes it. Otherwise, it has started over.</returns>
+    public async Task<bool> SendAsync(
         ulong objectId, ReadOnlyMemory<byte> payload, ReadOnlyMemory<byte> properties, ObjectStatus status, CancellationToken cancellationToken)
     {
         if (!_isInOrder)
@@ -30,6 +33,11 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
 
         lock (joiner.Lock)
         {
+            if (joiner.IsOver)
+            {
+                return false;
+            }
+
             if (FindWriter(objectId) is { } target)
             {
                 joiner.Track.Send(target, objectId, payload.Span, properties.Span, status);
@@ -37,6 +45,7 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
 
             (_last, _isInOrder) = (objectId, true);
             subgroup.Change();
+            return true;
         }
     }
 

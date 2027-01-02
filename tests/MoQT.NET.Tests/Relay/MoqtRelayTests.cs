@@ -774,6 +774,52 @@ public sealed class MoqtRelayTests : IDisposable
         Assert.Equal([1], (await again.FirstAsync(Cancel)).Payload.ToArray());
     }
 
+    // It can restart before the relay notices that its connection was lost. Until then, both of them publish the track.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_track_starts_over_if_only_a_publisher_that_restarted_is_left(bool hasStreams)
+    {
+        var clock = new TestClock();
+        var options = new RelayOptions { Time = clock };
+        _relay = CreateRelay(options);
+        Publication first = await (await ConnectAsync(Everything)).PublishAsync(s_name, new(), [], Cancel);
+        InMemoryConnection connection = _lastConnection;
+        MoqtSession subscriber = await ConnectAsync(Everything);
+        SubscribedTrack subscribed = await SubscribeAsync(subscriber);
+        await WriteAsync(first, 7);
+        Assert.Equal(7ul, (await subscribed.FirstAsync(Cancel)).Group);
+        Publication second = await (await ConnectAsync(Everything)).PublishAsync(s_name, new(), [], Cancel);
+        SubgroupSender subgroup = second.OpenSubgroup(groupId: 0);
+        await SendAsync(0);
+        Assert.Equal(0ul, (await subscribed.FirstAsync(Cancel)).Group); // Nobody had this one yet, so the track is the same one so far.
+
+        await connection.LoseAsync();
+        await WaitForLogAsync("Session 1 doesn't publish");
+        clock.Advance(options.PublisherReturnTime);
+        await SendAsync(1);
+
+        await Assert.ThrowsAsync<MoqtException>(async () => await subscribed.FirstAsync(Cancel)); // The track isn't complete.
+        SubscribedTrack again = await SubscribeAsync(subscriber);
+        await WaitForLogAsync("subscribed to"); // Datagrams that come before this are lost.
+        await SendAsync(2);
+        await again.FirstAsync(item => item.Payload.Span[0] == 2, Cancel); // Object 1 can still come before it.
+        await SendAsync(7);
+        Assert.Equal(7, (await again.FirstAsync(Cancel)).Payload.Span[0]);
+
+        async Task SendAsync(byte number)
+        {
+            if (hasStreams)
+            {
+                await subgroup.WriteAsync(number, new[] { number });
+            }
+            else
+            {
+                second.TrySend(new(TrackAlias: 0, number, ObjectId: 0, Priority: null, new[] { number }));
+            }
+        }
+    }
+
     [Fact]
     public async Task A_relay_that_stops_doesnt_wait_for_a_publisher()
     {
@@ -825,6 +871,7 @@ public sealed class MoqtRelayTests : IDisposable
         _relay = CreateRelay(new() { Time = clock, MaxPublishersPerTrack = 2 });
         Publication[] tracks = [await OfferAsync(), await OfferAsync()];
         SubscribedTrack subscribed = await SubscribeAsync(await ConnectAsync(Everything));
+        await WaitForLogAsync("subscribed to");
         clock.Advance(TimeSpan.FromSeconds(1));
         tracks[0].TrySend(new(TrackAlias: 0, GroupId: 1, ObjectId: 0, Priority: null, new byte[] { 1 }));
         await subscribed.FirstAsync(Cancel);

@@ -141,6 +141,7 @@ public sealed class RelayOptions
     /// <summary>
     /// How long a track goes on without a publisher if the last one has lost its connection. If that one comes back in time, or another one has the track, its
     /// subscribers don't have to subscribe again. The default is 10 seconds. It can be 0, with which it ends at once, to about 24 days.
+    /// If there are others, but they only send what came before the lost one's last object for this long, the track starts over with them. With 0, it doesn't.
     /// </summary>
     public TimeSpan PublisherReturnTime
     {
