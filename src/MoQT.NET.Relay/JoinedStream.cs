@@ -76,7 +76,7 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
             if (subgroup.Writer is not null && subgroup.Open is [var only] && only == this)
             {
                 subgroup.Open.Clear();
-                joiner.Hold(subgroup, header);
+                joiner.Hold(subgroup, header, Publisher);
                 return;
             }
         }
