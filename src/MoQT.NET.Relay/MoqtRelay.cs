@@ -213,13 +213,19 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         bool isLost = taken.Error is { IsConnectionLost: true } && (await visit.Session.Closed.ConfigureAwait(false)).ErrorCode is null;
         PublishDoneStatus? reason = relayed.Remove(publisher, status, isLost);
         LogTrackEnded(publisher.Session, Show(relayed.Name), status);
-        if (reason is not { } last || (isLost && await WaitForReturnAsync(visit, relayed).ConfigureAwait(false)))
+        if (reason is not null && isLost && await WaitForReturnAsync(visit, relayed).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        relayed.Joiner!.CutOffHeld();
+        if (reason is not { } last)
         {
             return;
         }
 
         scope.Tracks.TryRemove(new(relayed.Name, relayed)); // From here on, it can be published again.
-        await relayed.Joiner!.Track.EndAsync(last, last switch
+        await relayed.Joiner.Track.EndAsync(last, last switch
         {
             PublishDoneStatus.TrackEnded => "",
             PublishDoneStatus.MalformedTrack => "The publisher broke a rule.",

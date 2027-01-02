@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Threading.Channels;
+using MoQT.NET.Quic;
 
 namespace MoQT.NET.Relay;
 
@@ -12,8 +13,12 @@ internal sealed class TrackForwarder(Subscription from, Func<SubgroupJoiner> fin
     private const int MinBufferSize = 4096;
 
     private ChannelReader<ObjectDatagram> _datagrams = null!;
+    private bool _isLost;
 
-    /// <summary>Goes on until the publisher has ended the track or left, and returns what the subscribers should hear about that.</summary>
+    /// <summary>
+    /// Goes on until the publisher has ended the track or left, and returns what the subscribers should hear about that. What was open when its connection ended
+    /// stays open, until <see cref="SubgroupJoiner.CutOffHeld"/>.
+    /// </summary>
     public async Task<PublishDoneStatus> RunAsync()
     {
         _datagrams = from.ReadDatagrams();
@@ -58,7 +63,14 @@ internal sealed class TrackForwarder(Subscription from, Func<SubgroupJoiner> fin
                 stream = findJoiner().Join(subgroup.Header with { StartsSubgroup = subgroup.Header.StartsSubgroup && stream.IsEmpty });
             }
         }).ConfigureAwait(false);
-        stream.End(isComplete);
+        if (!isComplete && _isLost)
+        {
+            stream.Hold();
+        }
+        else
+        {
+            stream.End(isComplete);
+        }
     }
 
     /// <summary>Keeps what came before in the current group, for the subscribers that ask for it. Only the first publisher's objects are for that.</summary>
@@ -126,6 +138,11 @@ internal sealed class TrackForwarder(Subscription from, Func<SubgroupJoiner> fin
             }
 
             return true;
+        }
+        catch (QuicException e) when (e.IsConnectionLost)
+        {
+            _isLost = true;
+            return false;
         }
         catch (Exception e) when (e is MoqtException or OperationCanceledException)
         {

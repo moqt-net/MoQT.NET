@@ -11,9 +11,9 @@ public class SubgroupJoinerTests
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
     /// <param name="events">
-    /// What the publishers a, b and c do, one after another, and d in the next group: + starts a stream with the subgroup's first
-    /// object, ~ starts one in the middle, a number is an object, . ends the stream and ! breaks it off. =2 waits until the subscriber has read two objects,
-    /// with "time", half a minute goes by, and "drop" drops the publisher b.
+    /// What the publishers a, b and c do, one after another, and d and e in the next group: + starts a stream with the subgroup's first
+    /// object, ~ starts one in the middle, a number is an object, . ends the stream, ! breaks it off and ? loses its publisher. =2 waits until the subscriber has read two objects,
+    /// with "time", half a minute goes by, "drop" drops the publisher b, and "gone" says that no lost one comes back.
     /// </param>
     /// <param name="expected">The streams that a subscriber gets, in the same way.</param>
     [Theory]
@@ -37,6 +37,19 @@ public class SubgroupJoinerTests
     [InlineData("a+ b~ a0 b3 =1 time time =2 b! a2 a3 a.", "+ 0 !, ~ 3 !, ~ 2 3 .")]
     [InlineData("a+ a0 =1 a! b+ c+ b0 b1 c0 c1 c2 b2 b. c.", "+ 0 !, ~ 1 2 .")]
     [InlineData("a+ a0 a. b+ d+ d0 d. c+ c0 c.", "+ 0 ., + 0 ., + 0 .")] // The one that is late doesn't hold up the next group. After that, the first one is forgotten.
+    [InlineData("a+ a0 =1 a? b~ b1 b.", "+ 0 1 .")] // It comes back and goes on.
+    [InlineData("a+ a0 =1 a? b~ b1 b? =2 c+ c0 c1 c2 c.", "+ 0 1 2 .")]
+    [InlineData("a+ a0 =1 a? b~ b2 b.", "+ 0 !, ~ 2 .")] // Nobody knows if there's a 1.
+    [InlineData("a+ a0 =1 a? gone", "+ 0 !")]
+    [InlineData("a+ b+ a0 a? gone b0 b1 b.", "+ 0 1 .")]
+    [InlineData("a+ b~ a0 b3 =1 a? =2 b.", "+ 0 !, ~ 3 .")] // What waited for it doesn't wait any more.
+    [InlineData("a+ a0 =1 a? d+ d0 =2 time time d. gone", "+ 0 !, + 0 .")] // It goes on with a later group, so nobody waits for the rest.
+    [InlineData("a+ a0 =1 a? d+ d0 =2 time b~ b1 time b2 b. d.", "+ 0 1 2 ., + 0 .")]
+    [InlineData("a+ a0 =1 a? d+ d0 =2 d? time time e~ e1 e.", "+ 0 !, + 0 1 .")] // The later one is still open.
+    [InlineData("a+ b+ a0 a. =1 b? gone", "+ 0 .")] // It has ended already.
+    [InlineData("a+ a0 a. =1 b~ b3 =2 b? gone", "+ 0 ., ~ 3 !")]
+    [InlineData("a+ b~ a0 b3 =1 time time =2 a2 =3 a? gone b4 b.", "+ 0 !, ~ 3 4 ., ~ 2 !")] // That was a stream of its own.
+    [InlineData("d+ d0 =1 d? a+ a0 =2 time time a. gone", "+ 0 !, + 0 .")] // The other one is earlier.
     public async Task Streams_of_the_same_subgroup_become_one(string events, string expected)
     {
         var time = new FakeTimeProvider();
@@ -59,6 +72,11 @@ public class SubgroupJoinerTests
             else if (item == "time")
             {
                 time.Advance(TimeSpan.FromSeconds(30));
+            }
+            else if (item == "gone")
+            {
+                await Task.WhenAll(doing.Values.Take(1));
+                joiner.CutOffHeld();
             }
             else if (item == "drop")
             {
@@ -91,10 +109,11 @@ public class SubgroupJoinerTests
         {
             await before;
             var header = new SubgroupHeader(
-                TrackAlias: publisher, GroupId: publisher == 'd' ? 6ul : 5, SubgroupId: 3, Priority: 9, HasProperties: false, EndsGroup: false, StartsSubgroup: what == "+");
+                TrackAlias: publisher, GroupId: publisher >= 'd' ? 6ul : 5, SubgroupId: 3, Priority: 9, HasProperties: false, EndsGroup: false, StartsSubgroup: what == "+");
             switch (what)
             {
                 case "+" or "~": streams[publisher] = joiner.Join(header); break;
+                case "?": streams[publisher].Hold(); break;
                 case "." or "!": streams[publisher].End(isComplete: what == "."); break;
                 default: await streams[publisher].SendAsync(ulong.Parse(what, null), new byte[] { 1 }, default, ObjectStatus.Normal, publisher == 'b' ? dropped.Token : Cancel); break;
             }
