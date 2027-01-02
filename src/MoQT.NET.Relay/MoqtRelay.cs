@@ -221,12 +221,13 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             return;
         }
 
-        relayed.Joiner!.CutOffHeld();
         if (reason is not { } last)
         {
+            _ = relayed.Joiner!.CutOffHeldLaterAsync(publisher: publisher); // Another one can still have to send them.
             return;
         }
 
+        relayed.Joiner!.CutOffHeld();
         scope.Tracks.TryRemove(new(relayed.Name, relayed)); // From here on, it can be published again.
         await relayed.Joiner.Track.EndAsync(last, last switch
         {

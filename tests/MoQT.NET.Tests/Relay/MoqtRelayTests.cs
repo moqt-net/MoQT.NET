@@ -876,6 +876,11 @@ public sealed class MoqtRelayTests : IDisposable
             await clock.WaitForTimerAsync(options.ReorderingTimeout, count: group == 5 ? 1 : 2).WaitAsync(TimeSpan.FromSeconds(4), Cancel);
             clock.Advance(options.ReorderingTimeout);
         }
+        else
+        {
+            await clock.WaitForTimerAsync(options.ReorderingTimeout);
+            clock.Advance(options.ReorderingTimeout);
+        }
 
         await reading.WaitAsync(Cancel);
         Assert.Equal(expected, string.Join(' ', read));
@@ -896,6 +901,48 @@ public sealed class MoqtRelayTests : IDisposable
                     read.Add("!"); // The rest of a group is missing. The next loop goes on after it.
                 }
             }
+        }
+    }
+
+    // Section "Multiple Publishers": relays "MUST handle Objects for the same Track from multiple publishers and forward them".
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_group_goes_on_with_another_publisher_that_is_behind(bool isLost)
+    {
+        var clock = new TestClock();
+        var options = new RelayOptions { Time = clock };
+        _relay = CreateRelay(options);
+        MoqtSession leaving = await ConnectAsync(Everything);
+        InMemoryConnection connection = _lastConnection;
+        Publication first = await leaving.PublishAsync(s_name, new(), [], Cancel);
+        Publication second = await (await ConnectAsync(Everything)).PublishAsync(s_name, new(), [], Cancel);
+        InMemoryConnection other = _lastConnection;
+        SubscribedTrack subscribed = await SubscribeAsync(await ConnectAsync(Everything));
+        await first.OpenSubgroup(groupId: 5).WriteAsync(0, new byte[] { 1 });
+        Assert.Equal(new(5, 0), await ReadAsync());
+
+        await (isLost ? connection.LoseAsync() : leaving.DisposeAsync().AsTask());
+        await WaitForLogAsync("Session 1 doesn't publish");
+        SubgroupSender subgroup = second.OpenSubgroup(groupId: 5);
+        await subgroup.WriteAsync(0, new byte[] { 1 });
+        await subgroup.WriteAsync(1, new byte[] { 1 });
+        Assert.Equal(new(5, 1), await ReadAsync());
+
+        await other.LoseAsync(); // Now it waits for this one, and no longer for the first one.
+        await WaitForLogAsync("Session 2 was lost");
+        await clock.WaitForTimerAsync(options.ReorderingTimeout);
+        clock.Advance(options.ReorderingTimeout);
+        Publication third = await (await ConnectAsync(Everything)).PublishAsync(s_name, new() { LargestObject = new(5, 1) }, [], Cancel);
+        await third.OpenSubgroup(groupId: 5, startsSubgroup: false).WriteAsync(2, new byte[] { 1 });
+        await clock.WaitForTimerAsync(options.ReorderingTimeout); // It doesn't answer the request for what was missed.
+        clock.Advance(options.ReorderingTimeout);
+        Assert.Equal(new(5, 2), await ReadAsync());
+
+        async Task<Location> ReadAsync()
+        {
+            MoqtObject item = await subscribed.FirstAsync(Cancel);
+            return new(item.Group, item.Id);
         }
     }
 

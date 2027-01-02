@@ -69,8 +69,8 @@ public sealed class RelayOptions
     /// <summary>
     /// How long a new stream of a complete track waits for an earlier one of which a subscriber hasn't had anything yet. A lost packet can hold up the rest
     /// of a group and not the next group, and this keeps them in order. A live subscription doesn't wait. It's also how long an
-    /// object waits for what may be missing before it, if its publisher starts in the middle of a stream that another one sends too, and
-    /// how long a publisher that is back has to start sending what was missed. The default is a second, and it can be 0 to about 24 days.
+    /// object waits for what may be missing before it, if its publisher starts in the middle of a stream that another one sends too,
+    /// how long a publisher that is back has to start sending what was missed, and how long a group goes on for a publisher that is behind one that has left. The default is a second, and it can be 0 to about 24 days.
     /// </summary>
     public TimeSpan ReorderingTimeout
     {
