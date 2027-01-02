@@ -65,6 +65,22 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
         }
     }
 
+    /// <summary>Ends it because its publisher was lost. If nobody else sends the subgroup, it stays open for the subscribers, because that one can come back.</summary>
+    public void Hold()
+    {
+        lock (joiner.Lock)
+        {
+            if (subgroup.Writer is not null && subgroup.Open is [var only] && only == this)
+            {
+                subgroup.Open.Clear();
+                joiner.Hold(subgroup, header);
+                return;
+            }
+        }
+
+        End(isComplete: false);
+    }
+
     private void Leave(bool isComplete)
     {
         subgroup.Open.Remove(this);
@@ -124,7 +140,7 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
             return _own;
         }
 
-        if (!_isInOrder && subgroup.Last is not null)
+        if (!_isInOrder && subgroup.Last is { } last && objectId != last + 1)
         {
             // Objects may be missing in between, and a stream that leaves some out has to be reset.
             joiner.Track.End(subgroup.Writer, isComplete: false);

@@ -669,7 +669,8 @@ public sealed class MoqtRelayTests : IDisposable
         InMemoryConnection connection = _lastConnection;
         MoqtSession ben = await ConnectAsync(Everything), cleo = await ConnectAsync(Everything);
         SubscribedTrack subscribed = await SubscribeAsync(ben);
-        await WriteAsync(1);
+        await WaitForLogAsync("Session 2 subscribed to"); // Datagrams that come before this are lost.
+        track.TrySendDatagram(new byte[] { 1 });
         await using IAsyncEnumerator<MoqtObject> objects = subscribed.GetAsyncEnumerator(Cancel);
         Assert.Equal(1, await ReadAsync());
 
@@ -681,7 +682,7 @@ public sealed class MoqtRelayTests : IDisposable
         await PublishAsync();
 
         await waiting;
-        await WriteAsync(2);
+        track.TrySendDatagram(new byte[] { 2 });
         Assert.Equal(2, await ReadAsync());
 
         async Task PublishAsync()
@@ -697,12 +698,6 @@ public sealed class MoqtRelayTests : IDisposable
             Task<SubscribedTrack> own = SubscribeAsync(publisher); // So that there is a question the first time too.
             await (await ReadRequestAsync(publisher)).AcceptAsync(track);
             await own;
-        }
-
-        async Task WriteAsync(byte value)
-        {
-            await using GroupWriter group = track.StartGroup();
-            await group.WriteAsync(new[] { value }, Cancel);
         }
 
         async Task<int> ReadAsync() => await objects.MoveNextAsync() ? objects.Current.Payload.Span[0] : -1;
@@ -750,6 +745,58 @@ public sealed class MoqtRelayTests : IDisposable
         offer.Reset(errorCode: 1);
 
         Assert.Equal(PublishDoneStatus.InternalError, (await subscribed.Subscription.Done.WaitAsync(Cancel))?.Status);
+    }
+
+    [Theory]
+    [InlineData(5ul, "5/0 5/1")]
+    [InlineData(6ul, "5/0 ! 6/0")]
+    [InlineData(null, "5/0 !")] // Another one is there, but doesn't have it.
+    public async Task A_group_goes_on_if_its_publisher_comes_back_with_it(ulong? nextGroup, string expected)
+    {
+        var clock = new TestClock();
+        var options = new RelayOptions { Time = clock };
+        _relay = CreateRelay(options);
+        Publication first = await (await ConnectAsync(Everything)).PublishAsync(s_name, new(), [], Cancel);
+        InMemoryConnection connection = _lastConnection;
+        SubscribedTrack subscribed = await SubscribeAsync(await ConnectAsync(Everything));
+        await first.OpenSubgroup(groupId: 5).WriteAsync(0, new byte[] { 1 });
+        List<string> read = [];
+        Task reading = ReadAsync();
+        await Wait.UntilAsync(() => read.Count == 1);
+
+        await (nextGroup is null ? PublishAsync() : connection.LoseAsync());
+        await connection.LoseAsync();
+        await WaitForLogAsync("Session 1 doesn't publish");
+        if (nextGroup is { } group)
+        {
+            Publication second = await PublishAsync();
+            SubgroupSender subgroup = second.OpenSubgroup(group, startsSubgroup: group != 5);
+            await subgroup.WriteAsync(group == 5 ? 1ul : 0, new byte[] { 1 });
+            await subgroup.EndAsync();
+            await (group == 5 ? Task.CompletedTask : clock.WaitForTimerAsync(options.ReorderingTimeout));
+            clock.Advance(options.ReorderingTimeout);
+        }
+
+        await reading.WaitAsync(Cancel);
+        Assert.Equal(expected, string.Join(' ', read));
+
+        async Task<Publication> PublishAsync() => await (await ConnectAsync(Everything)).PublishAsync(s_name, new() { LargestObject = new(5, 0) }, [], Cancel);
+
+        async Task ReadAsync()
+        {
+            while (read.Count < expected.Split(' ').Length)
+            {
+                try
+                {
+                    MoqtObject item = await subscribed.FirstAsync(Cancel);
+                    read.Add($"{item.Group}/{item.Id}");
+                }
+                catch (MoqtException)
+                {
+                    read.Add("!"); // The rest of a group is missing. The next loop goes on after it.
+                }
+            }
+        }
     }
 
     // Objects with the same numbers count as the same ones, so the subscribers wouldn't get them.

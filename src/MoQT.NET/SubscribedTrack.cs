@@ -14,7 +14,7 @@ namespace MoQT.NET;
 /// A publisher can split its groups into subgroups. Those with different numbers don't wait for each other, so the objects of a group can come in
 /// another order than it wrote them in, and the last ones of a group after the first ones of the next. Within a <see cref="MoqtObject.Subgroup"/>, they're in order.
 /// The loop ends when the publisher ends the track. If the subscription or the connection ends before that, it throws a <see cref="MoqtException"/>.
-/// So does a group of which something is missing, but on a live track the loop just goes on with the next group.
+/// So does a group of which something is missing, and another loop goes on with the next group. On a live track, the same loop just does that.
 /// It also does that when a newer group has waited for longer than the maximum age.
 /// <para>
 /// Read all the time, because what isn't read holds the publisher back.

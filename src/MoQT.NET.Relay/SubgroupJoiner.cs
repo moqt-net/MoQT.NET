@@ -8,6 +8,7 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Su
 {
     private readonly Dictionary<SubgroupHeader, Shared> _subgroups = []; // By the fields of their streams.
     private readonly Queue<SubgroupHeader> _complete = [];
+    private readonly List<(Shared Subgroup, SubgroupHeader Key)> _held = []; // Those without a publisher, until one comes back with them.
 
     public PublishedTrack Track => track;
 
@@ -40,8 +41,13 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Su
             if (!_subgroups.TryGetValue(key, out Shared? subgroup))
             {
                 _subgroups[key] = subgroup = new() { Writer = track.StartSubgroup(key) };
+                if (_held.Exists(one => one.Key.GroupId < header.GroupId))
+                {
+                    _ = CutOffLateAsync(header.GroupId);
+                }
             }
 
+            _held.RemoveAll(one => one.Subgroup == subgroup);
             var stream = new JoinedStream(this, subgroup, key, header.StartsSubgroup);
             subgroup.Open.Add(stream);
             return stream;
@@ -64,6 +70,30 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Su
         {
             _subgroups.Remove(_complete.Dequeue());
         }
+    }
+
+    /// <summary>Keeps a subgroup open that nobody sends now.</summary>
+    public void Hold(Shared subgroup, SubgroupHeader key) => _held.Add((subgroup, key));
+
+    /// <summary>Ends those that are kept open. The subscribers hear that something is missing, and can go on with the next group.</summary>
+    /// <param name="before">Only those of the groups before this one.</param>
+    public void CutOffHeld(ulong before = ulong.MaxValue)
+    {
+        lock (Lock)
+        {
+            foreach ((Shared subgroup, SubgroupHeader key) in _held.FindAll(one => one.Key.GroupId < before))
+            {
+                _held.Remove((subgroup, key));
+                End(subgroup, key, isComplete: false);
+            }
+        }
+    }
+
+    /// <summary>Does that for the groups before one that has started, unless they go on in time. Their streams can be slower than its own.</summary>
+    private async Task CutOffLateAsync(ulong group)
+    {
+        await Task.Delay(track.ReorderingTimeout, track.Time).ConfigureAwait(false);
+        CutOffHeld(group);
     }
 
     /// <summary>A subgroup that one or more publishers send.</summary>
