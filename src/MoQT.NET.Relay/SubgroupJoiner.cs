@@ -14,6 +14,9 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Su
 
     public Subscription? First => first;
 
+    /// <summary>How long a publisher can send nothing before its groups end, if another one has a later group. With 0, they don't.</summary>
+    public TimeSpan MaxSilence { get; init; }
+
     public PassedObjects Passed { get; } = new(maxRemembered);
 
     /// <summary>Protects this, and what follows of its subgroups.</summary>
@@ -34,8 +37,9 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Su
 
     /// <summary>Starts to pass on a publisher's stream, even if its first object isn't here yet, so that later ones know that there is an earlier one.</summary>
     /// <param name="header">What its publisher said.</param>
+    /// <param name="publisher">Who that is. Null if it doesn't matter.</param>
     /// <param name="isFilled">Whether that one has sent all that came before it already, so that nothing can be missing in between.</param>
-    public JoinedStream Join(SubgroupHeader header, bool isFilled = false)
+    public JoinedStream Join(SubgroupHeader header, TrackPublisher? publisher, bool isFilled = false)
     {
         lock (Lock)
         {
@@ -54,10 +58,15 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Su
                 {
                     _ = CutOffLateAsync(header.GroupId);
                 }
+
+                if (publisher is not null && MaxSilence > TimeSpan.Zero)
+                {
+                    _subgroups.Where(one => one.Key.GroupId < header.GroupId).ToList().ForEach(one => _ = CutOffSilentAsync(one.Value, one.Key, publisher));
+                }
             }
 
             _held.RemoveAll(one => one.Subgroup == subgroup);
-            var stream = new JoinedStream(this, subgroup, key, header.StartsSubgroup || isFilled, isFilled ? subgroup.Last : null);
+            var stream = new JoinedStream(this, subgroup, key, header.StartsSubgroup || isFilled, isFilled ? subgroup.Last : null) { Publisher = publisher };
             subgroup.Open.Add(stream);
             return stream;
         }
@@ -103,6 +112,34 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Su
     {
         await Task.Delay(track.ReorderingTimeout, track.Time).ConfigureAwait(false);
         CutOffHeld(group);
+    }
+
+    /// <summary>
+    /// Ends a subgroup once its publishers have been silent for too long, because another one has a later group. They may have crashed, and it can take long
+    /// until their connections time out. If one of them goes on after all, that goes to a new stream.
+    /// </summary>
+    private async Task CutOffSilentAsync(Shared subgroup, SubgroupHeader key, TrackPublisher other)
+    {
+        while (true)
+        {
+            TimeSpan left;
+            lock (Lock)
+            {
+                if (subgroup.Writer is null || subgroup.Open is [] || subgroup.Open.Exists(stream => stream.Publisher == other))
+                {
+                    return;
+                }
+
+                left = MaxSilence - subgroup.Open.Min(stream => track.Time.GetElapsedTime(stream.Publisher!.LastHeard));
+                if (left <= TimeSpan.Zero)
+                {
+                    End(subgroup, key, isComplete: false);
+                    return;
+                }
+            }
+
+            await Task.Delay(left, track.Time).ConfigureAwait(false);
+        }
     }
 
     /// <summary>A subgroup that one or more publishers send.</summary>

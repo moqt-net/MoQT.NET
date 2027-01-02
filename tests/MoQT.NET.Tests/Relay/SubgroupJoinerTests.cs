@@ -11,11 +11,12 @@ public class SubgroupJoinerTests
     private static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
     /// <param name="events">
-    /// What the publishers a, b and c do, one after another, and d and e in the next group: + starts a stream with the subgroup's first
+    /// What the publishers a, b and c do, one after another, and d and e in the next group, as is f, which is the publisher a again: + starts a stream with the subgroup's first
     /// object, ~ starts one in the middle, a number is an object, . ends the stream, ! breaks it off and ? loses its publisher. =2 waits until the subscriber has read two objects,
     /// with "time", half a minute goes by, "drop" drops the publisher b, and "gone" says that no lost one comes back.
     /// </param>
     /// <param name="expected">The streams that a subscriber gets, in the same way.</param>
+    /// <param name="maxSilence">How many minutes a publisher can send nothing if another one has a later group.</param>
     [Theory]
     [InlineData("a+ b+ a0 b0 b1 a1 a2 a. b2 b.", "+ 0 1 2 .")]
     [InlineData("a+ a0 a1 a. b+ b0 b1 b.", "+ 0 1 .")] // It comes too late.
@@ -50,12 +51,22 @@ public class SubgroupJoinerTests
     [InlineData("a+ a0 a. =1 b~ b3 =2 b? gone", "+ 0 ., ~ 3 !")]
     [InlineData("a+ b~ a0 b3 =1 time time =2 a2 =3 a? gone b4 b.", "+ 0 !, ~ 3 4 ., ~ 2 !")] // That was a stream of its own.
     [InlineData("d+ d0 =1 d? a+ a0 =2 time time a. gone", "+ 0 !, + 0 .")] // The other one is earlier.
-    public async Task Streams_of_the_same_subgroup_become_one(string events, string expected)
+    [InlineData("a+ a0 =1 d+ d0 =2 time time d. a1 a.", "+ 0 !, + 0 ., ~ 1 .")] // It was silent for too long, but it's there.
+    [InlineData("a+ a0 =1 d+ d0 =2 time a1 =3 time a2 a. d.", "+ 0 1 2 ., + 0 .")] // It wasn't.
+    [InlineData("a+ a0 =1 d+ d0 =2 time a1 =3 time time d.", "+ 0 1 !, + 0 .")]
+    [InlineData("a+ b+ a0 =1 d+ d0 =2 time b1 =3 time b2 b. a. d.", "+ 0 1 2 ., + 0 .")] // Only one of them was.
+    [InlineData("a+ a0 =1 d+ d0 =2 time time a1 a. d.", "+ 0 1 ., + 0 .", 0)]
+    [InlineData("a+ a0 =1 f+ f0 =2 time time a1 a. f.", "+ 0 1 ., + 0 .")] // Nobody else has a later group.
+    [InlineData("a+ b+ a0 =1 f+ f0 =2 time time b1 b. a. f.", "+ 0 1 ., + 0 .")]
+    [InlineData("d+ d0 =1 a+ a0 =2 time time d1 d. a.", "+ 0 1 ., + 0 .")] // The other one is earlier.
+    public async Task Streams_of_the_same_subgroup_become_one(string events, string expected, int maxSilence = 1)
     {
         var time = new FakeTimeProvider();
         var track = new PublishedTrack(new(["a"], "b"), [], largest: null) { Time = time, ReorderingTimeout = TimeSpan.FromMinutes(1) };
         Subscription subscriber = await TrackForwarderTests.TakeAsync(track);
-        var joiner = new SubgroupJoiner(track, maxRemembered: 1);
+        var joiner = new SubgroupJoiner(track, maxRemembered: 1) { MaxSilence = TimeSpan.FromMinutes(maxSilence) };
+        var publishers = "abcde".ToDictionary(name => name, name => new TrackPublisher(name, isAskedFor: false));
+        publishers['f'] = publishers['a'];
         Dictionary<char, JoinedStream> streams = [];
         Dictionary<char, Task> doing = [];
         using var dropped = new CancellationTokenSource();
@@ -108,11 +119,12 @@ public class SubgroupJoinerTests
         async Task DoAsync(Task before, char publisher, string what)
         {
             await before;
+            publishers[publisher].LastHeard = time.GetTimestamp();
             var header = new SubgroupHeader(
                 TrackAlias: publisher, GroupId: publisher >= 'd' ? 6ul : 5, SubgroupId: 3, Priority: 9, HasProperties: false, EndsGroup: false, StartsSubgroup: what == "+");
             switch (what)
             {
-                case "+" or "~": streams[publisher] = joiner.Join(header); break;
+                case "+" or "~": streams[publisher] = joiner.Join(header, publishers[publisher]); break;
                 case "?": streams[publisher].Hold(); break;
                 case "." or "!": streams[publisher].End(isComplete: what == "."); break;
                 default: await streams[publisher].SendAsync(ulong.Parse(what, null), new byte[] { 1 }, default, ObjectStatus.Normal, publisher == 'b' ? dropped.Token : Cancel); break;
