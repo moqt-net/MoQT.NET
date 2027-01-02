@@ -3,13 +3,16 @@ namespace MoQT.NET.Relay;
 /// <summary>A session at the relay.</summary>
 /// <param name="session">The client's session.</param>
 /// <param name="id">Its number in the logs.</param>
-internal sealed class Visit(MoqtSession session, long id)
+/// <param name="stopping">Cancelled when nothing should go on any more.</param>
+internal sealed class Visit(MoqtSession session, long id, CancellationToken stopping)
 {
     private readonly HashSet<Task> _running = [];
 
     public MoqtSession Session => session;
 
     public long Id => id;
+
+    public CancellationToken Stopping => stopping;
 
     /// <summary>Goes on with a part of its work, which the other parts don't wait for.</summary>
     public void Start(Func<Task> work)

@@ -77,6 +77,18 @@ public sealed class PublishedTrack : IAsyncDisposable
         init => field = Enum.IsDefined(value) ? value : throw new ArgumentOutOfRangeException(nameof(value), value, message: null);
     }
 
+    /// <summary>The largest object that it has had.</summary>
+    internal Location? Largest
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _largest;
+            }
+        }
+    }
+
     /// <summary>Whether anyone gets the track now, or has been offered it. Without anyone, an application doesn't have to make its objects.</summary>
     public bool HasSubscribers
     {

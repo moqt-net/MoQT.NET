@@ -78,18 +78,23 @@ internal sealed class InMemoryConnection : ITransportConnection
     public bool TrySendDatagram(ReadOnlySpan<byte> bytes, TimeSpan maxWait) =>
         bytes.Length <= MaxDatagramSize && _peer._datagrams.Writer.TryWrite(_peer.Pool.Copy(bytes));
 
-    public Task<QuicException> CloseAsync(ulong errorCode)
+    public Task<QuicException> CloseAsync(ulong errorCode) => EndAsync(new("Closed here.") { IsLocal = true }, new("Closed there.", errorCode));
+
+    /// <summary>Ends it without a word to either side.</summary>
+    public Task LoseAsync() => EndAsync(new("Lost."), new("Lost."));
+
+    private Task<QuicException> EndAsync(QuicException here, QuicException there)
     {
         lock (_ended)
         {
-            if (_closed.TrySetResult(new QuicException("Closed here.") { IsLocal = true }))
+            if (_closed.TrySetResult(here))
             {
-                _peer._closed.TrySetResult(new QuicException("Closed there.", errorCode));
+                _peer._closed.TrySetResult(there);
+                _ended.Cancel(); // First, so that nobody can react to the rest before it.
                 _accepted.Writer.TryComplete();
                 _peer._accepted.Writer.TryComplete();
                 _datagrams.Writer.TryComplete();
                 _peer._datagrams.Writer.TryComplete();
-                _ended.Cancel();
             }
         }
 
