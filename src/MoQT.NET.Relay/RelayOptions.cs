@@ -144,6 +144,7 @@ public sealed class RelayOptions
     /// If there are others, but they only send what came before the lost one's last object for this long, the track starts over with them. With 0, it doesn't.
     /// A group that was being sent stays open for as long, unless a later one starts and <see cref="ReorderingTimeout"/> has gone by. The relay asks the publisher
     /// for what came in between. It can have that while the group is its newest one, and a MoQT.NET publisher needs <see cref="PublishedTrack.MaxNewestGroupSize"/> for it.
+    /// A group also ends if its publishers have sent nothing for as long and another one has a later group, because they may have crashed. With 0, it doesn't.
     /// </summary>
     public TimeSpan PublisherReturnTime
     {

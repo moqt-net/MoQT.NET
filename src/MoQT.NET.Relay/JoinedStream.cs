@@ -17,6 +17,8 @@ internal sealed class JoinedStream(SubgroupJoiner joiner, SubgroupJoiner.Shared 
 
     public bool IsEmpty => _last is null;
 
+    public TrackPublisher? Publisher { get; init; }
+
     /// <summary>Passes on an object if nobody else has. Objects of a subgroup are in order, so one that comes after a gap waits a moment for the others.</summary>
     /// <returns>Whether the track still takes it. Otherwise, it has started over.</returns>
     public async Task<bool> SendAsync(

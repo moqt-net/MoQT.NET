@@ -800,6 +800,27 @@ public sealed class MoqtRelayTests : IDisposable
         }
     }
 
+    // A publisher that has crashed is there until its connection times out, and it can have started again by then.
+    [Fact]
+    public async Task A_group_doesnt_wait_for_a_silent_publisher_if_another_one_has_a_later_group()
+    {
+        var clock = new TestClock();
+        var options = new RelayOptions { Time = clock };
+        _relay = CreateRelay(options);
+        Publication silent = await (await ConnectAsync(Everything)).PublishAsync(s_name, new(), [], Cancel);
+        SubscribedTrack subscribed = await SubscribeAsync(await ConnectAsync(Everything));
+        await silent.OpenSubgroup(groupId: 5).WriteAsync(0, new byte[] { 1 });
+        Assert.Equal(5ul, (await subscribed.FirstAsync(Cancel)).Group);
+
+        Publication other = await (await ConnectAsync(Everything)).PublishAsync(s_name, new() { LargestObject = new(5, 0) }, [], Cancel);
+        await other.OpenSubgroup(groupId: 6).WriteAsync(0, new byte[] { 1 });
+        await clock.WaitForTimerAsync(options.PublisherReturnTime);
+        clock.Advance(options.PublisherReturnTime);
+
+        await Assert.ThrowsAsync<MoqtException>(async () => await subscribed.FirstAsync(Cancel)); // The rest of the group is missing.
+        Assert.Equal(6ul, (await subscribed.FirstAsync(Cancel)).Group);
+    }
+
     /// <param name="draft">The draft that the publisher uses.</param>
     /// <param name="isOffered">Whether it offers the track. Otherwise, the relay asks for it.</param>
     /// <param name="written">What it writes before it's lost: + starts a group, a dot is an object and ! ends the group.</param>

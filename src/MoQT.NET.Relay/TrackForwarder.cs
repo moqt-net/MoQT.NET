@@ -8,8 +8,8 @@ namespace MoQT.NET.Relay;
 /// <param name="from">What comes from the publisher.</param>
 /// <param name="findJoiner">Returns what brings it together with what the others send. It can be another one after an object.</param>
 /// <param name="onObject">Called for each object that comes in, before it's passed on.</param>
-/// <param name="isBack">Whether the track had no publisher before this one, so that the subscribers need what came in between.</param>
-internal sealed class TrackForwarder(Subscription from, Func<SubgroupJoiner> findJoiner, Action<Location>? onObject = null, bool isBack = false)
+/// <param name="publisher">Who the publisher is. If it's back, the subscribers need what came in between.</param>
+internal sealed class TrackForwarder(Subscription from, Func<SubgroupJoiner> findJoiner, Action<Location>? onObject = null, TrackPublisher? publisher = null)
 {
     private const int MinBufferSize = 4096;
 
@@ -26,6 +26,7 @@ internal sealed class TrackForwarder(Subscription from, Func<SubgroupJoiner> fin
         _datagrams = from.ReadDatagrams();
         from.ReadDatagrams(ForwardDatagrams);
         ForwardDatagrams(); // Those that came before.
+        bool isBack = publisher is { IsBack: true };
         _filling = isBack ? FillAsync() : _filling;
         List<Task> open = [isBack ? _filling : KeepMissedAsync()];
         await foreach (SubgroupReader subgroup in from.ReadSubgroupsAsync(CancellationToken.None).ConfigureAwait(false))
@@ -59,12 +60,12 @@ internal sealed class TrackForwarder(Subscription from, Func<SubgroupJoiner> fin
     private async Task ForwardAsync(SubgroupReader subgroup)
     {
         bool isFilled = subgroup.Header.GroupId == from.Answer.Parameters.LargestObject?.Group && await _filling.ConfigureAwait(false); // It goes on after what was missed.
-        JoinedStream stream = findJoiner().Join(subgroup.Header, isFilled);
+        JoinedStream stream = findJoiner().Join(subgroup.Header, publisher, isFilled);
         bool isComplete = await CopyAsync(subgroup, async payload =>
         {
             while (!await stream.SendAsync(subgroup.ObjectId, payload, subgroup.Properties, subgroup.Status, from.Dropped).ConfigureAwait(false))
             {
-                stream = findJoiner().Join(subgroup.Header with { StartsSubgroup = subgroup.Header.StartsSubgroup && stream.IsEmpty });
+                stream = findJoiner().Join(subgroup.Header with { StartsSubgroup = subgroup.Header.StartsSubgroup && stream.IsEmpty }, publisher);
             }
         }).ConfigureAwait(false);
         if (!isComplete && _isLost)
@@ -143,7 +144,7 @@ internal sealed class TrackForwarder(Subscription from, Func<SubgroupJoiner> fin
             {
                 if (!streams.TryGetValue(id, out JoinedStream? stream))
                 {
-                    streams[id] = stream = findJoiner().Join(missed.Header with { HasProperties = true, StartsSubgroup = true }); // A later object can have some.
+                    streams[id] = stream = findJoiner().Join(missed.Header with { HasProperties = true, StartsSubgroup = true }, publisher); // A later object can have some.
                 }
 
                 await stream.SendAsync(missed.ObjectId, payload, missed.Properties, ObjectStatus.Normal, from.Dropped).ConfigureAwait(false);

@@ -186,6 +186,9 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         Time = _options.Time,
     };
 
+    private SubgroupJoiner CreateJoiner(PublishedTrack track, Subscription? first = null) =>
+        new(track, _options.MaxRememberedRanges, first) { MaxSilence = _options.PublisherReturnTime };
+
     /// <summary>Passes on a track from one of its publishers, until that one ends it or the relay doesn't want it any more. The last one ends it for the subscribers.</summary>
     private async Task ForwardAsync(Visit visit, TrackPublisher publisher, RelayScope scope, RelayedTrack relayed, Subscription taken, Location? largest, byte[] properties)
     {
@@ -205,11 +208,11 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
                 track.ExpectMissed();
             }
 
-            relayed.Start(new(track, _options.MaxRememberedRanges, taken), StopTaking);
+            relayed.Start(CreateJoiner(track, taken), StopTaking);
         }
 
-        Func<SubgroupJoiner> startOver = () => new(CreateTrack(relayed.Name, largest: null, properties), _options.MaxRememberedRanges);
-        PublishDoneStatus status = await new TrackForwarder(taken, () => relayed.Joiner!, Hear, publisher.IsBack).RunAsync().ConfigureAwait(false);
+        Func<SubgroupJoiner> startOver = () => CreateJoiner(CreateTrack(relayed.Name, largest: null, properties));
+        PublishDoneStatus status = await new TrackForwarder(taken, () => relayed.Joiner!, Hear, publisher).RunAsync().ConfigureAwait(false);
         bool isLost = taken.Error is { IsConnectionLost: true } && (await visit.Session.Closed.ConfigureAwait(false)).ErrorCode is null;
         PublishDoneStatus? reason = relayed.Remove(publisher, status, isLost);
         LogTrackEnded(publisher.Session, Show(relayed.Name), status);

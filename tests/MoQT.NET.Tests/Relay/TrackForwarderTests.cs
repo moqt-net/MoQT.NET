@@ -195,14 +195,14 @@ public class TrackForwarderTests
         track.Send(odd, objectId: 3, [1], []);
         var joiner = new SubgroupJoiner(new(track.Name) { ReorderingTimeout = TimeSpan.FromSeconds(30) }, maxRemembered: 10);
         Subscription subscriber = await TakeAsync(joiner.Track), from = await TakeAsync(track);
-        JoinedStream lost = joiner.Join(header);
+        JoinedStream lost = joiner.Join(header, publisher: null);
         await lost.SendAsync(objectId: 1, new byte[] { 1 }, default, ObjectStatus.Normal, Cancel);
         lost.Hold();
 
         int count = 0;
         Task<List<Task<string>>> reading = subscriber.ReadSubgroupsAsync(Cancel).Take(expected.Split(',').Length).Select(ReadAsync).ToListAsync(Cancel).AsTask();
 
-        Task forwarding = new TrackForwarder(from, () => joiner, isBack: true).RunAsync();
+        Task forwarding = new TrackForwarder(from, () => joiner, publisher: new(session: 1, isAskedFor: false) { IsBack = true }).RunAsync();
         await Wait.UntilAsync(() => count == (hasAll ? 4 : 2)); // A stream that is cut off before that may not be seen.
         track.Send(even, objectId: 5, [1], []);
         track.Send(odd, objectId: 6, [1], []);
