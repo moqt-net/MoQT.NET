@@ -53,9 +53,14 @@ internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to)
     /// <summary>Keeps what came before in the current group, for the subscribers that ask for it.</summary>
     private async Task KeepMissedAsync()
     {
+        if (from.Missed is not { } coming)
+        {
+            return; // Another publisher may still send them.
+        }
+
         try
         {
-            if (from.Missed is { } coming && await coming.WaitAsync(from.Dropped).ConfigureAwait(false) is { } missed)
+            if (await coming.WaitAsync(from.Dropped).ConfigureAwait(false) is { } missed)
             {
                 await CopyAsync(missed, payload =>
                 {

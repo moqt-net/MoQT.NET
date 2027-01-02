@@ -11,16 +11,21 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
     private readonly Lock _lock = new();
     private readonly TaskCompletionSource<PublishedTrack?> _track = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _claimed = new();
+    private readonly List<TrackPublisher> _publishers = [];
     private int _subscribers;
     private bool _isSearched;
     private bool _isClaimed;
     private bool _isUnused;
-    private Action? _onUnused;
+    private bool _isMalformed;
+    private Action<TrackPublisher>? _onUnused;
     private ITimer? _timer;
 
     public TrackName Name => name;
 
-    /// <summary>Completes when its publisher has agreed, with what has the subscribers. Null if nobody publishes it.</summary>
+    /// <summary>Brings together what its publishers send. Null until <see cref="Start"/>.</summary>
+    public SubgroupJoiner? Joiner { get; private set; }
+
+    /// <summary>Completes when a publisher has agreed, with what has the subscribers. Null if nobody publishes it.</summary>
     public Task<PublishedTrack?> Track => _track.Task;
 
     /// <summary>Cancelled when it's settled who publishes it, so that nobody has to look for it any more.</summary>
@@ -29,30 +34,77 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
     /// <summary>Whether the caller is the one that has to look for a publisher.</summary>
     public bool TrySearch() => !Interlocked.Exchange(ref _isSearched, true);
 
-    /// <summary>Settles who publishes it. Only the first one can do that, and has to call <see cref="Start"/> after it.</summary>
-    public bool TryClaim()
+    /// <summary>Settles who publishes it first. Only one can do that, and has to call <see cref="Start"/> after it.</summary>
+    /// <param name="publisher">Who does. Null if nobody publishes it.</param>
+    public bool TryClaim(TrackPublisher? publisher)
     {
         if (Interlocked.Exchange(ref _isClaimed, true))
         {
             return false;
         }
 
+        if (publisher is not null)
+        {
+            lock (_lock)
+            {
+                _publishers.Add(publisher);
+            }
+        }
+
         _claimed.Cancel();
         return true;
     }
 
-    /// <summary>Lets the subscribers go on.</summary>
-    /// <param name="track">What has them. Null if nobody publishes it.</param>
-    /// <param name="onUnused">Called once if it has had no subscribers for a while. Nobody can subscribe to this one then. Null if it's kept without any.</param>
-    public void Start(PublishedTrack? track, Action? onUnused = null)
+    /// <summary>Adds another publisher, once the first one has agreed. Returns false if the track is ending.</summary>
+    public bool TryJoin(TrackPublisher publisher)
     {
         lock (_lock)
         {
-            _onUnused = onUnused;
+            if (_isUnused || _isMalformed || _publishers is [])
+            {
+                return false;
+            }
+
+            _publishers.Add(publisher);
+            return true;
+        }
+    }
+
+    /// <summary>Removes a publisher. Returns what the subscribers should hear if it was the last one. If it broke a rule, the others have to stop too.</summary>
+    public PublishDoneStatus? Remove(TrackPublisher publisher, PublishDoneStatus status)
+    {
+        TrackPublisher[] others;
+        lock (_lock)
+        {
+            _publishers.Remove(publisher);
+            _isMalformed |= status == PublishDoneStatus.MalformedTrack;
+            others = [.. _publishers];
             WaitIfUnused();
         }
 
-        _track.SetResult(track);
+        if (_isMalformed)
+        {
+            Array.ForEach(others, other => other.Stop());
+            status = PublishDoneStatus.MalformedTrack;
+        }
+
+        return others is [] ? status : null;
+    }
+
+    /// <summary>Lets the subscribers go on.</summary>
+    /// <param name="joiner">What has them. Null if nobody publishes it.</param>
+    /// <param name="onUnused">
+    /// Called for each publisher if it has had no subscribers for a while. Nobody can subscribe to this one then. If one of them has offered it, it's kept without any.
+    /// </param>
+    public void Start(SubgroupJoiner? joiner, Action<TrackPublisher>? onUnused = null)
+    {
+        lock (_lock)
+        {
+            (Joiner, _onUnused) = (joiner, onUnused);
+            WaitIfUnused();
+        }
+
+        _track.SetResult(joiner?.Track);
     }
 
     /// <summary>Counts a subscriber, until <see cref="Leave"/>. Returns false if the track was given up because it had none.</summary>
@@ -85,16 +137,18 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
 
     private void GiveUpIfUnused()
     {
+        TrackPublisher[] publishers;
         lock (_lock)
         {
-            if (_subscribers > 0 || _isUnused)
+            if (_subscribers > 0 || _isUnused || !_publishers.TrueForAll(one => one.IsAskedFor))
             {
                 return;
             }
 
             _isUnused = true;
+            publishers = [.. _publishers];
         }
 
-        _onUnused!();
+        Array.ForEach(publishers, _onUnused!);
     }
 }

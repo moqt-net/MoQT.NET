@@ -13,7 +13,8 @@ namespace MoQT.NET.Relay;
 /// Then the relay asks them for a track once someone wants it, and takes it only once for everyone. A subscriber starts with the next object.
 /// Whoever looks for namespaces finds those that were announced, as far as it can subscribe to tracks in them.
 /// So far, a relay doesn't do all that the drafts want from one: it knows nothing of FETCH, TRACK_STATUS or SUBSCRIBE_TRACKS, and it takes a track
-/// from one publisher at a time.
+/// from several publishers only if they offer it. Whoever can publish a name can add to its track, and ends it for everyone by breaking a rule of the protocol.
+/// So give each publisher names of its own, unless they belong together.
 /// </remarks>
 /// <param name="rules">Decides who gets in.</param>
 /// <param name="logger">Hears what happens at the relay.</param>
@@ -155,25 +156,26 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             return;
         }
 
+        var publisher = new TrackPublisher(visit.Id, isAskedFor: false);
         RelayedTrack relayed;
-        while (!(relayed = scope.Tracks.GetOrAdd(offer.Track, name => new(name, _options))).TryClaim())
+        while (!(relayed = scope.Tracks.GetOrAdd(offer.Track, name => new(name, _options))).TryClaim(publisher))
         {
-            if (await relayed.Track.ConfigureAwait(false) is not null)
+            if (await relayed.Track.ConfigureAwait(false) is not null && relayed.TryJoin(publisher))
             {
-                LogTaken(visit.Id, Show(offer.Track));
-                await offer.RejectAsync(RequestError.Uninterested, "Another session publishes this track.").ConfigureAwait(false);
-                return;
+                break;
             }
+
+            scope.Tracks.TryRemove(new(offer.Track, relayed)); // It's ending at this moment, so this needs a new one.
         }
 
-        Subscription taken = await offer.AcceptAsync(Delivery.Complete, wantsMissed: _options.MaxNewestGroupSize > 0).ConfigureAwait(false);
-        await ForwardAsync(visit, scope, relayed, taken, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
+        bool isFirst = relayed.Joiner is null; // The others don't have to send what came before.
+        Subscription taken = await offer.AcceptAsync(Delivery.Complete, wantsMissed: isFirst && _options.MaxNewestGroupSize > 0).ConfigureAwait(false);
+        await ForwardAsync(publisher, scope, relayed, taken, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
     }
 
-    /// <summary>Passes on a track until it ends or, if the relay has asked for it, until nobody wants it any more.</summary>
-    private async Task ForwardAsync(Visit publisher, RelayScope scope, RelayedTrack relayed, Subscription taken, Location? largest, byte[] properties, bool isAskedFor = false)
+    private PublishedTrack CreateTrack(TrackName name, Subscription taken, Location? largest, byte[] properties)
     {
-        var track = new PublishedTrack(relayed.Name, properties, largest)
+        var track = new PublishedTrack(name, properties, largest)
         {
             MaxSubscriberBuffer = _options.MaxSubscriberBuffer,
             SubscriberTimeout = _options.SubscriberTimeout,
@@ -187,22 +189,39 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             track.ExpectMissed();
         }
 
-        LogTrackStarted(publisher.Id, Show(track.Name));
-        relayed.Start(track, isAskedFor ? StopTaking : null);
-        PublishDoneStatus status = await new TrackForwarder(taken, new(track, _options.MaxRememberedRanges)).RunAsync().ConfigureAwait(false);
-        scope.Tracks.TryRemove(new(track.Name, relayed)); // From here on, someone else can publish it.
-        LogTrackEnded(publisher.Id, Show(track.Name), status);
-        await track.EndAsync(status, status switch
+        return track;
+    }
+
+    /// <summary>Passes on a track from one of its publishers, until that one ends it or the relay doesn't want it any more. The last one ends it for the subscribers.</summary>
+    private async Task ForwardAsync(TrackPublisher publisher, RelayScope scope, RelayedTrack relayed, Subscription taken, Location? largest, byte[] properties)
+    {
+        using CancellationTokenRegistration stopping = publisher.Stopped.Register(taken.Cancel);
+        LogTrackStarted(publisher.Session, Show(relayed.Name));
+        if (relayed.Joiner is null)
+        {
+            relayed.Start(new(CreateTrack(relayed.Name, taken, largest, properties), _options.MaxRememberedRanges), StopTaking);
+        }
+
+        PublishDoneStatus status = await new TrackForwarder(taken, relayed.Joiner!).RunAsync().ConfigureAwait(false);
+        PublishDoneStatus? reason = relayed.Remove(publisher, status);
+        LogTrackEnded(publisher.Session, Show(relayed.Name), status);
+        if (reason is not { } last)
+        {
+            return;
+        }
+
+        scope.Tracks.TryRemove(new(relayed.Name, relayed)); // From here on, it can be published again.
+        await relayed.Joiner!.Track.EndAsync(last, last switch
         {
             PublishDoneStatus.TrackEnded => "",
             PublishDoneStatus.MalformedTrack => "The publisher broke a rule.",
             _ => "The publisher has left.",
         }).ConfigureAwait(false);
 
-        void StopTaking()
+        void StopTaking(TrackPublisher one)
         {
-            LogUnused(Show(track.Name), publisher.Id);
-            taken.Cancel();
+            LogUnused(Show(relayed.Name), one.Session);
+            one.Stop();
         }
     }
 
@@ -301,16 +320,17 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     /// <summary>Asks those who have announced the track's namespace for it, one after the other, unless someone offers it before that.</summary>
     private async Task SearchAsync(RelayScope scope, RelayedTrack relayed)
     {
-        foreach (Visit publisher in scope.FindPublishers(relayed.Name))
+        foreach (Visit visit in scope.FindPublishers(relayed.Name))
         {
-            if (await AskAsync(publisher, relayed).ConfigureAwait(false) is not { } taken)
+            if (await AskAsync(visit, relayed).ConfigureAwait(false) is not { } taken)
             {
                 continue;
             }
 
-            if (relayed.TryClaim())
+            var publisher = new TrackPublisher(visit.Id, isAskedFor: true);
+            if (relayed.TryClaim(publisher))
             {
-                publisher.Start(() => ForwardAsync(publisher, scope, relayed, taken, taken.Answer.Parameters.LargestObject, taken.Answer.Properties, isAskedFor: true));
+                visit.Start(() => ForwardAsync(publisher, scope, relayed, taken, taken.Answer.Parameters.LargestObject, taken.Answer.Properties));
             }
             else
             {
@@ -320,10 +340,10 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             return;
         }
 
-        if (relayed.TryClaim())
+        if (relayed.TryClaim(publisher: null))
         {
             scope.Tracks.TryRemove(new(relayed.Name, relayed)); // First, because someone could publish it from here on.
-            relayed.Start(track: null);
+            relayed.Start(joiner: null);
         }
     }
 
@@ -412,7 +432,4 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
     [LoggerMessage(LogLevel.Debug, "Session {Session} asked for {Track}, which nobody publishes.")]
     private partial void LogMissing(long session, object track);
-
-    [LoggerMessage(LogLevel.Debug, "Session {Session} offered {Track}, which another session publishes.")]
-    private partial void LogTaken(long session, object track);
 }
