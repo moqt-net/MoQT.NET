@@ -289,6 +289,7 @@ public sealed class MoqtRelayTests : IDisposable
     [InlineData(23, 22)]
     public async Task A_namespace_can_be_found_while_any_session_announces_it(int publisherDraft, int subscriberDraft)
     {
+        _relay = CreateRelay(new() { Time = new TestClock() });
         MoqtSession anna = await ConnectAsync(Everything, publisherDraft), twin = await ConnectAsync(Everything, publisherDraft);
         await using IAsyncEnumerator<string> found = Find(await ConnectAsync(Everything, subscriberDraft), "room");
         Announcement first = await anna.AnnounceAsync(["room", "anna"], Cancel);
@@ -701,6 +702,104 @@ public sealed class MoqtRelayTests : IDisposable
         }
 
         async Task<int> ReadAsync() => await objects.MoveNextAsync() ? objects.Current.Payload.Span[0] : -1;
+    }
+
+    /// <param name="draft">The draft that the publisher uses.</param>
+    /// <param name="hasTrack">Whether the publisher has the track that someone asks for while it's away.</param>
+    [Theory]
+    [InlineData(18, true)]
+    [InlineData(22, false)]
+    [InlineData(23, true)]
+    public async Task A_namespace_stays_while_its_publisher_is_away(int draft, bool hasTrack)
+    {
+        _relay = CreateRelay(new() { Time = new TestClock() });
+        MoqtSession publisher = await ConnectAsync(Everything, draft);
+        InMemoryConnection connection = _lastConnection;
+        MoqtSession ben = await ConnectAsync(Everything), cleo = await ConnectAsync(Everything);
+        await using IAsyncEnumerator<string> found = Find(ben, "room");
+        await publisher.AnnounceAsync(["room"], Cancel);
+        Assert.Equal("+room", await NextAsync(found));
+        await cleo.AnnounceAsync(["another"], Cancel);
+
+        await connection.LoseAsync();
+        await WaitForLogAsync("Session 1 has gone");
+        Assert.Equal("+room", await NextAsync(Find(cleo, "room")));
+        Task<SubscribedTrack> waiting = SubscribeAsync(ben);
+        await ben.AnnounceAsync(["elsewhere"], Cancel); // By the answer to this, the relay has the other one too.
+        Assert.False(waiting.IsCompleted);
+        Assert.Equal(RequestError.DoesNotExist, await GetErrorAsync(cleo.SubscribeAsync(new TrackName(["nowhere"], "video"), cancellationToken: Cancel)));
+
+        MoqtSession back = await ConnectAsync(Everything, draft);
+        await back.AnnounceAsync(["room"], Cancel);
+        SubscribeRequest request = await ReadRequestAsync(back);
+        Assert.False(waiting.IsCompleted);
+        if (hasTrack)
+        {
+            await request.AcceptAsync(new PublishedTrack(s_name));
+            await waiting;
+        }
+        else
+        {
+            await request.RejectAsync(RequestError.DoesNotExist);
+            Assert.Equal(RequestError.DoesNotExist, await GetErrorAsync(waiting));
+        }
+
+        await back.AnnounceAsync(["room", "other"], Cancel);
+        Assert.Equal("+room/other", await NextAsync(found)); // And nothing about the other one before.
+    }
+
+    // It can restart before the relay notices that its connection was lost. Then there is nothing to wait for.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Only_a_later_publisher_of_a_namespace_replaces_a_lost_one(bool isLater)
+    {
+        _relay = CreateRelay(new() { Time = new TestClock() });
+        MoqtSession first = await ConnectAsync(Everything);
+        InMemoryConnection connection = _lastConnection;
+        MoqtSession second = await ConnectAsync(Everything);
+        connection = isLater ? connection : _lastConnection;
+        await first.AnnounceAsync(["room"], Cancel);
+        await second.AnnounceAsync(["room"], Cancel);
+        await connection.LoseAsync();
+        await WaitForLogAsync("has gone");
+
+        MoqtSession subscriber = await ConnectAsync(Everything);
+        Task<SubscribedTrack> waiting = SubscribeAsync(subscriber);
+        await (await ReadRequestAsync(isLater ? second : first)).RejectAsync(RequestError.DoesNotExist);
+        if (!isLater)
+        {
+            await WaitForLogAsync("doesn't send");
+            await subscriber.AnnounceAsync(["elsewhere"], Cancel);
+            Assert.False(waiting.IsCompleted);
+            await subscriber.AnnounceAsync(["room"], Cancel);
+            await (await ReadRequestAsync(subscriber)).RejectAsync(RequestError.DoesNotExist);
+        }
+
+        Assert.Equal(RequestError.DoesNotExist, await GetErrorAsync(waiting));
+    }
+
+    [Fact]
+    public async Task A_namespace_ends_if_its_publisher_doesnt_come_back_in_time()
+    {
+        var clock = new TestClock();
+        var options = new RelayOptions { Time = clock };
+        _relay = CreateRelay(options);
+        MoqtSession publisher = await ConnectAsync(Everything);
+        InMemoryConnection connection = _lastConnection;
+        MoqtSession subscriber = await ConnectAsync(Everything);
+        await using IAsyncEnumerator<string> found = Find(subscriber, "room");
+        await publisher.AnnounceAsync(["room"], Cancel);
+        Assert.Equal("+room", await NextAsync(found));
+
+        await connection.LoseAsync();
+        await WaitForLogAsync("Session 1 has gone");
+        Task<SubscribedTrack> waiting = SubscribeAsync(subscriber);
+        await clock.WaitForTimerAsync(options.PublisherReturnTime);
+        clock.Advance(options.PublisherReturnTime);
+
+        Assert.Equal("-room", await NextAsync(found));
+        Assert.Equal(RequestError.DoesNotExist, await GetErrorAsync(waiting));
     }
 
     [Theory]

@@ -955,12 +955,13 @@ public sealed class MoqtSession : IAsyncDisposable
 
     private void TakeAnnouncement(TrackName name, RequestStream request)
     {
-        if (!_announcements.Writer.TryWrite(new(name, request, _connection.Draft)))
+        var announcement = new AnnounceRequest(name, request, _connection.Draft);
+        if (!_announcements.Writer.TryWrite(announcement))
         {
             throw TooMany();
         }
 
-        _ = RunAsync(request.WaitForEndAsync(CheckRequestId, isPublisher: false));
+        _ = RunAsync(announcement.ReadAsync(CheckRequestId));
     }
 
     /// <summary>Draft 23, section "Joining an Ongoing Track": "has StartGroup=1, which fills the current Group from its start".</summary>

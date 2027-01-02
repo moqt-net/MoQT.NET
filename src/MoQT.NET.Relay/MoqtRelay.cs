@@ -40,7 +40,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     }
 
     /// <summary>
-    /// Serves a client until it leaves, and closes its session. If its connection was lost, this goes on until its tracks have another publisher, or for
+    /// Serves a client until it leaves, and closes its session. If its connection was lost, this goes on until its tracks and namespaces have another publisher, or for
     /// <see cref="RelayOptions.PublisherReturnTime"/> at most.
     /// </summary>
     /// <param name="session">The client's session. Nothing else can read its requests and offers.</param>
@@ -275,16 +275,24 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             return;
         }
 
-        scope.Announce(request.Namespace, visit); // First, so that it can be found as soon as its publisher has the answer.
+        RelayScope.Announced announced = scope.Announce(request.Namespace, visit); // First, so that it can be found as soon as its publisher has the answer.
         LogAnnounced(visit.Id, Show(request.Namespace));
         foreach (RelayedTrack relayed in scope.Tracks.Values.Where(one => one.Name.IsIn(request.Namespace)))
         {
             Ask(visit, scope, relayed); // Others send it or are asked for it already.
         }
 
+        scope.Replace(request.Namespace);
         await request.AcceptAsync().ConfigureAwait(false);
         await request.Ended.ConfigureAwait(false);
-        scope.Withdraw(request.Namespace, visit);
+        if (await request.IsLost.ConfigureAwait(false) && (await visit.Session.Closed.ConfigureAwait(false)).ErrorCode is null)
+        {
+            Task over = scope.Lose(announced);
+            LogKept(visit.Id, Show(request.Namespace), _options.PublisherReturnTime);
+            await Task.WhenAny(over, Task.Delay(_options.PublisherReturnTime, _options.Time, visit.Stopping)).ConfigureAwait(false);
+        }
+
+        scope.Withdraw(announced);
         LogWithdrawn(visit.Id, Show(request.Namespace));
     }
 
@@ -330,7 +338,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         {
             if (relayed.TrySearch())
             {
-                Search(scope, relayed);
+                Search(visit, scope, relayed);
             }
 
             // Section "Subscriber Interactions": the relay has to have the track before SUBSCRIBE_OK.
@@ -364,15 +372,21 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         return true;
     }
 
-    /// <summary>Asks all that have announced the track's namespace for it. The first one that agrees is enough to go on.</summary>
-    private void Search(RelayScope scope, RelayedTrack relayed)
+    /// <summary>
+    /// Asks all that have announced the track's namespace for it. The first one that agrees is enough to go on. If one of them was lost, it's asked when it's back.
+    /// </summary>
+    private void Search(Visit subscriber, RelayScope scope, RelayedTrack relayed)
     {
         foreach (Visit visit in scope.FindPublishers(relayed.Name))
         {
             Ask(visit, scope, relayed);
         }
 
-        EndAsking(scope, relayed, RelayedTrack.Others);
+        subscriber.Start(async () =>
+        {
+            await scope.WaitForLostAsync(relayed.Name).ConfigureAwait(false);
+            EndAsking(scope, relayed, RelayedTrack.Others);
+        });
     }
 
     private void Ask(Visit visit, RelayScope scope, RelayedTrack relayed)
@@ -472,6 +486,9 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
     [LoggerMessage(LogLevel.Debug, "Session {Session} announced {Namespace}.")]
     private partial void LogAnnounced(long session, object @namespace);
+
+    [LoggerMessage(LogLevel.Debug, "Session {Session} has gone without a word, so {Namespace} stays for {Time}.")]
+    private partial void LogKept(long session, object @namespace, TimeSpan time);
 
     [LoggerMessage(LogLevel.Debug, "Session {Session} doesn't announce {Namespace} any more.")]
     private partial void LogWithdrawn(long session, object @namespace);

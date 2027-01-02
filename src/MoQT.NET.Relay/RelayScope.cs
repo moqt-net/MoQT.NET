@@ -7,7 +7,7 @@ namespace MoQT.NET.Relay;
 internal sealed class RelayScope(string name)
 {
     private readonly Lock _lock = new();
-    private readonly List<(TrackName Namespace, Visit Publisher)> _announced = []; // The same one can be there several times.
+    private readonly List<Announced> _announced = []; // The same one can be there several times.
 
     public string Name => name;
 
@@ -20,26 +20,66 @@ internal sealed class RelayScope(string name)
     /// <summary>How many sessions use this. The relay's lock protects it.</summary>
     public int Sessions { get; set; }
 
-    public void Announce(TrackName name, Visit publisher)
+    public Announced Announce(TrackName name, Visit publisher)
+    {
+        var announced = new Announced(name, publisher);
+        lock (_lock)
+        {
+            _announced.Add(announced);
+            Namespaces.Add(name);
+        }
+
+        return announced;
+    }
+
+    /// <summary>
+    /// Keeps a namespace whose publisher was lost, until <see cref="Withdraw"/>. The result completes then, which is at once if another one has announced it since,
+    /// because that can be the same publisher.
+    /// </summary>
+    public Task Lose(Announced announced)
     {
         lock (_lock)
         {
-            _announced.Add((name, publisher));
-            Namespaces.Add(name);
+            announced.IsLost = true;
+            if (_announced.FindLast(one => one.Namespace == announced.Namespace) is { IsLost: false })
+            {
+                Withdraw(announced);
+            }
+        }
+
+        return announced.Over;
+    }
+
+    /// <summary>Withdraws a namespace for those who have lost it, because a publisher has announced it and was asked for all that someone waits for.</summary>
+    public void Replace(TrackName name)
+    {
+        lock (_lock)
+        {
+            _announced.FindAll(one => one.IsLost && one.Namespace == name).ForEach(Withdraw);
+        }
+    }
+
+    /// <summary>Completes when no lost publisher can come back with a track any more.</summary>
+    public Task WaitForLostAsync(TrackName track)
+    {
+        lock (_lock)
+        {
+            return Task.WhenAll(_announced.Where(one => one.IsLost && track.IsIn(one.Namespace)).Select(one => one.Over));
         }
     }
 
     /// <summary>Section "Publishing Namespaces": "The namespace remains published until all of them are withdrawn."</summary>
-    public void Withdraw(TrackName name, Visit publisher)
+    public void Withdraw(Announced announced)
     {
         lock (_lock)
         {
-            _announced.Remove((name, publisher));
-            if (!_announced.Exists(one => one.Namespace == name))
+            if (_announced.Remove(announced) && !_announced.Exists(one => one.Namespace == announced.Namespace))
             {
-                Namespaces.Remove(name);
+                Namespaces.Remove(announced.Namespace);
             }
         }
+
+        announced.End();
     }
 
     /// <summary>Returns the sessions that can have a track. The same one can be there several times.</summary>
@@ -49,5 +89,22 @@ internal sealed class RelayScope(string name)
         {
             return [.. _announced.Where(one => track.IsIn(one.Namespace)).Select(one => one.Publisher)];
         }
+    }
+
+    /// <summary>A namespace that a session has announced.</summary>
+    internal sealed class Announced(TrackName name, Visit publisher)
+    {
+        private readonly TaskCompletionSource _over = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TrackName Namespace => name;
+
+        public Visit Publisher => publisher;
+
+        public Task Over => _over.Task;
+
+        /// <summary>Whether its publisher was lost, but can come back.</summary>
+        public bool IsLost { get; set; }
+
+        public void End() => _over.TrySetResult();
     }
 }
