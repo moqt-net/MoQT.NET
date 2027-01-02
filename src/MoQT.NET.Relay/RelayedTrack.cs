@@ -12,7 +12,7 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
     public const long Others = 0;
 
     private readonly Lock _lock = new();
-    private readonly TaskCompletionSource<PublishedTrack?> _track = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private TaskCompletionSource<PublishedTrack?> _track = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly List<TrackPublisher> _publishers = [];
     private readonly HashSet<long> _asked = [Others]; // The sessions that haven't answered yet.
     private int _subscribers;
@@ -21,6 +21,7 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
     private bool _isUnused;
     private bool _isMalformed;
     private TaskCompletionSource<bool>? _return; // Only while it waits for a publisher.
+    private long _lastOfOthers; // When those that have left sent something for the last time.
     private Action<TrackPublisher>? _onUnused;
     private ITimer? _timer;
 
@@ -82,6 +83,7 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
         bool goesOn = Joiner?.Track.Largest is not { } known || largest?.IsAtLeast(known) == true;
         lock (_lock)
         {
+            publisher.Largest = largest;
             bool canJoin = !_isUnused && !_isMalformed
                 && (_publishers is [] ? _return is not null && goesOn : !publisher.IsAskedFor || !_publishers.Exists(one => one.Session == publisher.Session));
             if (canJoin)
@@ -124,6 +126,35 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
         }
     }
 
+    /// <summary>
+    /// Notes an object that a publisher has sent, before it's passed on. If only publishers that have restarted are left, the track starts over, because its
+    /// subscribers would have to wait until the numbers are as large as before. Others can be behind too, but not for <see cref="RelayOptions.PublisherReturnTime"/>.
+    /// </summary>
+    /// <param name="publisher">Who has sent it.</param>
+    /// <param name="location">Its numbers.</param>
+    /// <param name="create">Creates what brings together what comes from here on.</param>
+    /// <returns>What has the subscribers so far if it starts over. They have to hear that it has ended. Otherwise null.</returns>
+    public SubgroupJoiner? Hear(TrackPublisher publisher, Location location, Func<SubgroupJoiner> create)
+    {
+        Location? known = Joiner!.Track.Largest;
+        lock (_lock)
+        {
+            publisher.LastHeard = options.Time.GetTimestamp();
+            publisher.Largest = publisher.Largest?.IsAtLeast(location) == true ? publisher.Largest : location;
+            if (known is not { } newest || options.PublisherReturnTime == TimeSpan.Zero
+                || options.Time.GetElapsedTime(_lastOfOthers, publisher.LastHeard) < options.PublisherReturnTime
+                || _publishers.Exists(one => one.Largest?.IsAtLeast(newest) == true))
+            {
+                return null;
+            }
+
+            SubgroupJoiner before = Joiner;
+            (Joiner, _track) = (create(), new());
+            _track.SetResult(Joiner.Track);
+            return before;
+        }
+    }
+
     /// <summary>Removes a publisher. Returns what the subscribers should hear if it was the last one. If it broke a rule, the others have to stop too.</summary>
     /// <param name="publisher">Who doesn't publish it any more.</param>
     /// <param name="status">Why.</param>
@@ -134,6 +165,7 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
         lock (_lock)
         {
             _publishers.Remove(publisher);
+            _lastOfOthers = Math.Max(_lastOfOthers, publisher.LastHeard);
             _isMalformed |= status == PublishDoneStatus.MalformedTrack;
             others = [.. _publishers];
             _return = isLost && others is [] && !_isMalformed && !_isUnused ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
@@ -159,6 +191,7 @@ internal sealed class RelayedTrack(TrackName name, RelayOptions options)
         lock (_lock)
         {
             (Joiner, _onUnused) = (joiner, onUnused);
+            _publishers.ForEach(first => first.Largest = joiner?.Track.Largest);
             WaitIfUnused();
         }
 

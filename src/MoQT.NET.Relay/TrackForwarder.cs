@@ -5,9 +5,9 @@ namespace MoQT.NET.Relay;
 
 /// <summary>Passes on a track from its publisher to everyone who has subscribed, as it is. Other publishers can have the same track. An object that comes again isn't passed on.</summary>
 /// <param name="from">What comes from the publisher.</param>
-/// <param name="to">What brings it together with what the others send.</param>
-/// <param name="onObject">Called for each object that comes in.</param>
-internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to, Action? onObject = null)
+/// <param name="findJoiner">Returns what brings it together with what the others send. It can be another one after an object.</param>
+/// <param name="onObject">Called for each object that comes in, before it's passed on.</param>
+internal sealed class TrackForwarder(Subscription from, Func<SubgroupJoiner> findJoiner, Action<Location>? onObject = null)
 {
     private const int MinBufferSize = 4096;
 
@@ -36,8 +36,10 @@ internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to, Actio
     {
         while (_datagrams.TryRead(out ObjectDatagram datagram))
         {
-            onObject?.Invoke();
-            if (to.Passed.TryAdd(new(datagram.GroupId, datagram.ObjectId)))
+            var location = new Location(datagram.GroupId, datagram.ObjectId);
+            onObject?.Invoke(location);
+            SubgroupJoiner to = findJoiner();
+            if (to.Passed.TryAdd(location))
             {
                 to.Track.TrySend(datagram);
             }
@@ -48,15 +50,21 @@ internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to, Actio
 
     private async Task ForwardAsync(SubgroupReader subgroup)
     {
-        JoinedStream stream = to.Join(subgroup.Header);
+        JoinedStream stream = findJoiner().Join(subgroup.Header);
         bool isComplete = await CopyAsync(subgroup, async payload =>
-            await stream.SendAsync(subgroup.ObjectId, payload, subgroup.Properties, subgroup.Status, from.Dropped).ConfigureAwait(false)).ConfigureAwait(false);
+        {
+            while (!await stream.SendAsync(subgroup.ObjectId, payload, subgroup.Properties, subgroup.Status, from.Dropped).ConfigureAwait(false))
+            {
+                stream = findJoiner().Join(subgroup.Header with { StartsSubgroup = subgroup.Header.StartsSubgroup && stream.IsEmpty });
+            }
+        }).ConfigureAwait(false);
         stream.End(isComplete);
     }
 
     /// <summary>Keeps what came before in the current group, for the subscribers that ask for it. Only the first publisher's objects are for that.</summary>
     private async Task KeepMissedAsync()
     {
+        SubgroupJoiner to = findJoiner();
         bool isFirst = to.First == from;
         try
         {
@@ -96,7 +104,7 @@ internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to, Actio
         {
             while (await subgroup.ReadAnyAsync().ConfigureAwait(false))
             {
-                onObject?.Invoke();
+                onObject?.Invoke(new(subgroup.Header.GroupId, subgroup.ObjectId));
                 if (subgroup.PayloadLength > (ulong)from.MaxObjectSize)
                 {
                     subgroup.Cancel();

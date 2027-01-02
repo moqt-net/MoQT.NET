@@ -18,6 +18,19 @@ internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Su
     /// <summary>Protects this, and what follows of its subgroups.</summary>
     public Lock Lock { get; } = new();
 
+    /// <summary>Whether the track has started over, with another one of these.</summary>
+    public bool IsOver { get; private set; }
+
+    /// <summary>Takes no more objects, and cuts off what is open. What is being passed on goes to the one that comes after this.</summary>
+    public void Stop()
+    {
+        lock (Lock)
+        {
+            IsOver = true;
+            track.CutOff();
+        }
+    }
+
     /// <summary>Starts to pass on a publisher's stream, even if its first object isn't here yet, so that later ones know that there is an earlier one.</summary>
     public JoinedStream Join(SubgroupHeader header)
     {

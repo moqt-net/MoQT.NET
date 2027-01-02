@@ -176,24 +176,15 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         await ForwardAsync(visit, publisher, scope, relayed, taken, offer.Message.Parameters.LargestObject, offer.Message.Properties).ConfigureAwait(false);
     }
 
-    private PublishedTrack CreateTrack(TrackName name, Subscription taken, Location? largest, byte[] properties)
+    private PublishedTrack CreateTrack(TrackName name, Location? largest, byte[] properties) => new(name, properties, largest)
     {
-        var track = new PublishedTrack(name, properties, largest)
-        {
-            MaxSubscriberBuffer = _options.MaxSubscriberBuffer,
-            SubscriberTimeout = _options.SubscriberTimeout,
-            MinSubscriberBytes = _options.MinSubscriberBytes,
-            MaxNewestGroupSize = _options.MaxNewestGroupSize,
-            ReorderingTimeout = _options.ReorderingTimeout,
-            Time = _options.Time,
-        };
-        if (taken.Missed is not null)
-        {
-            track.ExpectMissed();
-        }
-
-        return track;
-    }
+        MaxSubscriberBuffer = _options.MaxSubscriberBuffer,
+        SubscriberTimeout = _options.SubscriberTimeout,
+        MinSubscriberBytes = _options.MinSubscriberBytes,
+        MaxNewestGroupSize = _options.MaxNewestGroupSize,
+        ReorderingTimeout = _options.ReorderingTimeout,
+        Time = _options.Time,
+    };
 
     /// <summary>Passes on a track from one of its publishers, until that one ends it or the relay doesn't want it any more. The last one ends it for the subscribers.</summary>
     private async Task ForwardAsync(Visit visit, TrackPublisher publisher, RelayScope scope, RelayedTrack relayed, Subscription taken, Location? largest, byte[] properties)
@@ -208,10 +199,17 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         LogTrackStarted(publisher.Session, Show(relayed.Name));
         if (relayed.Joiner is null)
         {
-            relayed.Start(new(CreateTrack(relayed.Name, taken, largest, properties), _options.MaxRememberedRanges, taken), StopTaking);
+            PublishedTrack track = CreateTrack(relayed.Name, largest, properties);
+            if (taken.Missed is not null)
+            {
+                track.ExpectMissed();
+            }
+
+            relayed.Start(new(track, _options.MaxRememberedRanges, taken), StopTaking);
         }
 
-        PublishDoneStatus status = await new TrackForwarder(taken, relayed.Joiner!, () => publisher.LastHeard = _options.Time.GetTimestamp()).RunAsync().ConfigureAwait(false);
+        Func<SubgroupJoiner> startOver = () => new(CreateTrack(relayed.Name, largest: null, properties), _options.MaxRememberedRanges);
+        PublishDoneStatus status = await new TrackForwarder(taken, () => relayed.Joiner!, Hear).RunAsync().ConfigureAwait(false);
         bool isLost = taken.Error is { IsConnectionLost: true } && (await visit.Session.Closed.ConfigureAwait(false)).ErrorCode is null;
         PublishDoneStatus? reason = relayed.Remove(publisher, status, isLost);
         LogTrackEnded(publisher.Session, Show(relayed.Name), status);
@@ -227,6 +225,16 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
             PublishDoneStatus.MalformedTrack => "The publisher broke a rule.",
             _ => "The publisher has left.",
         }).ConfigureAwait(false);
+
+        void Hear(Location location)
+        {
+            if (relayed.Hear(publisher, location, startOver) is { } before)
+            {
+                LogStartedOver(publisher.Session, Show(relayed.Name));
+                before.Stop();
+                visit.Start(() => before.Track.EndAsync(PublishDoneStatus.InternalError, "The publisher has started over."));
+            }
+        }
 
         void StopTaking(TrackPublisher one)
         {
@@ -327,6 +335,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         }
         catch (ObjectDisposedException)
         {
+            relayed.Leave(); // It has just ended or started over.
             return false;
         }
 
@@ -438,6 +447,9 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
     [LoggerMessage(LogLevel.Warning, "Session {Session} was lost, so {Track} waits {Time} for a publisher.")]
     private partial void LogLost(long session, object track, TimeSpan time);
+
+    [LoggerMessage(LogLevel.Warning, "Session {Session} has started {Track} over, and no other one goes on with it.")]
+    private partial void LogStartedOver(long session, object track);
 
     [LoggerMessage(LogLevel.Warning, "Session {Session} was too slow for {Track}, so its subscription was ended.")]
     private partial void LogTooFarBehind(long session, object track);

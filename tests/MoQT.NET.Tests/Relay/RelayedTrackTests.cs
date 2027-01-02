@@ -65,6 +65,35 @@ public class RelayedTrackTests
         Assert.False(relayed.TryJoin(first));
     }
 
+    [Theory]
+    [InlineData(10, 10, true, null, true)]
+    [InlineData(10, 9, true, null, false)] // It can just be slower than the one that has left.
+    [InlineData(0, 10, true, null, false)]
+    [InlineData(10, 10, false, null, false)]
+    [InlineData(10, 10, true, 4, true)]
+    [InlineData(10, 10, true, 5, false)] // Another one goes on with it.
+    public async Task It_starts_over_if_all_are_behind_one_that_has_left(int returnSeconds, int silentSeconds, bool hasLeft, int? largestOfThird, bool isExpected)
+    {
+        var clock = new TestClock();
+        var relayed = new RelayedTrack(new(["a"], "b"), new() { Time = clock, PublisherReturnTime = TimeSpan.FromSeconds(returnSeconds) });
+        TrackPublisher[] publishers = [.. Enumerable.Range(1, 5).Select(session => new TrackPublisher(session, isAskedFor: false))];
+        TrackPublisher first = publishers[0], second = publishers[1], third = publishers[2];
+        Assert.True(relayed.TryClaim(first));
+        SubgroupJoiner before = new(new(relayed.Name, [], largest: new(5, 0)), maxRemembered: 1), after = new(new(relayed.Name), maxRemembered: 1);
+        relayed.Start(before);
+        Assert.All(publishers[1..], one => Assert.True(relayed.TryJoin(one, one == third && largestOfThird is { } group ? new((ulong)group, 0) : null)));
+        relayed.Hear(third, new(0, 0), () => after); // An older one doesn't change what it has had.
+        clock.Advance(TimeSpan.FromSeconds(1));
+        first.LastHeard = clock.GetTimestamp();
+        Assert.All(hasLeft ? [publishers[3], first, publishers[4]] : publishers[3..], one => relayed.Remove(one, PublishDoneStatus.InternalError));
+        clock.Advance(TimeSpan.FromSeconds(silentSeconds));
+
+        Assert.Equal(isExpected ? before : null, relayed.Hear(second, new(1, 0), () => after));
+        Assert.Equal(isExpected ? after : before, relayed.Joiner);
+        Assert.Equal(relayed.Joiner!.Track, await relayed.Track);
+        Assert.Null(relayed.Hear(second, new(1, 1), () => after));
+    }
+
     [Fact]
     public void A_session_is_asked_once_at_a_time_and_nobody_has_it_after_the_last_answer()
     {

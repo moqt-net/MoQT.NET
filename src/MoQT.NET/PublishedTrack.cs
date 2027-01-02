@@ -363,6 +363,15 @@ public sealed class PublishedTrack : IAsyncDisposable
         }
     }
 
+    /// <summary>Ends the subgroups of someone else's track that are still open. They aren't complete.</summary>
+    internal void CutOff()
+    {
+        lock (_lock)
+        {
+            _forwarded.ToList().ForEach(subgroup => End(subgroup, isComplete: false));
+        }
+    }
+
     /// <summary>Returns the subgroups of someone else's track that came before this one, haven't ended and have its number. The lock protects this.</summary>
     internal IEnumerable<SubgroupWriter> FindEarlier(SubgroupWriter subgroup) =>
         _forwarded.Where(other => other.Arrival < subgroup.Arrival && other.Id == subgroup.Id);
