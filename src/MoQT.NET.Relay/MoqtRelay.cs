@@ -12,8 +12,8 @@ namespace MoQT.NET.Relay;
 /// with <see cref="MoqtSession.PublishAsync(PublishedTrack, CancellationToken)"/>, or announce a namespace with <see cref="MoqtSession.AnnounceAsync"/>.
 /// Then the relay asks them for a track once someone wants it, and takes it only once for everyone. A subscriber starts with the next object.
 /// Whoever looks for namespaces finds those that were announced, as far as it can subscribe to tracks in them.
-/// So far, a relay doesn't do all that the drafts want from one: it knows nothing of FETCH, TRACK_STATUS or SUBSCRIBE_TRACKS, and it doesn't ask
-/// a publisher that announces a namespace for the tracks that others send by then. Several publishers can have the same track. Whoever can publish a name can add to its track, and ends it for everyone by breaking a rule of the protocol.
+/// So far, a relay doesn't do all that the drafts want from one: it knows nothing of FETCH, TRACK_STATUS or SUBSCRIBE_TRACKS.
+/// Several publishers can have the same track. Whoever can publish a name can add to its track, and ends it for everyone by breaking a rule of the protocol.
 /// So give each publisher names of its own, unless they belong together.
 /// </remarks>
 /// <param name="rules">Decides who gets in.</param>
@@ -242,6 +242,11 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
 
         scope.Announce(request.Namespace, visit); // First, so that it can be found as soon as its publisher has the answer.
         LogAnnounced(visit.Id, Show(request.Namespace));
+        foreach (RelayedTrack relayed in scope.Tracks.Values.Where(one => one.Name.IsIn(request.Namespace)))
+        {
+            Ask(visit, scope, relayed); // Others send it or are asked for it already.
+        }
+
         await request.AcceptAsync().ConfigureAwait(false);
         await request.Ended.ConfigureAwait(false);
         scope.Withdraw(request.Namespace, visit);
@@ -326,12 +331,20 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
     /// <summary>Asks all that have announced the track's namespace for it. The first one that agrees is enough to go on.</summary>
     private void Search(RelayScope scope, RelayedTrack relayed)
     {
-        foreach (Visit visit in scope.FindPublishers(relayed.Name).Where(one => relayed.TryAsk(one.Id)))
+        foreach (Visit visit in scope.FindPublishers(relayed.Name))
         {
-            visit.Start(() => TakeAsync(visit, scope, relayed));
+            Ask(visit, scope, relayed);
         }
 
         EndAsking(scope, relayed, RelayedTrack.Others);
+    }
+
+    private void Ask(Visit visit, RelayScope scope, RelayedTrack relayed)
+    {
+        if (relayed.TryAsk(visit.Id))
+        {
+            visit.Start(() => TakeAsync(visit, scope, relayed));
+        }
     }
 
     private async Task TakeAsync(Visit visit, RelayScope scope, RelayedTrack relayed)
@@ -366,7 +379,7 @@ public sealed partial class MoqtRelay(RelayRules rules, ILogger<MoqtRelay> logge
         LogAsking(publisher.Id, Show(relayed.Name));
         try
         {
-            TrackStart start = _options.MaxNewestGroupSize > 0 ? TrackStart.CurrentGroup : TrackStart.NextObject;
+            TrackStart start = relayed.Joiner is null && _options.MaxNewestGroupSize > 0 ? TrackStart.CurrentGroup : TrackStart.NextObject;
             return await publisher.Session.SubscribeAsync(relayed.Name, start, Delivery.Complete, isForRelay: true, patience.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
