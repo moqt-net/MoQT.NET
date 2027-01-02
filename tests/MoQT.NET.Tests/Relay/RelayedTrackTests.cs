@@ -42,6 +42,33 @@ public class RelayedTrackTests
     }
 
     [Fact]
+    public void A_session_is_asked_once_at_a_time_and_nobody_has_it_after_the_last_answer()
+    {
+        var relayed = new RelayedTrack(new(["a"], "b"), new());
+
+        Assert.True(relayed.TryAsk(session: 1));
+        Assert.False(relayed.TryAsk(session: 1));
+        Assert.False(relayed.EndAsking(session: 1)); // There can be others that are still to be asked.
+        Assert.True(relayed.TryAsk(session: 1));
+        Assert.True(relayed.TryAsk(session: 2));
+        Assert.False(relayed.EndAsking(RelayedTrack.Others));
+        Assert.False(relayed.EndAsking(session: 1));
+        Assert.True(relayed.EndAsking(session: 2));
+    }
+
+    [Fact]
+    public void Who_publishes_it_isnt_asked_but_can_still_offer_it()
+    {
+        var relayed = new RelayedTrack(new(["a"], "b"), new());
+
+        Assert.True(relayed.TryClaim(new(session: 1, isAskedFor: true)));
+
+        Assert.False(relayed.TryAsk(session: 1));
+        Assert.False(relayed.TryJoin(new(session: 1, isAskedFor: true)));
+        Assert.True(relayed.TryJoin(new(session: 1, isAskedFor: false)));
+    }
+
+    [Fact]
     public void Publishers_that_make_room_dont_count_while_they_stop()
     {
         var clock = new TestClock();

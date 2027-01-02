@@ -11,6 +11,7 @@ public sealed class MoqtRelayTests : IDisposable
     private static readonly TrackName s_name = new(["room", "anna"], "video");
 
     private readonly TestLog _log = new(wanted: "");
+    private readonly List<string> _heard = [];
     private readonly CancellationTokenSource _stopping = new();
     private readonly List<Task> _serving = [];
     private readonly Rules _rules = new();
@@ -468,28 +469,38 @@ public sealed class MoqtRelayTests : IDisposable
         await SubscribeAsync(subscriber);
     }
 
+    // Section "Publisher Interactions": the relay "MUST send a SUBSCRIBE request to each publisher that has published the subscription's namespace or prefix thereof".
     [Fact]
-    public async Task The_next_publisher_is_asked_if_one_says_no()
+    public async Task All_that_announced_a_namespace_are_asked_at_once_and_the_first_yes_is_enough()
     {
-        MoqtSession wide = await ConnectAsync(Everything), exact = await ConnectAsync(Everything), elsewhere = await ConnectAsync(Everything);
-        await exact.AnnounceAsync(["room", "anna"], Cancel);
-        await wide.AnnounceAsync(["room"], Cancel);
-        await elsewhere.AnnounceAsync(["room", "ben"], Cancel);
-        MoqtSession subscriber = await ConnectAsync(Everything);
+        MoqtSession[] publishers = [await ConnectAsync(Everything), await ConnectAsync(Everything), await ConnectAsync(Everything)];
+        await publishers[0].AnnounceAsync(["room", "anna"], Cancel);
+        await publishers[1].AnnounceAsync(["room"], Cancel);
+        await publishers[2].AnnounceAsync(["room"], Cancel);
+        await (await ConnectAsync(Everything)).AnnounceAsync(["room", "ben"], Cancel);
+        PublishedTrack[] tracks = [new(s_name), new(s_name)];
 
-        Task<SubscribedTrack> subscribing = SubscribeAsync(subscriber);
-        await (await exact.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).RejectAsync(RequestError.DoesNotExist, "secret words");
-        await (await wide.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(s_name));
+        Task<SubscribedTrack> subscribing = SubscribeAsync(await ConnectAsync(Everything));
+        SubscribeRequest[] requests = [await ReadRequestAsync(publishers[0]), await ReadRequestAsync(publishers[1]), await ReadRequestAsync(publishers[2])];
+        await requests[0].RejectAsync(RequestError.DoesNotExist, "secret words");
+        await WaitForLogAsync("Session 1 doesn't send room-anna--video: DoesNotExist.");
+        await requests[1].AcceptAsync(tracks[0]);
+        SubscribedTrack subscribed = await subscribing;
+        await requests[2].AcceptAsync(tracks[1]);
+        await WaitForLogAsync("Session 3 publishes");
+        await tracks[0].DisposeAsync();
+        await WaitForLogAsync("Session 2 doesn't publish");
+        await using GroupWriter group = tracks[1].StartGroup();
+        await group.WriteAsync(new byte[] { 5 }, Cancel);
 
-        await subscribing;
+        Assert.Equal([5], (await subscribed.FirstAsync(Cancel)).Payload.ToArray());
         string log = ReadLog();
-        Assert.Contains("Session 2 doesn't send room-anna--video: DoesNotExist.", log, StringComparison.Ordinal);
         Assert.DoesNotContain("secret words", log, StringComparison.Ordinal);
-        Assert.DoesNotContain("Session 3 is asked", log, StringComparison.Ordinal);
+        Assert.DoesNotContain("Session 4 is asked", log, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task The_next_publisher_is_asked_if_one_says_nothing()
+    public async Task A_track_does_not_exist_once_all_publishers_have_said_no_or_nothing()
     {
         var clock = new TestClock();
         _relay = CreateRelay(new() { Time = clock, PublisherTimeout = TimeSpan.FromSeconds(2) });
@@ -497,13 +508,17 @@ public sealed class MoqtRelayTests : IDisposable
         await other.AnnounceAsync(["room"], Cancel);
         await silent.AnnounceAsync(["room", "anna"], Cancel);
 
-        Task<SubscribedTrack> subscribing = SubscribeAsync(subscriber);
-        await silent.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+        Task<RequestError> failing = GetErrorAsync(SubscribeAsync(subscriber));
+        await ReadRequestAsync(silent);
+        await (await ReadRequestAsync(other)).RejectAsync(RequestError.DoesNotExist);
+        await WaitForLogAsync("Session 1 doesn't send");
+        Assert.False(failing.IsCompleted);
         clock.Advance(TimeSpan.FromSeconds(2));
-        await (await other.ReadRequestsAsync(Cancel).FirstAsync(Cancel)).AcceptAsync(new(s_name));
 
-        await subscribing;
+        Assert.Equal(RequestError.DoesNotExist, await failing);
         Assert.Contains("Session 2 didn't say in time whether it has room-anna--video.", ReadLog(), StringComparison.Ordinal);
+        _ = SubscribeAsync(subscriber);
+        await ReadRequestAsync(other); // The next time, they are asked again.
     }
 
     [Fact]
@@ -527,8 +542,8 @@ public sealed class MoqtRelayTests : IDisposable
         MoqtSession publisher = await ConnectAsync(Everything), subscriber = await ConnectAsync(Everything);
         await publisher.AnnounceAsync(["room"], Cancel);
         Task<SubscribedTrack> subscribing = SubscribeAsync(subscriber);
-        await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
-        var track = new PublishedTrack(s_name);
+        SubscribeRequest request = await ReadRequestAsync(publisher);
+        PublishedTrack track = new(s_name), same = new(s_name);
 
         await publisher.PublishAsync(track, Cancel);
 
@@ -536,6 +551,9 @@ public sealed class MoqtRelayTests : IDisposable
         await WaitForLogAsync("subscribed to");
         track.TrySendDatagram(new byte[] { 5 });
         Assert.Equal([5], (await subscribed.FirstAsync(Cancel)).Payload.ToArray());
+        await request.AcceptAsync(same); // The relay doesn't need it twice from the same session.
+        await Wait.UntilAsync(() => !same.HasSubscribers);
+        Assert.True(track.HasSubscribers);
     }
 
     // Section "Subscriptions": "An endpoint MAY SUBSCRIBE to a Track it is publishing, though only Relays are required to handle such a SUBSCRIBE."
@@ -782,6 +800,8 @@ public sealed class MoqtRelayTests : IDisposable
         await subgroup.EndAsync();
     }
 
+    private static async Task<SubscribeRequest> ReadRequestAsync(MoqtSession publisher) => await publisher.ReadRequestsAsync(Cancel).FirstAsync(Cancel);
+
     private static Task<SubscribedTrack> SubscribeAsync(MoqtSession session) => session.SubscribeAsync(s_name, cancellationToken: Cancel);
 
     /// <summary>Returns the next change, like +a/b or -a/b, or null at the end.</summary>
@@ -791,18 +811,27 @@ public sealed class MoqtRelayTests : IDisposable
     private static IAsyncEnumerator<string> Find(MoqtSession session, params string[] prefix) => session.FindNamespacesAsync(prefix, Cancel)
         .Select(change => $"{(change.IsPublished ? "+" : "-")}{string.Join('/', change.Namespace)}").GetAsyncEnumerator(Cancel);
 
-    private async Task WaitForLogAsync(string text) =>
-        await _log.Lines.ReadAllAsync(Cancel).FirstAsync(line => line.Text.Contains(text, StringComparison.Ordinal), Cancel);
+    private async Task WaitForLogAsync(string text)
+    {
+        while (await _log.Lines.ReadAsync(Cancel) is var (_, line))
+        {
+            _heard.Add(line);
+            if (line.Contains(text, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+    }
 
+    /// <summary>Returns everything so far.</summary>
     private string ReadLog()
     {
-        string all = "";
         while (_log.Lines.TryRead(out (LogLevel, string Text) line))
         {
-            all += line.Text + "\n";
+            _heard.Add(line.Text);
         }
 
-        return all;
+        return string.Join('\n', _heard);
     }
 
     private MoqtRelay CreateRelay(RelayOptions options) => new(_rules, new LoggerFactory([_log]).CreateLogger<MoqtRelay>(), options);

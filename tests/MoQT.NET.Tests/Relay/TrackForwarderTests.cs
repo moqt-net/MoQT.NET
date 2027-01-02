@@ -15,7 +15,7 @@ public class TrackForwarderTests
         await Wait.UntilAsync(() => from.Unread.Datagrams == 1);
         var to = new PublishedTrack(track.Name, [], largest: null);
 
-        Task forwarding = new TrackForwarder(from, new(to, maxRemembered: 10)).RunAsync();
+        Task forwarding = new TrackForwarder(from, new(to, maxRemembered: 10, from)).RunAsync();
 
         Location? largest = null;
         await Assert.ThrowsAsync<InvalidOperationException>(() => to.AddSubscriberAsync(
@@ -39,7 +39,7 @@ public class TrackForwarderTests
         Subscription from = await TakeAsync(track);
         PublishedTrack to = Pass(from);
 
-        Task forwarding = new TrackForwarder(from, new(to, maxRemembered: 10)).RunAsync();
+        Task forwarding = new TrackForwarder(from, new(to, maxRemembered: 10, from)).RunAsync();
         await to.WaitForMissedAsync(5);
 
         KeptObject kept = Assert.Single(to.NewestGroup.Objects);
@@ -57,27 +57,38 @@ public class TrackForwarderTests
         var track = new PublishedTrack(new(["a"], "b")) { MaxNewestGroupSize = 1000 };
         await track.StartGroup().WriteAsync(new byte[] { 1 }, Cancel);
         Subscription from = await TakeAsync(track, room: new TaskCompletionSource().Task);
-        Task forwarding = new TrackForwarder(from, new(Pass(from), maxRemembered: 10)).RunAsync();
+        Task forwarding = new TrackForwarder(from, new(Pass(from), maxRemembered: 10, from)).RunAsync();
 
         from.Cancel();
 
         await forwarding.WaitAsync(TimeSpan.FromSeconds(2), Cancel); // Less than the time that the publisher has for them.
     }
 
-    [Fact]
-    public async Task Another_publisher_doesnt_end_the_wait_for_older_objects()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Another_publisher_doesnt_end_the_wait_for_older_objects(bool hasSome)
     {
         var track = new PublishedTrack(new(["a"], "b")) { MaxNewestGroupSize = 1000 };
         await track.StartGroup().WriteAsync(new byte[] { 1 }, Cancel);
-        Subscription from = await TakeAsync(track, room: new TaskCompletionSource().Task), other = await TakeAsync(new(track.Name));
+        var same = new PublishedTrack(track.Name) { MaxNewestGroupSize = 1 << 20 };
+        await (hasSome ? same.StartGroup().WriteAsync(new byte[100_000], Cancel).AsTask() : Task.CompletedTask);
+        Subscription from = await TakeAsync(track, room: new TaskCompletionSource().Task), other = await TakeAsync(same);
         PublishedTrack to = Pass(from);
-        var joiner = new SubgroupJoiner(to, maxRemembered: 10);
+        var joiner = new SubgroupJoiner(to, maxRemembered: 10, from);
         Task forwarding = new TrackForwarder(from, joiner).RunAsync();
-        other.Cancel();
+        await same.DisposeAsync();
 
         await new TrackForwarder(other, joiner).RunAsync();
 
         Assert.False(to.WaitForMissedAsync(from.Answer.Parameters.LargestObject!.Value.Group).IsCompleted);
+        if (hasSome)
+        {
+            SubgroupReader missed = (await other.Missed!)!;
+            await missed.ReadAsync();
+            await Assert.ThrowsAnyAsync<Exception>(async () => await missed.ReadAsync()); // The rest of it was refused.
+        }
+
         from.Cancel();
         await forwarding;
     }
@@ -89,7 +100,7 @@ public class TrackForwarderTests
         var track = new PublishedTrack(new(["a"], "b")) { MaxNewestGroupSize = 1000 };
         var to = new PublishedTrack(track.Name) { MaxNewestGroupSize = 1000 };
         Subscription from = await TakeAsync(track), subscriber = await TakeAsync(to);
-        Task forwarding = new TrackForwarder(from, new(to, maxRemembered: 10)).RunAsync();
+        Task forwarding = new TrackForwarder(from, new(to, maxRemembered: 10, from)).RunAsync();
 
         Assert.Equal("from its start: 0 1", await SendAsync(0, 1));
         Assert.Equal("later: 2 3", await SendAsync(0, 1, 2, 3));

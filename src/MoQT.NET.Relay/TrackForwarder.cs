@@ -54,18 +54,20 @@ internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to, Actio
         stream.End(isComplete);
     }
 
-    /// <summary>Keeps what came before in the current group, for the subscribers that ask for it.</summary>
+    /// <summary>Keeps what came before in the current group, for the subscribers that ask for it. Only the first publisher's objects are for that.</summary>
     private async Task KeepMissedAsync()
     {
-        if (from.Missed is not { } coming)
-        {
-            return; // Another publisher may still send them.
-        }
-
+        bool isFirst = to.First == from;
         try
         {
-            if (await coming.WaitAsync(from.Dropped).ConfigureAwait(false) is { } missed)
+            if (from.Missed is { } coming && await coming.WaitAsync(from.Dropped).ConfigureAwait(false) is { } missed)
             {
+                if (!isFirst)
+                {
+                    missed.Cancel();
+                    return;
+                }
+
                 await CopyAsync(missed, payload =>
                 {
                     to.Track.Keep(missed.Header, missed.ObjectId, payload.Span, missed.Properties.Span);
@@ -79,7 +81,10 @@ internal sealed class TrackForwarder(Subscription from, SubgroupJoiner to, Actio
         }
         finally
         {
-            to.Track.EndMissed();
+            if (isFirst)
+            {
+                to.Track.EndMissed();
+            }
         }
     }
 

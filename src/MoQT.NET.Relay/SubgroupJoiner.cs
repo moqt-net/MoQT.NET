@@ -3,12 +3,15 @@ namespace MoQT.NET.Relay;
 /// <summary>Makes one stream of those that several publishers send of the same subgroup. Several threads can use it at once.</summary>
 /// <param name="track">What the relay passes on.</param>
 /// <param name="maxRemembered">How many ranges of objects it remembers, and how many subgroups that are complete.</param>
-internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered)
+/// <param name="first">What comes from the track's first publisher.</param>
+internal sealed class SubgroupJoiner(PublishedTrack track, int maxRemembered, Subscription? first = null)
 {
     private readonly Dictionary<SubgroupHeader, Shared> _subgroups = []; // By the fields of their streams.
     private readonly Queue<SubgroupHeader> _complete = [];
 
     public PublishedTrack Track => track;
+
+    public Subscription? First => first;
 
     public PassedObjects Passed { get; } = new(maxRemembered);
 
